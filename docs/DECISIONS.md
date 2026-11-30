@@ -9494,8 +9494,8 @@ left, and a file that does not fit is refused in a sentence that says why.**
   Hovering or focusing the total opens a small popover with the rules:
   `Images up to 3 MB · Text files up to 1 MB · PDFs up to 8 MB · The message
   holds 10 MB in total.` At 80% or more the text becomes "<n> left this
-  message". Nothing shows while no file is attached, and there is no (i)
-  icon. Every chip shows its real size. The terminal prints no limits list; it
+  message", and at the cap it reads "This message is full." Nothing shows
+  while no file is attached, and there is no (i) icon. Every chip shows its real size. The terminal prints no limits list; it
   adds one quiet line, `This message: 8.1 of 10 MB.`, when a message reaches
   80%. A text file cut at the inclusion budget keeps the note that names the
   cut, and that note repeats on every later turn.
