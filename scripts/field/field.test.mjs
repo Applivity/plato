@@ -692,6 +692,24 @@ describe('Plato field tests — real VS Code', function () {
             } else {
               notes.push(`attached: ${chips.join(', ')}`);
             }
+            // 2026-12-01: the composer shows the total, not the four clauses;
+            // the rules live behind the total's hover and focus. The unit may
+            // be B, KB or MB — a 132-byte sum rendered as `0 KB of 10 MB` is the
+            // fault this pins, so the used part must be a NONZERO number with
+            // its own unit, never a rounded zero.
+            const total = await field.attachTotal();
+            const used = total.text.match(/^(\d+(?:\.\d+)?) (B|KB|MB) of 10 MB$/);
+            if (!(total.shown && used !== null && Number(used[1]) > 0)) {
+              notes.push(`ATTACH: the composer total reads "${total.shown ? total.text : '(hidden)'}", not a nonzero "<size> of 10 MB"`);
+            } else {
+              notes.push(`limits total: "${total.text}"`);
+            }
+            const rules = await field.attachRulesText();
+            if (rules === null || !/PDFs up to 8 MB/.test(rules)) {
+              notes.push(`ATTACH: the hover/focus rules did not name the PDF limit ("${rules === null ? 'no popover' : rules}")`);
+            } else {
+              notes.push(`limits rules: "${rules}"`);
+            }
           } catch (e) {
             notes.push(`ATTACH: attaching the PDF failed — ${String((e && e.message) || e)}`);
           }
@@ -706,6 +724,15 @@ describe('Plato field tests — real VS Code', function () {
               notes.push(`ATTACH: ${chips.length} chip(s) for a message AT the 10 MB limit (${chips.join(', ') || 'none'}) — both should be accepted`);
             } else {
               notes.push(`attached at the limit: ${chips.join(', ')}`);
+            }
+            // 2026-12-01: at the cap the control says the message is FULL — the
+            // "0 B left" form named a number nobody can use. Below the cap it
+            // still speaks about what is left (run 2's check).
+            const total = await field.attachTotal();
+            if (!(total.shown && total.text === 'This message is full.')) {
+              notes.push(`ATTACH: at the limit the total reads "${total.shown ? total.text : '(hidden)'}", not "This message is full."`);
+            } else {
+              notes.push(`limits total: "${total.text}"`);
             }
           } catch (e) {
             notes.push(`ATTACH: attaching the at-limit files failed — ${String((e && e.message) || e)}`);
@@ -722,8 +749,23 @@ describe('Plato field tests — real VS Code', function () {
             } else {
               notes.push(`attached before the refusal: ${chips.join(', ')}`);
             }
+            // 8 of 10 MB is past the 80% line, so the total must name what is
+            // left; then removing the last chip must take the row away with it.
+            const total = await field.attachTotal();
+            if (!(total.shown && /^2(?:\.0)? MB left this message$/.test(total.text))) {
+              notes.push(`ATTACH: with 8 MB attached the total reads "${total.shown ? total.text : '(hidden)'}", not "<n> left this message"`);
+            } else {
+              notes.push(`limits total: "${total.text}"`);
+            }
             if (!(await field.clearAttachments())) {
               notes.push('ATTACH: a pending chip survived the clear, so the run would carry it');
+            }
+            await field.driver.sleep(400);
+            const after = await field.attachTotal(300);
+            if (after.shown) {
+              notes.push(`ATTACH: the limits row still shows with nothing attached ("${after.text}")`);
+            } else {
+              notes.push('limits: the total disappeared with the last chip');
             }
           } catch (e) {
             notes.push(`ATTACH: the over-limit attach failed — ${String((e && e.message) || e)}`);
@@ -740,6 +782,13 @@ describe('Plato field tests — real VS Code', function () {
               notes.push(`ATTACH: the chip shows "${chips[0]}" instead of the file's real 508 KB`);
             } else {
               notes.push(`attached: ${chips[0]}`);
+            }
+            // The total names the room used, under the 80% line (2026-12-01).
+            const total = await field.attachTotal();
+            if (!(total.shown && /^508 KB of 10 MB$/.test(total.text))) {
+              notes.push(`ATTACH: the composer total reads "${total.shown ? total.text : '(hidden)'}", not "508 KB of 10 MB"`);
+            } else {
+              notes.push(`limits total: "${total.text}"`);
             }
           } catch (e) {
             notes.push(`ATTACH: attaching the oversized text file failed — ${String((e && e.message) || e)}`);

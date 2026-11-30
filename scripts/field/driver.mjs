@@ -1674,6 +1674,62 @@ export class Field {
   }
 
   /**
+   * The composer's attachment total (2026-12-01).
+   *
+   * The founder replaced the four-clause legend with the number itself: with
+   * attachments present the row shows `<size> of 10 MB`, and at 80% it flips to
+   * `<left> left this message`. Nothing shows with no attachments. Read as the
+   * row and the button are actually drawn, so a hidden row is reported as such
+   * rather than read as an empty string.
+   */
+  async attachTotal(timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    let last = { shown: false, text: '' };
+    while (Date.now() < deadline) {
+      last = await this.driver.executeScript(`
+        const row = document.getElementById('attachLimits');
+        const tot = document.getElementById('alTotal');
+        return {
+          shown: !!row && !row.hidden && !!tot && !tot.hidden,
+          text: tot ? (tot.textContent || '').trim() : '',
+        };
+      `);
+      if (last.shown && last.text.length > 0) return last;
+      await this.driver.sleep(150);
+    }
+    return last;
+  }
+
+  /**
+   * Focuses the total and reads the one line of rules behind it.
+   *
+   * Hover and focus are the two doors the founder allowed — there is no (i)
+   * icon — so the driver uses focus, which is deterministic, and reads the
+   * popover only once it is open. Returns null when it never opened.
+   */
+  async attachRulesText(timeoutMs = 3000) {
+    await this.driver.executeScript(`
+      const tot = document.getElementById('alTotal');
+      if (tot) {
+        tot.focus();
+        tot.dispatchEvent(new MouseEvent('mouseenter'));
+      }
+    `);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const text = await this.driver.executeScript(`
+        const p = document.querySelector('.attach-rules');
+        return p && p.classList.contains('open')
+          ? (p.textContent || '').trim()
+          : null;
+      `);
+      if (text !== null) return text;
+      await this.driver.sleep(150);
+    }
+    return null;
+  }
+
+  /**
    * The attachment markers drawn on user bubbles, oldest first.
    *
    * Read from the DOM, not from the stored conversation: the claim is that a
