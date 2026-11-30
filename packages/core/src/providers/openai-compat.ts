@@ -5,7 +5,7 @@
  * tools; reasoning_effort is attached only when requested AND the caller
  * resolved that the model supports it (registry flag).
  */
-import { ProviderError, parseRetryAfter, toProviderError } from './errors.js';
+import { ProviderError, parseRetryAfter, providerFailure, toProviderError } from './errors.js';
 import type {
   CanonicalContent,
   ChatProvider,
@@ -302,6 +302,11 @@ export class OpenAICompatProvider implements ChatProvider {
   }
 
   async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+    // 2026-11-30: whether this request carries a PDF decides how a 400 that
+    // names a content part is reported — see `providerFailure`.
+    const carriedDocuments = req.messages.some((m) =>
+      m.content.some((b) => b.type === 'document'),
+    );
     const messages: Record<string, unknown>[] = [
       { role: 'system', content: req.system },
     ];
@@ -335,10 +340,11 @@ export class OpenAICompatProvider implements ChatProvider {
       }
       // D49n: an image forces the PARTS ARRAY form for this message, and text
       // and image must share one message — so this branch is checked first.
+      // 2026-11-30: a PDF needs the same parts array, through a `file` part.
       // Text-only turns keep the bare-string form below, deliberately: older
       // self-hosted servers reject the array, and nothing here should change
-      // for them just because images became possible.
-      if (m.content.some((b) => b.type === 'image')) {
+      // for them just because attachments became possible.
+      if (m.content.some((b) => b.type === 'image' || b.type === 'document')) {
         const parts: Record<string, unknown>[] = [];
         for (const b of m.content) {
           if (b.type === 'tool_result') {
@@ -356,6 +362,17 @@ export class OpenAICompatProvider implements ChatProvider {
             parts.push({
               type: 'image_url',
               image_url: { url: `data:${b.mime};base64,${b.data}` },
+            });
+          } else if (b.type === 'document') {
+            // 2026-11-30: the chat-completions `file` part. `file_data` is a
+            // data URL and `filename` is required alongside it; the canonical
+            // block keeps the bytes prefix-free, so the prefix is added here.
+            parts.push({
+              type: 'file',
+              file: {
+                filename: b.name,
+                file_data: `data:${b.mime};base64,${b.data}`,
+              },
             });
           }
         }
@@ -456,17 +473,18 @@ export class OpenAICompatProvider implements ChatProvider {
       // D49d: a rejected fetch (DNS failure, refused socket) has no status —
       // keep it distinguishable from an HTTP error so the retry policy can
       // treat a transport failure as retryable.
-      throw toProviderError(e, 'openai');
+      throw toProviderError(e, 'openai', { documents: carriedDocuments });
     } finally {
       clearTimeout(connectTimer);
     }
     if (!res.ok) {
       const detail = (await res.text()).slice(0, 300);
-      throw new ProviderError(
+      throw providerFailure(
         res.status,
         detail,
         'openai',
         parseRetryAfter(res.headers.get('retry-after')),
+        carriedDocuments,
       );
     }
     try {
@@ -501,7 +519,7 @@ export class OpenAICompatProvider implements ChatProvider {
       // A truncated body (`res.json()` on a half-read socket) and any other
       // read failure land here; a caller cancel arrives as its own abort, which
       // the retry policy refuses to retry because that same signal is aborted.
-      throw toProviderError(e, 'openai');
+      throw toProviderError(e, 'openai', { documents: carriedDocuments });
     } finally {
       req.signal?.removeEventListener('abort', relay);
     }

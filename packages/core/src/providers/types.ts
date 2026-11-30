@@ -8,6 +8,20 @@
 /** The image types both wire formats accept. Narrow on purpose. */
 export type ImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
+/**
+ * A PDF the user attached (2026-11-30). `data` is base64 WITHOUT a `data:`
+ * URL prefix — the prefix is a wire detail each adapter spells its own way —
+ * and `name` is the file's base name, which the OpenAI-compatible wire needs
+ * as `filename`.
+ */
+export interface DocumentAttachment {
+  mime: 'application/pdf';
+  /** base64, no `data:` prefix. */
+  data: string;
+  /** The file's base name, e.g. `spec.pdf`. */
+  name: string;
+}
+
 export type CanonicalContent =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
@@ -28,6 +42,21 @@ export type CanonicalContent =
       type: 'image';
       mime: ImageMime;
       data: string;
+    }
+  | {
+      /**
+       * 2026-11-30: an attached PDF, sent as the provider's native document.
+       * User turns only, like an image, and for the same reason never on the
+       * bus. Anthropic takes a `document` block with a base64 source;
+       * OpenAI-compatible wires take a `file` content part with a data URL and
+       * this `name` as the filename.
+       */
+      type: 'document';
+      mime: 'application/pdf';
+      /** base64, no `data:` prefix. */
+      data: string;
+      /** The file's base name, e.g. `spec.pdf`. */
+      name: string;
     };
 
 /** A tool result flowing back to the model inside a user turn. */

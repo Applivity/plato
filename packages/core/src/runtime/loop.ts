@@ -7,6 +7,7 @@ import { executeTool } from '../tools/execute.js';
 import { ShellManager } from '../tools/background.js';
 import { hostOf, isPrivateHostname } from '../tools/web.js';
 import type { ImageMime } from '../providers/types.js';
+import type { DocumentAttachment } from '../providers/types.js';
 import type { ToolArgs } from '../tools/execute.js';
 import type { McpServer } from '../mcp/client.js';
 import { MAX_MESSAGE_CHARS } from '../live.js';
@@ -495,6 +496,13 @@ export interface LoopOptions {
    * the transcript, so base64 in it would land in every run's JSONL.
    */
   images?: { mime: ImageMime; data: string }[];
+  /**
+   * 2026-11-30: PDFs to send with the opening user turn, beside the images.
+   * The same rule as `images` — never folded into `task`, because the task is
+   * written verbatim to the transcript and base64 there would land in every
+   * run's JSONL. The host owns the caps and loads the bytes.
+   */
+  documents?: DocumentAttachment[];
   onToolEvent?: (event: {
     tool: string;
     args: ToolArgs;
@@ -840,12 +848,14 @@ async function runLoop(
       continue; // must open with a user turn
     }
     const images = h.images ?? [];
+    const documents = h.documents ?? [];
     const last = messages[messages.length - 1];
     // A turn with attachments is never folded into its neighbour: the merge
     // below joins TEXT blocks, and doing that would strand the images on the
     // other side of the boundary they belong to.
     if (
       images.length === 0 &&
+      documents.length === 0 &&
       h.role === prevRole &&
       last &&
       last.content[0]?.type === 'text'
@@ -855,17 +865,24 @@ async function runLoop(
     }
     messages.push({
       role: h.role,
-      // Attachments (2026-11-30): a history turn that carried images becomes
-      // the image blocks and then its text — the same shape the opening turn
-      // has. A turn without images builds exactly the message it did before.
+      // Attachments (2026-11-30): a history turn that carried images or PDFs
+      // becomes those blocks and then its text — the same shape the opening
+      // turn has. A turn without attachments builds exactly the message it did
+      // before.
       content:
-        images.length === 0
+        images.length === 0 && documents.length === 0
           ? [{ type: 'text', text: h.text }]
           : [
               ...images.map((i) => ({
                 type: 'image' as const,
                 mime: i.mime,
                 data: i.data,
+              })),
+              ...documents.map((d) => ({
+                type: 'document' as const,
+                mime: d.mime,
+                data: d.data,
+                name: d.name,
               })),
               { type: 'text' as const, text: h.text },
             ],
@@ -877,12 +894,19 @@ async function runLoop(
     // D49n: images ride the OPENING user turn, and never the task string. The
     // task goes into the `run-started` event, which the transcript writes
     // verbatim — megabytes of base64 in the task would land in every JSONL.
-    // Images first, so the model sees what the instruction is about.
+    // Images first, then PDFs (2026-11-30), so the model sees what the
+    // instruction is about.
     content: [
       ...(opts.images ?? []).map((i) => ({
         type: 'image' as const,
         mime: i.mime,
         data: i.data,
+      })),
+      ...(opts.documents ?? []).map((d) => ({
+        type: 'document' as const,
+        mime: d.mime,
+        data: d.data,
+        name: d.name,
       })),
       { type: 'text' as const, text: opts.task },
     ],

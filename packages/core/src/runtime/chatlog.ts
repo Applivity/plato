@@ -36,10 +36,15 @@
  * `FOLD_KEEP_FRACTION` of the window — never a row count.
  */
 import { INBOUND_MARKER, REPLY_MARKER } from '../live.js';
-import type { ImageMime } from '../providers/types.js';
+import type { DocumentAttachment, ImageMime } from '../providers/types.js';
 import { pathArgsOf } from '../security/paths.js';
 import { parseTodos, todoSummary } from '../tools/todo.js';
-import { IMAGE_TOKENS, estimateTokens, shouldAutoCompact } from './context.js';
+import {
+  DOCUMENT_TOKENS,
+  IMAGE_TOKENS,
+  estimateTokens,
+  shouldAutoCompact,
+} from './context.js';
 
 /** The part of a chat-log row these rules read. */
 export interface LogRow {
@@ -93,6 +98,13 @@ export interface LogRow {
    * that predates this field behaves exactly as it did.
    */
   readonly images?: { mime: ImageMime; data: string }[] | undefined;
+  /**
+   * 2026-11-30: PDFs to replay with this message row on a LATER run. The same
+   * request-time-only rule as `images`: the host loads the bytes and attaches
+   * them to the row it hands `planRequest`; the stored conversation keeps
+   * paths, names, sizes and digests, and no base64 reaches the record.
+   */
+  readonly documents?: DocumentAttachment[] | undefined;
 }
 
 /** A message the model should see, in wire form. */
@@ -105,6 +117,11 @@ export interface RequestTurn {
    * absent the loop builds exactly today's text-only message.
    */
   images?: { mime: ImageMime; data: string }[];
+  /**
+   * 2026-11-30: PDFs the host loaded for this turn. Carried, never chosen —
+   * the engine does not know about files, rules or replay counts.
+   */
+  documents?: DocumentAttachment[];
 }
 
 /**
@@ -305,9 +322,14 @@ function sentTokens(row: LogRow): number {
   if (!isMessageRow(row)) return 0;
   // Attachments: an image rides its turn and costs the same flat estimate the
   // context ring uses, so a crowded plan drops an attached turn no differently
-  // from a long one.
+  // from a long one. A PDF costs its own documented guess (2026-11-30).
   const images = (row.images ?? []).length;
-  return estimateTokens(row.text ?? '') + images * IMAGE_TOKENS;
+  const documents = (row.documents ?? []).length;
+  return (
+    estimateTokens(row.text ?? '') +
+    images * IMAGE_TOKENS +
+    documents * DOCUMENT_TOKENS
+  );
 }
 
 /** Indexes of the rows after `start` that a request actually carries. */
@@ -451,14 +473,16 @@ export function planRequest(
     flush();
     const inbound = row.cls === 'in';
     const images = row.images ?? [];
+    const documents = row.documents ?? [];
     out.push({
       role: row.cls === 'you' || inbound ? 'user' : 'assistant',
       text: inbound ? inboundTurn(row) : (row.text ?? ''),
-      // Attachments (2026-11-30): a row that carried images hands them on; a
-      // row without them produces the SAME turn object it always did — the
-      // property is not spelled out as `undefined`, so nothing downstream sees
-      // a new key where there is no attachment.
+      // Attachments (2026-11-30): a row that carried images or PDFs hands them
+      // on; a row without either produces the SAME turn object it always did —
+      // the properties are not spelled out as `undefined`, so nothing downstream
+      // sees a new key where there is no attachment.
       ...(images.length > 0 ? { images } : {}),
+      ...(documents.length > 0 ? { documents } : {}),
     });
   }
   flush();
@@ -480,7 +504,10 @@ export function requestFromLog(
 export function historyTokens(rows: readonly LogRow[]): number {
   let n = 0;
   for (const turn of requestFromLog(rows)) {
-    n += estimateTokens(turn.text) + (turn.images?.length ?? 0) * IMAGE_TOKENS;
+    n +=
+      estimateTokens(turn.text) +
+      (turn.images?.length ?? 0) * IMAGE_TOKENS +
+      (turn.documents?.length ?? 0) * DOCUMENT_TOKENS;
   }
   return n;
 }

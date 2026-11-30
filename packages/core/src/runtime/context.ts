@@ -125,6 +125,10 @@ function blockToText(b: CanonicalContent): string {
     // string is only a label — see IMAGE_TOKENS for the count that is used.
     return `[image ${b.mime}]`;
   }
+  if (b.type === 'document') {
+    // 2026-11-30: a label only, for the same reason. See DOCUMENT_TOKENS.
+    return `[pdf ${b.name}]`;
+  }
   const inputStr = JSON.stringify(b.input ?? {});
   return `[tool_use ${b.name} ${inputStr}]`;
 }
@@ -143,6 +147,17 @@ function blockToText(b: CanonicalContent): string {
  * image costs (attachments, 2026-11-30).
  */
 export const IMAGE_TOKENS = 1_600;
+
+/**
+ * 2026-11-30: a flat per-PDF estimate, and it is a GUESS — we add no PDF
+ * parser, so nothing here knows a page count. Three thousand tokens is roughly
+ * three dense pages of text, which is the common shape of a report or a spec
+ * someone attaches. A scan of a whole book costs more and the provider's own
+ * limit is the real ceiling; this number only has to keep the context ring and
+ * the fold from pretending a PDF is free. Same home as `IMAGE_TOKENS`, for the
+ * same reason.
+ */
+export const DOCUMENT_TOKENS = 3_000;
 
 function toolResultToText(b: {
   type: 'tool_result';
@@ -196,6 +211,9 @@ export function promptBreakdown(
         // tool_result path and was counted as a tool result — and, worse, was
         // rendered as `[tool_result undefined undefined]` (D49n).
         user += IMAGE_TOKENS;
+      } else if (b.type === 'document') {
+        // 2026-11-30: a PDF also rides a user turn, at its own flat guess.
+        user += DOCUMENT_TOKENS;
       } else {
         toolTok += estimateTokens(toolResultToText(b));
       }
@@ -251,6 +269,10 @@ export function buildCompactPrompt(
           // The summariser must never receive base64: it is a prompt, not a
           // payload, and the bytes would dwarf everything else in it (D49n).
           return `[image ${b.mime} — omitted from this summary]`;
+        }
+        if (b.type === 'document') {
+          // 2026-11-30: same rule for a PDF.
+          return `[pdf ${b.name} — omitted from this summary]`;
         }
         return `[tool_result${b.isError ? ' (error)' : ''} ${b.content}]`;
       })

@@ -94,6 +94,11 @@ export class AnthropicNativeProvider implements ChatProvider {
   }
 
   async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+    // 2026-11-30: whether this request carries a PDF decides how a 400 that
+    // names a content part is reported — see `providerFailure`.
+    const carriedDocuments = req.messages.some((m) =>
+      m.content.some((b) => b.type === 'document'),
+    );
     const messages: MessageParam[] = req.messages.map((m) => ({
       role: m.role,
       content: m.content.map((b): ContentBlockParam | ToolResultBlockParam => {
@@ -116,6 +121,16 @@ export class AnthropicNativeProvider implements ChatProvider {
           return {
             type: 'image',
             source: { type: 'base64', media_type: b.mime, data: b.data },
+          };
+        }
+        if (b.type === 'document') {
+          // 2026-11-30: a PDF as Anthropic's native document block. `name` is
+          // ours for the OpenAI-compatible wire; this one takes the bytes and
+          // the media type only, and the SDK's DocumentBlockParam accepts
+          // exactly this shape.
+          return {
+            type: 'document',
+            source: { type: 'base64', media_type: 'application/pdf', data: b.data },
           };
         }
         return { type: 'text', text: b.text };
@@ -192,7 +207,7 @@ export class AnthropicNativeProvider implements ChatProvider {
       // D49d: previously this file had NO error handling — the SDK's error
       // escaped raw and the shell replaced it with a fixed sentence. The SDK
       // puts the HTTP status on the error object; keep it.
-      throw toProviderError(e, 'anthropic');
+      throw toProviderError(e, 'anthropic', { documents: carriedDocuments });
     }
 
     return mapMessage(res);

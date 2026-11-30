@@ -95,6 +95,72 @@ export function looksLikeImage(rel: string): boolean {
  */
 export const DEFAULT_MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 
+/**
+ * The raw-byte cap for one PDF (2026-11-30). PDFs are sent natively, and the
+ * providers' own document limits are the far end; 8 MB keeps a normal report
+ * inside the request without inviting a scan of a whole book.
+ */
+export const MAX_PDF_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The raw-byte cap for ONE message's attachments, all kinds together
+ * (2026-11-30, founder's option A). Per-file caps do not bound a message: ten
+ * files each just under their own limit still make one request no endpoint
+ * will take. The host and the CLI read this constant, and nothing re-declares
+ * the number.
+ */
+export const MAX_MESSAGE_ATTACH_BYTES = 10 * 1024 * 1024;
+
+/**
+ * The files one message may carry, all kinds together (2026-12-01, founder).
+ *
+ * A byte cap does not bound the COUNT: twenty tiny screenshots and twenty
+ * reports are the same request to the wire and a different one to a person
+ * reading the chips. The VS Code host and the CLI both enforce this number,
+ * so it has one home here — neither re-declares it.
+ */
+export const MAX_MESSAGE_ATTACH_FILES = 20;
+
+/**
+ * The character cap for one text attachment (2026-12-01, founder). A text file
+ * is inlined into the request, so its own cap is in CHARACTERS, not bytes: one
+ * megabyte of UTF-8 is still a lot of prompt, but a spec or a log of this size
+ * is a normal thing to attach.
+ */
+export const MAX_TEXT_ATTACH_BYTES = 1024 * 1024;
+
+/**
+ * The characters one MESSAGE may include across its text attachments
+ * (2026-12-01). Per-file caps do not bound a message: four files each just
+ * under their own cap would still put four megabytes of text in one request
+ * and turn a normal send into a context-window failure. The hosts include at
+ * most this many characters and replace the rest with a note naming the path;
+ * core does not truncate, it only owns the number.
+ */
+export const MAX_TEXT_INCLUDE_CHARS = 400_000;
+
+/** `400000` → `400,000`, without depending on the runtime's locale data. */
+function withThousands(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * The note a host puts where a text attachment was cut (2026-12-01).
+ *
+ * One sentence, produced here so the hosts and the CLI cannot drift: the user
+ * must be able to tell what the model saw, and the model must be able to read
+ * the rest itself — hence the path. `name` is the path as stored
+ * (workspace-relative or absolute). Core does not truncate; it only owns the
+ * words for the cut.
+ */
+export function textCutNote(name: string): string {
+  return (
+    '[attachment: ' + name + ' — first ' +
+    withThousands(MAX_TEXT_INCLUDE_CHARS) +
+    ' characters shown; the file is at ' + name + ']'
+  );
+}
+
 /** What a supported image looks like once loaded. */
 export interface ImageAttachment {
   /** Workspace-relative path, for display and the transcript's metadata. */
