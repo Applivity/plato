@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
+  DEFAULT_MAX_IMAGE_BYTES,
+  MAX_MESSAGE_ATTACH_BYTES,
+  MAX_MESSAGE_ATTACH_FILES,
+  MAX_PDF_BYTES,
+  MAX_TEXT_ATTACH_BYTES,
+  MAX_TEXT_INCLUDE_CHARS,
+  humanBytes,
   isSecretPath,
   loadImageAttachment,
   loadImageFile,
   looksLikeImage,
   readErrorReason,
+  textCutNote,
+  type DocumentAttachment,
   type ImageMime,
 } from '@applivity/plato-core';
 import type { ChatRow, StoredAttachment } from './compaction.js';
@@ -19,24 +29,34 @@ import type { ChatRow, StoredAttachment } from './compaction.js';
  * project is not an answer. Every other guard does apply, and it is the same one
  * the desktop chat uses:
  *
- *   - the bytes decide whether an image is an image (3 MB raw cap);
- *   - a text file is capped at 200 KB, measured in characters;
+ *   - the bytes decide whether an image is an image, and whether a file is a
+ *     PDF; each kind has its own size cap;
+ *   - a text file is capped in characters, and one message includes only a
+ *     fixed number of them across its text files;
+ *   - one message holds at most a fixed number of files and a fixed total;
  *   - the secret deny-list is checked on the path before anything is read;
  *   - a refusal names its cause.
  *
  * A relative mention keeps the old, narrower meaning: an image inside the
  * project is attached, and anything else stays the text the user typed.
  */
-export const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
-export const MAX_TEXT_ATTACH_BYTES = 200 * 1024;
+export const MAX_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES;
 
 export interface TaskAttachments {
   /** The task the model reads: the typed text plus any outside text files. */
   task: string;
   images: { mime: ImageMime; data: string }[];
+  /** PDFs for this run's opening turn, in the core wire shape. */
+  documents: DocumentAttachment[];
   /** What the saved conversation keeps of these attachments — never bytes. */
   stored: StoredAttachment[];
-  rejected: { path: string; kind: 'image' | 'file'; reason: string }[];
+  rejected: {
+    path: string;
+    kind: 'image' | 'file';
+    reason: string;
+    /** The whole line, when the cause has a plain-sentence form. */
+    sentence?: string;
+  }[];
 }
 
 /** The same rule the desktop picker uses; a Windows path is testable anywhere. */
@@ -50,22 +70,62 @@ function baseName(raw: string): string {
   return cut >= 0 ? raw.slice(cut + 1) : raw;
 }
 
-async function readOutsideText(
-  abs: string,
-): Promise<{ ok: true; body: string } | { ok: false; reason: string }> {
-  let text: string;
+/**
+ * A PDF is recognised by its header, never by its name: a `.pdf` that is not
+ * one stays a text attachment, and a PDF named anything else is still a PDF.
+ */
+function isPdf(bytes: Buffer): boolean {
+  return bytes.subarray(0, 5).toString('latin1') === '%PDF-';
+}
+
+/**
+ * The aggregate check. `total` is what the message already holds; `size` is the
+ * file about to be accepted. The sentence names the sum as it would be, so the
+ * person can see which number is over the line.
+ */
+function overTotalSentence(total: number, size: number): string | undefined {
+  const sum = total + size;
+  if (sum <= MAX_MESSAGE_ATTACH_BYTES) return undefined;
+  return (
+    `These files add up to ${humanBytes(sum)}. One message can hold ` +
+    `${humanBytes(MAX_MESSAGE_ATTACH_BYTES)} — remove a file, or send it in a second message.`
+  );
+}
+
+/**
+ * The line a refusal reads as: the file, the limit and the way forward, in the
+ * same voice as the per-file and per-message size sentences. One home, because
+ * the count and the total must not sound like different rules.
+ */
+export function tooManyFilesSentence(files: number): string {
+  return (
+    `That is ${files} files. One message can hold ${MAX_MESSAGE_ATTACH_FILES} — ` +
+    'remove a file, or send it in a second message.'
+  );
+}
+
+/** `shot.png is 4 MB. One image can be at most 3 MB.` Only for a size cause. */
+async function imageSizeSentence(raw: string, root: string): Promise<string | undefined> {
+  const path = isAbsoluteMention(raw) ? raw : join(root, raw);
   try {
-    text = await readFile(abs, 'utf8');
-  } catch (error) {
-    return { ok: false, reason: readErrorReason(error) };
+    const info = await stat(path);
+    if (!info.isFile() || info.size <= MAX_IMAGE_BYTES) return undefined;
+    return (
+      `${baseName(raw)} is ${humanBytes(info.size)}. ` +
+      `One image can be at most ${humanBytes(MAX_IMAGE_BYTES)}.`
+    );
+  } catch {
+    return undefined;
   }
-  if (text.length > MAX_TEXT_ATTACH_BYTES) {
-    return {
-      ok: false,
-      reason: `${text.length} characters is over the 200 KB text cap`,
-    };
-  }
-  return { ok: true, body: text };
+}
+
+/** What the host says when a file was accepted: its name and its real size. */
+export function attachedNotice(attachment: StoredAttachment): string {
+  const size =
+    attachment.kind === 'text'
+      ? (attachment.size ?? Buffer.byteLength(attachment.body, 'utf8'))
+      : attachment.size;
+  return `Attached ${attachment.name} — ${humanBytes(size)}.`;
 }
 
 /**
@@ -77,22 +137,50 @@ export async function taskAttachments(
   root: string,
 ): Promise<TaskAttachments> {
   const images: TaskAttachments['images'] = [];
+  const documents: TaskAttachments['documents'] = [];
   const stored: StoredAttachment[] = [];
   const rejected: TaskAttachments['rejected'] = [];
   const seen = new Set<string>();
   let out = task;
+  // Every mention that WOULD attach counts, including one the cap refuses: the
+  // sentence reports what the message holds as the person typed it.
+  let attempted = 0;
+  // Raw bytes accepted so far, all kinds together (2026-11-30).
+  let total = 0;
+  // Characters of text included so far; one message includes at most one
+  // budget across its text files (2026-12-01).
+  let textIncluded = 0;
 
   for (const match of task.matchAll(/@([^\s@]+)/g)) {
     const raw = match[1] ?? '';
     if (raw.length === 0 || seen.has(raw)) continue;
     seen.add(raw);
     const absolute = isAbsoluteMention(raw);
+    const image = looksLikeImage(raw);
 
-    if (looksLikeImage(raw)) {
+    if (image || absolute) {
+      attempted += 1;
+      if (attempted > MAX_MESSAGE_ATTACH_FILES) {
+        rejected.push({
+          path: raw,
+          kind: image ? 'image' : 'file',
+          reason: `over the ${MAX_MESSAGE_ATTACH_FILES}-file limit`,
+          sentence: tooManyFilesSentence(attempted),
+        });
+        continue;
+      }
+    }
+
+    if (image) {
       const loaded = absolute
         ? await loadImageFile(raw, MAX_IMAGE_BYTES)
         : await loadImageAttachment(raw, root, MAX_IMAGE_BYTES);
       if (loaded.ok) {
+        const over = overTotalSentence(total, loaded.image.bytes);
+        if (over !== undefined) {
+          rejected.push({ path: raw, kind: 'image', reason: 'over the message total', sentence: over });
+          continue;
+        }
         images.push({ mime: loaded.image.mime, data: loaded.image.data });
         stored.push({
           kind: 'image',
@@ -102,8 +190,19 @@ export async function taskAttachments(
           mime: loaded.image.mime,
           digest: digestOf(loaded.image.data),
         });
+        total += loaded.image.bytes;
       } else {
-        rejected.push({ path: raw, kind: 'image', reason: loaded.reason });
+        // The loader checked the size before the bytes, so a size cause is the
+        // only one that gets the sentence; every other cause keeps its words.
+        const sentence = loaded.reason.includes('is over the')
+          ? await imageSizeSentence(raw, root)
+          : undefined;
+        rejected.push({
+          path: raw,
+          kind: 'image',
+          reason: loaded.reason,
+          ...(sentence === undefined ? {} : { sentence }),
+        });
       }
       continue;
     }
@@ -115,18 +214,82 @@ export async function taskAttachments(
       rejected.push({ path: raw, kind: 'file', reason: 'on the secret deny-list' });
       continue;
     }
-    const read = await readOutsideText(raw);
-    if (!read.ok) {
-      rejected.push({ path: raw, kind: 'file', reason: read.reason });
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(raw);
+    } catch (error) {
+      rejected.push({ path: raw, kind: 'file', reason: readErrorReason(error) });
       continue;
     }
-    out += `\n\n[attachment: ${baseName(raw)}]\n\`\`\`\n${read.body}\n\`\`\``;
-    // The exact body that was sent: a later run replays it word for word
-    // instead of re-reading a file that may have moved on.
-    stored.push({ kind: 'text', name: baseName(raw), body: read.body });
+
+    // A PDF rides natively, like an image, and is told from text by its bytes.
+    if (isPdf(bytes)) {
+      const name = baseName(raw);
+      if (bytes.length > MAX_PDF_BYTES) {
+        rejected.push({
+          path: raw,
+          kind: 'file',
+          reason: `over the PDF limit`,
+          sentence:
+            `${name} is ${humanBytes(bytes.length)}. ` +
+            `One PDF can be at most ${humanBytes(MAX_PDF_BYTES)}.`,
+        });
+        continue;
+      }
+      const over = overTotalSentence(total, bytes.length);
+      if (over !== undefined) {
+        rejected.push({ path: raw, kind: 'file', reason: 'over the message total', sentence: over });
+        continue;
+      }
+      const data = bytes.toString('base64');
+      documents.push({ mime: 'application/pdf', data, name });
+      stored.push({ kind: 'pdf', path: raw, name, size: bytes.length, digest: digestOf(data) });
+      total += bytes.length;
+      continue;
+    }
+
+    const text = bytes.toString('utf8');
+    const fileBytes = Buffer.byteLength(text, 'utf8');
+    if (text.length > MAX_TEXT_ATTACH_BYTES) {
+      rejected.push({
+        path: raw,
+        kind: 'file',
+        reason: `${text.length} characters is over the text cap`,
+        sentence:
+          `${baseName(raw)} is ${humanBytes(fileBytes)}. ` +
+          `One text file can be at most ${humanBytes(MAX_TEXT_ATTACH_BYTES)}.`,
+      });
+      continue;
+    }
+    // The message includes text up to one budget. What does not fit is a note
+    // that names the path, so the model can read the rest itself.
+    const remaining = Math.max(0, MAX_TEXT_INCLUDE_CHARS - textIncluded);
+    const included = text.length > remaining ? text.slice(0, remaining) : text;
+    const cut = included.length < text.length;
+    const sent = Buffer.byteLength(included, 'utf8');
+    const over = overTotalSentence(total, sent);
+    if (over !== undefined) {
+      rejected.push({ path: raw, kind: 'file', reason: 'over the message total', sentence: over });
+      continue;
+    }
+    out += `\n\n[attachment: ${baseName(raw)}]\n\`\`\`\n${included}\n\`\`\``;
+    if (cut) {
+      out += `\n\n${textCutNote(raw)}`;
+    }
+    // The exact characters that were sent: a later run replays them word for
+    // word instead of re-reading a file that may have moved on.
+    stored.push({
+      kind: 'text',
+      path: raw,
+      name: baseName(raw),
+      size: fileBytes,
+      body: included,
+    });
+    textIncluded += included.length;
+    total += sent;
   }
 
-  return { task: out, images, stored, rejected };
+  return { task: out, images, documents, stored, rejected };
 }
 
 /** sha256 of the raw bytes, lowercase hex: the check before a replay. */
@@ -134,13 +297,20 @@ function digestOf(base64: string): string {
   return createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
 }
 
-/** How many images a later turn carries — newest three, the same rule as the panel. */
-export const REPLAY_IMAGE_LIMIT = 3;
+/** How many images a later turn carries — newest five, the founder's number. */
+export const REPLAY_IMAGE_LIMIT = 5;
+
+/** How many PDFs a later turn carries: the newest one only (2026-11-30). */
+export const REPLAY_PDF_LIMIT = 1;
 
 type ImageNoteWhy = 'not included' | 'no longer available' | 'changed since it was sent' | 'could not be read';
 
 function imageNote(name: string, why: ImageNoteWhy): string {
   return `\n\n[image: ${name} — ${why}]`;
+}
+
+function pdfNote(name: string, why: ImageNoteWhy): string {
+  return `\n\n[PDF: ${name} — ${why}]`;
 }
 
 /**
@@ -149,43 +319,49 @@ function imageNote(name: string, why: ImageNoteWhy): string {
  *
  * A turn's stored text bodies are replayed word for word, because a file the
  * user attached is content they sent, not a live pointer. Images are read again
- * — the newest `REPLAY_IMAGE_LIMIT` only — under the same cap rule the picker
- * uses. A file that is gone, or whose digest no longer matches, becomes a short
- * note: never a silent gap, and never stale bytes passed off as the image the
- * user sent. Older images keep a placeholder so the model still knows they
- * existed.
+ * — the newest `REPLAY_IMAGE_LIMIT` only, and the newest `REPLAY_PDF_LIMIT`
+ * PDFs — under the same cap rule the picker uses. A file that is gone, or whose
+ * digest no longer matches, becomes a short note: never a silent gap, and never
+ * stale bytes passed off as the file the user sent. Older attachments keep a
+ * placeholder so the model still knows they existed.
  */
 export async function replayAttachments(
   rows: readonly ChatRow[],
   root: string,
 ): Promise<ChatRow[]> {
-  const references: { row: number; image: Extract<StoredAttachment, { kind: 'image' }> }[] = [];
+  type ImageRef = Extract<StoredAttachment, { kind: 'image' }>;
+  type PdfRef = Extract<StoredAttachment, { kind: 'pdf' }>;
+  const images: { row: number; attachment: ImageRef }[] = [];
+  const pdfs: { row: number; attachment: PdfRef }[] = [];
   rows.forEach((row, index) => {
     if (row.k !== 'msg') return;
     for (const attachment of row.attachments ?? []) {
-      if (attachment.kind === 'image') references.push({ row: index, image: attachment });
+      if (attachment.kind === 'image') images.push({ row: index, attachment });
+      else if (attachment.kind === 'pdf') pdfs.push({ row: index, attachment });
     }
   });
-  const newest = new Set(references.slice(-REPLAY_IMAGE_LIMIT).map((entry) => entry.image));
-  const carried = new Map<number, { mime: ImageMime; data: string }[]>();
+  const newestImages = new Set(images.slice(-REPLAY_IMAGE_LIMIT).map((entry) => entry.attachment));
+  const newestPdfs = new Set(pdfs.slice(-REPLAY_PDF_LIMIT).map((entry) => entry.attachment));
+  const carriedImages = new Map<number, { mime: ImageMime; data: string }[]>();
+  const carriedPdfs = new Map<number, DocumentAttachment[]>();
   const notes = new Map<number, string[]>();
   const note = (row: number, text: string): void => {
     notes.set(row, [...(notes.get(row) ?? []), text]);
   };
 
-  for (const { row, image } of references) {
-    if (!newest.has(image)) {
-      note(row, imageNote(image.name, 'not included'));
+  for (const { row, attachment } of images) {
+    if (!newestImages.has(attachment)) {
+      note(row, imageNote(attachment.name, 'not included'));
       continue;
     }
-    const loaded = isAbsoluteMention(image.path)
-      ? await loadImageFile(image.path, MAX_IMAGE_BYTES)
-      : await loadImageAttachment(image.path, root, MAX_IMAGE_BYTES);
+    const loaded = isAbsoluteMention(attachment.path)
+      ? await loadImageFile(attachment.path, MAX_IMAGE_BYTES)
+      : await loadImageAttachment(attachment.path, root, MAX_IMAGE_BYTES);
     if (!loaded.ok) {
       note(
         row,
         imageNote(
-          image.name,
+          attachment.name,
           loaded.reason.startsWith('file not found')
             ? 'no longer available'
             : 'could not be read',
@@ -193,11 +369,38 @@ export async function replayAttachments(
       );
       continue;
     }
-    if (digestOf(loaded.image.data) !== image.digest) {
-      note(row, imageNote(image.name, 'changed since it was sent'));
+    if (digestOf(loaded.image.data) !== attachment.digest) {
+      note(row, imageNote(attachment.name, 'changed since it was sent'));
       continue;
     }
-    carried.set(row, [...(carried.get(row) ?? []), { mime: loaded.image.mime, data: loaded.image.data }]);
+    carriedImages.set(row, [
+      ...(carriedImages.get(row) ?? []),
+      { mime: loaded.image.mime, data: loaded.image.data },
+    ]);
+  }
+
+  for (const { row, attachment } of pdfs) {
+    if (!newestPdfs.has(attachment)) {
+      note(row, pdfNote(attachment.name, 'not included'));
+      continue;
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(attachment.path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      note(row, pdfNote(attachment.name, code === 'ENOENT' ? 'no longer available' : 'could not be read'));
+      continue;
+    }
+    const data = bytes.toString('base64');
+    if (digestOf(data) !== attachment.digest) {
+      note(row, pdfNote(attachment.name, 'changed since it was sent'));
+      continue;
+    }
+    carriedPdfs.set(row, [
+      ...(carriedPdfs.get(row) ?? []),
+      { mime: 'application/pdf', data, name: attachment.name },
+    ]);
   }
 
   return rows.map((row, index) => {
@@ -206,15 +409,26 @@ export async function replayAttachments(
     for (const attachment of row.attachments ?? []) {
       if (attachment.kind === 'text') {
         extra.push(`\n\n[attachment: ${attachment.name}]\n\`\`\`\n${attachment.body}\n\`\`\``);
+        // A file that was cut when it was sent is cut again on every later
+        // turn, with the same note, so the model is never shown a partial file
+        // as if it were whole.
+        if (
+          attachment.size !== undefined &&
+          attachment.size > Buffer.byteLength(attachment.body, 'utf8')
+        ) {
+          extra.push(`\n\n${textCutNote(attachment.path ?? attachment.name)}`);
+        }
       }
     }
     extra.push(...(notes.get(index) ?? []));
-    const images = carried.get(index);
-    if (extra.length === 0 && images === undefined) return row;
+    const rowImages = carriedImages.get(index);
+    const rowPdfs = carriedPdfs.get(index);
+    if (extra.length === 0 && rowImages === undefined && rowPdfs === undefined) return row;
     return {
       ...row,
       ...(extra.length === 0 ? {} : { text: `${row.text ?? ''}${extra.join('')}` }),
-      ...(images === undefined ? {} : { images }),
+      ...(rowImages === undefined ? {} : { images: rowImages }),
+      ...(rowPdfs === undefined ? {} : { documents: rowPdfs }),
     };
   });
 }

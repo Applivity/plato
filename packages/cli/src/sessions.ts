@@ -110,7 +110,30 @@ function parseAttachments(value: unknown): StoredAttachment[] | undefined {
     const a = entry as Record<string, unknown>;
     if (a['kind'] === 'text') {
       if (typeof a['name'] === 'string' && typeof a['body'] === 'string') {
-        out.push({ kind: 'text', name: a['name'], body: a['body'] });
+        out.push({
+          kind: 'text',
+          name: a['name'],
+          body: a['body'],
+          ...(typeof a['path'] === 'string' ? { path: a['path'] } : {}),
+          ...(typeof a['size'] === 'number' ? { size: a['size'] } : {}),
+        });
+      }
+      continue;
+    }
+    if (a['kind'] === 'pdf') {
+      if (
+        typeof a['path'] === 'string' &&
+        typeof a['name'] === 'string' &&
+        typeof a['size'] === 'number' &&
+        typeof a['digest'] === 'string'
+      ) {
+        out.push({
+          kind: 'pdf',
+          path: a['path'],
+          name: a['name'],
+          size: a['size'],
+          digest: a['digest'],
+        });
       }
       continue;
     }

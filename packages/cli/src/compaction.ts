@@ -53,7 +53,28 @@ export type StoredAttachment =
       /** sha256 of the raw bytes, lowercase hex. */
       digest: string;
     }
-  | { kind: 'text'; name: string; body: string };
+  | {
+      kind: 'pdf';
+      /** Always a path the user typed: a PDF is accepted by its bytes. */
+      path: string;
+      name: string;
+      size: number;
+      /** sha256 of the raw bytes, lowercase hex. */
+      digest: string;
+    }
+  | {
+      kind: 'text';
+      /** The path as typed: the cut note names it so the model can read the rest. */
+      path?: string;
+      name: string;
+      /**
+       * The whole file's UTF-8 byte count, for the size line. Optional: a file
+       * saved before the size was recorded falls back to the body's own length.
+       */
+      size?: number;
+      /** The characters that were actually sent; a later run replays them verbatim. */
+      body: string;
+    };
 
 export type ChatRow = LogRow & {
   k: 'msg' | 'tool' | 'compact';

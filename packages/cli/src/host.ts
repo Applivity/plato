@@ -26,7 +26,7 @@ import {
   type WorkerEnv,
   toolWords,
 } from '@applivity/plato-core';
-import { MAX_IMAGE_BYTES, taskAttachments } from './attachments.js';
+import { MAX_IMAGE_BYTES, attachedNotice, taskAttachments } from './attachments.js';
 import type { StoredAttachment } from './compaction.js';
 import { type PlatoConfig } from './config.js';
 import {
@@ -500,9 +500,15 @@ export async function executeTask(
 
   const attached = await taskAttachments(options.task, options.root);
   for (const skip of attached.rejected) {
+    // A cause with a plain-sentence form is shown exactly as written; the rest
+    // keep the older line so nothing that worked before reads differently.
     sink.notice(
-      `${skip.kind === 'image' ? 'Image' : 'File'} @${skip.path} not attached — ${skip.reason}`,
+      skip.sentence ??
+        `${skip.kind === 'image' ? 'Image' : 'File'} @${skip.path} not attached — ${skip.reason}`,
     );
+  }
+  for (const attachment of attached.stored) {
+    sink.notice(attachedNotice(attachment));
   }
   if (attached.stored.length > 0) {
     sink.attached?.(attached.stored);
@@ -523,6 +529,7 @@ export async function executeTask(
       // the team matches the one the user sees.
       team: { mode: config.team, watchers: handles.map((handle) => handle.name) },
       ...(attached.images.length === 0 ? {} : { images: attached.images }),
+      ...(attached.documents.length === 0 ? {} : { documents: attached.documents }),
       platform: options.platform ?? process.platform,
       env: workerEnvironment(options.root, options.platform ?? process.platform),
       getMode,

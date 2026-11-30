@@ -101,6 +101,7 @@ describe('session store', () => {
             mime: 'image/png',
             digest: 'ab'.repeat(32),
           },
+          { kind: 'pdf', path: '/tmp/spec.pdf', name: 'spec.pdf', size: 1024, digest: 'cd'.repeat(32) },
           { kind: 'text', name: 'notes.txt', body: 'alpha' },
         ],
         // A hand edit could leave request-time bytes here. The store only keeps
@@ -125,6 +126,7 @@ describe('session store', () => {
         attachments: [
           { kind: 'image', path: 'x', name: 'x', size: 1, mime: 'text/plain', digest: 'd' },
           { kind: 'image', path: 'y', name: 'y', size: 1, mime: 'image/png' },
+          { kind: 'pdf', path: 'p', name: 'p', size: 'big', digest: 'd' },
           { kind: 'text', name: 5, body: 'b' },
           { kind: 'text', name: 'ok.txt', body: 'fine' },
           { kind: 'prose', name: 'p' },
