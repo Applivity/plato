@@ -549,6 +549,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         await ctx.workspaceState.update(tabLogKey(tabId), undefined);
         await ctx.workspaceState.update(tabTitleKey(tabId), undefined);
         await ctx.workspaceState.update(tabModeKey(tabId), undefined);
+        await ctx.workspaceState.update(tabChatIdKey(tabId), undefined);
         closing.delete(tabId);
       })();
     });
@@ -901,6 +902,13 @@ const SIDE_NAME = 'Plato';
 const tabLogKey = (id: string): string => `plato.chat.${id}.log`;
 const tabTitleKey = (id: string): string => `plato.chat.${id}.title`;
 const tabModeKey = (id: string): string => `plato.chat.${id}.mode`;
+/**
+ * The stored chat this conversation was resumed from, if any. It is what makes
+ * History hold ONE item per conversation for its whole life: a close updates
+ * that item instead of adding a second one, and the link survives a reload so
+ * a restored conversation cannot archive itself again.
+ */
+const tabChatIdKey = (id: string): string => `plato.chat.${id}.chatId`;
 
 interface TabRecord {
   id: string;
@@ -1032,6 +1040,21 @@ interface StoredChat {
   title: string;
   ts: string;
   log: Entry[];
+}
+
+/**
+ * A cheap fingerprint of the last log row. The archive's "nothing new" guard
+ * uses it beside the length, because a log held at its cap can gain a row and
+ * lose one in the same push, leaving the length unchanged while the content is
+ * not. Both sides are plain JSON values, so this compares equal after a reload.
+ */
+function tailOf(log: Entry[]): string {
+  const e = log[log.length - 1];
+  if (e === undefined) return '';
+  const text = 'text' in e && typeof e.text === 'string' ? e.text : '';
+  const cls = 'cls' in e && typeof e.cls === 'string' ? e.cls : '';
+  const t = 't' in e && typeof e.t === 'number' ? e.t : '';
+  return [e.k, cls, t, text].join('\u0000');
 }
 
 /**
@@ -1426,8 +1449,8 @@ class ChatHost {
   private titleManuallySet = false;
   /** D41: a title call is in flight — don't double-fire. */
   private titleInFlight = false;
-  /** D41: log length at the last archive; only archive what's new. */
-  private archivedUpTo = 0;
+  /** The stored chat this tab was resumed from; '' when it never was. */
+  private linkedChatId = '';
   /** D44a: root-relative paths awaiting send; host-authoritative. */
   private pendingAttachments: string[] = [];
   /** D49o: attached images, kept apart from text so they never enter the task. */
@@ -1491,6 +1514,9 @@ class ChatHost {
     this.log = ctx.workspaceState.get<Entry[]>(tabLogKey(tabId), []);
     // D40: the conversation title survives reloads with the log.
     this.chatTitle = ctx.workspaceState.get<string>(tabTitleKey(tabId), '');
+    // The link survives a reload too, which is what stops a restored
+    // conversation from archiving itself as a second History entry on close.
+    this.linkedChatId = ctx.workspaceState.get<string>(tabChatIdKey(tabId), '');
     // D49bj: and the mode survives them too. Validated on the way in because
     // this value comes off disk — the picker is the only writer and offers only
     // the three, but a stored file is a boundary, and an unrecognised value
@@ -3593,9 +3619,8 @@ class ChatHost {
       this.recordTrim(LOG_MAX);
     }
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
-    // A fold grew the log: let the next archive snapshot it instead of being
-    // skipped by the growth guard.
-    this.archivedUpTo = 0;
+    // A fold adds its summary row, so the live log differs from the stored
+    // copy and the next archive updates it instead of being skipped.
     const decorated = this.log.map((e) =>
       e.k === 'msg' && e.cls === 'bot'
         ? { ...e, html: renderMarkdown(e.text) }
@@ -4429,7 +4454,19 @@ class ChatHost {
     return this.ctx.workspaceState.get<StoredChat[]>(SESSIONS_KEY, []);
   }
 
-  /** Archives the current conversation (called when the tab closes). */
+  /**
+   * Archives the current conversation (called when the tab closes).
+   *
+   * It is an UPSERT: one conversation is one History item for its whole life.
+   * A conversation resumed from a stored chat updates that chat's title, time
+   * and log in place and moves it to the front; it never gains a second row.
+   * With no link — or a link whose entry is gone, deleted from History — it
+   * inserts a new entry and links it.
+   *
+   * The "nothing new" guard compares against the STORED log, not an in-memory
+   * marker: a reload resets every field in memory, and a marker that reset to
+   * zero archived the whole conversation again (the founder's third case).
+   */
   private archiveCurrentChat(): Promise<void> {
     // The read-modify-write runs in a queue shared by every host in this
     // window: two tabs can close within the same tick, and the second archive
@@ -4439,16 +4476,39 @@ class ChatHost {
       if (msgs.length === 0) {
         return;
       }
-      // D41: skip when nothing new was said since the last archive —
-      // closing and reopening the same conversation must not stack
-      // duplicate history snapshots.
-      if (this.log.length <= this.archivedUpTo) {
+      const sessions = this.sessions();
+      const prev =
+        this.linkedChatId === ''
+          ? undefined
+          : sessions.find((s) => s.id === this.linkedChatId);
+      if (prev !== undefined) {
+        // Nothing new since the last archive: same stored length. A log at its
+        // cap can grow without the length moving, so the tail row decides too —
+        // otherwise a capped conversation would freeze its stored copy.
+        if (
+          this.log.length === prev.log.length &&
+          tailOf(this.log) === tailOf(prev.log)
+        ) {
+          return;
+        }
+        // Keep the title the entry already has; the live title wins only when
+        // there is one (a rename after the resume). Never regenerate it.
+        const title = this.chatTitle || prev.title || 'Chat';
+        await this.ctx.workspaceState.update(
+          SESSIONS_KEY,
+          [{
+            ...prev,
+            title,
+            ts: new Date().toISOString(),
+            log: [...this.log],
+          }, ...sessions.filter((s) => s !== prev)].slice(0, SESSIONS_MAX),
+        );
         return;
       }
       const first = msgs.find((e) => e.k === 'msg' && e.cls === 'you');
-      const sessions = this.sessions();
+      const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       sessions.unshift({
-        id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        id,
         // D40: the model-generated / user-renamed title wins; the first
         // user message is only the fallback.
         title:
@@ -4461,7 +4521,8 @@ class ChatHost {
         SESSIONS_KEY,
         sessions.slice(0, SESSIONS_MAX),
       );
-      this.archivedUpTo = this.log.length;
+      this.linkedChatId = id;
+      await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), id);
     });
   }
 
@@ -4496,9 +4557,11 @@ class ChatHost {
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), this.chatTitle);
     this.applyPanelTitle();
     this.stateChanged();
-    // D41: the resumed content is already in History — only
-    // messages sent from here on should archive again.
-    this.archivedUpTo = this.log.length;
+    // This conversation now IS that History entry: closing updates it in place
+    // rather than adding a second row. The link is persisted so a reload keeps
+    // the same answer.
+    this.linkedChatId = s.id;
+    await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), s.id);
     const decorated = this.log.map((e) =>
       e.k === 'msg' && e.cls === 'bot' ? { ...e, html: renderMarkdown(e.text) } : e,
     );
@@ -4709,8 +4772,15 @@ class ChatHost {
     void queueSessionsWrite(async () => {
       const list = this.sessions();
       const next = list.filter((s) => s.id !== id);
-      if (next.length === list.length) return;
-      await this.ctx.workspaceState.update(SESSIONS_KEY, next);
+      if (next.length !== list.length) {
+        await this.ctx.workspaceState.update(SESSIONS_KEY, next);
+      }
+      // If this tab is showing that conversation, the link is now a ghost: a
+      // later close must start a fresh entry, not update the deleted one.
+      if (this.linkedChatId === id) {
+        this.linkedChatId = '';
+        await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), '');
+      }
     }).then(() => this.sendHistory());
   }
 
@@ -4783,6 +4853,11 @@ class ChatHost {
       }
       // Saved chats: the title and every message, one row at the first hit.
       for (const s of this.sessions()) {
+        // The linked stored chat is the SAME conversation as the live hit
+        // above, so through this door it would appear twice — the list's
+        // defect again. While the conversation is open, its current hit
+        // represents it here too.
+        if (liveMsgs.length > 0 && s.id === this.linkedChatId) continue;
         const sources = [
           String(s.title ?? ''),
           ...s.log.filter((e) => e.k === 'msg').map((e) => String(e.text ?? '')),
@@ -4887,23 +4962,28 @@ class ChatHost {
 
   /** The History page's payload. Sent on open, and re-sent after a deletion. */
   private sendHistory(): void {
+    const curMsgs = this.log.filter((e) => e.k === 'msg').length;
     const chats: {
       id: string;
       title: string;
       ts: string;
       count: number;
       current?: boolean;
-    }[] = this.sessions().map((s) => ({
-      id: s.id,
-      title: s.title,
-      ts: s.ts,
-      count: s.log.filter((e) => e.k === 'msg').length,
-    }));
+    }[] = this.sessions()
+      // The stored chat this conversation came from is the SAME conversation as
+      // the current row below, so listing both made an open chat read twice in
+      // History. The current row represents it while the tab is open.
+      .filter((s) => !(curMsgs > 0 && s.id === this.linkedChatId))
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        ts: s.ts,
+        count: s.log.filter((e) => e.k === 'msg').length,
+      }));
     // This conversation, then the saved ones. Open conversations are editor
     // tabs now, and that is where they are switched between: a History page
     // that also listed them made the list a third thing to read (Open (2),
     // Open, saved…) and the founder could not tell what he was looking at.
-    const curMsgs = this.log.filter((e) => e.k === 'msg').length;
     if (curMsgs > 0) {
       const first = this.log.find((e) => e.k === 'msg' && e.cls === 'you');
       chats.unshift({
@@ -5104,7 +5184,9 @@ class ChatHost {
     // D40: a fresh chat gets a fresh title.
     this.chatTitle = '';
     this.titleManuallySet = false;
-    this.archivedUpTo = 0;
+    // The old conversation's History entry is not this new chat's to update.
+    this.linkedChatId = '';
+    await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), '');
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), '');
     this.applyPanelTitle();
     this.stateChanged();

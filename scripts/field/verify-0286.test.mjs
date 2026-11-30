@@ -8,6 +8,8 @@
  *   - History draws both tabs and opens on Chats;
  *   - a search finds a word in an old chat, and a word that remains only in a
  *     run record finds the run;
+ *   - the per-row × asks in place, naming what it will delete, and nothing is
+ *     removed until the word Delete is clicked;
  *   - deleting a saved chat removes it;
  *   - deleting the CURRENT chat lands on a fresh empty chat, and the
  *     conversation is not left in History;
@@ -161,6 +163,44 @@ describe('0.28.6 real-window check — History, outside image, short window', fu
     return null;
   }
 
+  /**
+   * The History row's × asks in place: the first click opens an in-row question
+   * and removes nothing, and only the word Delete in that question destroys.
+   * Chats and run records share this shape, so both row call sites use this
+   * helper. A question that changed the list before Delete would be the old
+   * defect — one click (or a double-click) deleting with nothing said — so the
+   * row count is compared across the asking click.
+   */
+  async function deleteRow(button, question) {
+    const before = await read(`return document.querySelectorAll('#hibody .runitem').length;`);
+    await button.click();
+    await sleep(250);
+    const asked = await read(`
+      const item = document.querySelector('#hibody .runitem.confirming');
+      return {
+        open: document.body.classList.contains('show-history'),
+        confirming: !!item,
+        question: item ? (item.querySelector('.rconfirm-q') || {}).textContent || '' : '',
+        rows: document.querySelectorAll('#hibody .runitem').length,
+      };
+    `);
+    if (!(asked.open && asked.confirming && asked.question === question)) {
+      throw new Error(`the × did not ask ${JSON.stringify(question)}: ${JSON.stringify(asked)}`);
+    }
+    if (asked.rows !== before) {
+      throw new Error(`the asking click changed the list: ${before} rows, then ${asked.rows}`);
+    }
+    say(`OK   the × asks before it deletes, and the row stays  "${asked.question}"`);
+    const yes = await field.driver.findElement(By.css('.rconfirm .rdel-confirm'));
+    await yes.click();
+    await sleep(200);
+  }
+
+  /**
+   * Delete all keeps the older arm-then-confirm: one click arms it, the second
+   * performs it. It is the only control in History that uses two clicks on the
+   * same button, so it is the only caller of this helper.
+   */
   async function fireDelete(button) {
     await button.click();
     await sleep(200);
@@ -236,7 +276,10 @@ describe('0.28.6 real-window check — History, outside image, short window', fu
     await field.switchToChatFrame();
     const savedRow = await rowWith('bananaword');
     if (savedRow === null) throw new Error('the saved chat to delete is not listed');
-    await fireDelete(await savedRow.findElement(By.css('.rdel')));
+    await deleteRow(
+      await savedRow.findElement(By.css('.rdel')),
+      'Delete this conversation?',
+    );
     const goneDeadline = Date.now() + 15000;
     let remaining = null;
     while (Date.now() < goneDeadline) {
@@ -267,7 +310,10 @@ describe('0.28.6 real-window check — History, outside image, short window', fu
     if (!(await liveRow.getAttribute('class')).includes('current')) {
       throw new Error('the row found for the live chat is not marked current');
     }
-    await fireDelete(await liveRow.findElement(By.css('.rdel')));
+    await deleteRow(
+      await liveRow.findElement(By.css('.rdel')),
+      'Delete this conversation?',
+    );
     await waitInPage(
       `return !document.body.classList.contains('show-history')`,
       'the return to the chat after deleting it',

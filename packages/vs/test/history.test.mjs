@@ -12,7 +12,8 @@
  *   - resuming a saved chat restores its log and its title, and is refused
  *     while a run is active;
  *   - closing the panel archives the conversation, so History fills without
- *     an explicit New Chat.
+ *     an explicit New Chat — and a resumed conversation updates its stored
+ *     entry in place instead of adding a second one.
  *
  * It does NOT prove WebView2 rendering. The real Visual Studio window and its
  * screenshots are the other witness.
@@ -621,18 +622,33 @@ try {
   );
   const panel = host.panel();
   panel.dispose();
+  // One conversation is one History item: the resume linked this tab to
+  // `saved-1`, so the close updates that entry — same id, fresh time, the
+  // resumed log plus the new turn — rather than adding a second row.
   const closed = await waitState(
-    (s) => (s['plato.chatSessions'] || []).length === 2,
-    'the conversation archived on close',
+    (s) => {
+      const list = s['plato.chatSessions'] || [];
+      return (
+        list.length === 1 &&
+        list[0].id === 'saved-1' &&
+        (list[0].log || []).length > saved.log.length
+      );
+    },
+    'the conversation archived in place on close',
     20_000,
   );
-  const archived = closed['plato.chatSessions'].find(
-    (s) => s.title === 'Older conversation' && s.id !== 'saved-1',
-  );
-  assert.ok(archived, 'the closed conversation is in History');
+  const archived = closed['plato.chatSessions'][0];
+  assert.equal(archived.id, 'saved-1', 'the resumed chat keeps its id');
+  assert.equal(archived.title, 'Older conversation', 'the stored title is kept');
+  assert.notEqual(archived.ts, saved.ts, 'the close moves the entry to now');
+  assert.ok(!Number.isNaN(Date.parse(archived.ts)), 'the new time is a timestamp');
   assert.ok(
     archived.log.some((e) => e.k === 'msg' && e.text === 'Read note.txt slowly.'),
-    'the archive holds the conversation as it was',
+    'the entry holds the new turn',
+  );
+  assert.ok(
+    archived.log.some((e) => e.k === 'msg' && e.text === 'Old question'),
+    'and still holds the resumed conversation',
   );
   await settle();
   assert.equal(disposed, true, 'the panel reported disposal');
@@ -652,9 +668,10 @@ try {
     (s) => !(s['plato.chatSessions'] || []).some((x) => x.id === 'saved-1'),
     'the deleted chat is gone from storage',
   );
-  assert.ok(
-    (afterDelete['plato.chatSessions'] || []).length >= 1,
-    'the other conversations are untouched',
+  assert.equal(
+    (afterDelete['plato.chatSessions'] || []).length,
+    0,
+    'it was the only stored conversation, so the list is now empty',
   );
   // Deleting the CURRENT chat is covered by chatdelete.test.mjs: it discards
   // the live conversation rather than archiving it, so it does not belong in

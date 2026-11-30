@@ -36,10 +36,12 @@ async function openRunRecords(p) {
   check('it names no repo-relative path', !/\.plato\/runs\//.test(stale), text);
   await p.close();
 }
-// D49ay: deletions are the user's, and a transcript is otherwise never removed
-// automatically. Two rules to hold: the controls exist only when there is
-// something to delete — a button that cannot do anything is noise — and a
-// destructive control must never fire on the first click.
+// D49ay / the History round: deletions are the user's, and a transcript is
+// otherwise never removed automatically. Two rules to hold: the controls exist
+// only when there is something to delete — a button that cannot do anything is
+// noise — and a destructive control must never fire on the first click. The
+// per-row × now ASKS in place: the row replaces its text with a question and a
+// named Delete, and one click — or one double-click — can never delete.
 {
   const runs = [
     {
@@ -81,26 +83,103 @@ async function openRunRecords(p) {
       .filter((i) => (i.querySelector('.rt') || {}).textContent === 'old thing').length);
   check('a compressed run still appears in the list', compressed === 1, compressed);
 
-  // The run card opens the run on click. The delete inside it is NOT that.
+  // The run card opens the run on click. The delete inside it is NOT that, and
+  // since the History round the × only ASKS: the row turns into a question with
+  // a red Delete and a Cancel, and only the word Delete posts anything. A
+  // double-click used to delete with nothing ever said, which is the defect
+  // this shape exists to prevent.
   const first = await p.evaluate(() => {
     // The webview announces itself with a `ready` on load; only what the click
     // adds is under test here.
     window.__posted.length = 0;
-    const b = document.querySelector('#hibody .runitem .rdel');
-    b.click();
-    return { posted: window.__posted.slice(), armed: b.classList.contains('is-armed') };
+    const item = document.querySelector('#hibody .runitem');
+    item.querySelector('.rdel').click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+      question: (item.querySelector('.rconfirm-q') || {}).textContent || '',
+      actions: [...item.querySelectorAll('.rconfirm button')].map((b) => b.textContent.trim()),
+    };
   });
-  check('one click arms the delete and asks nothing', first.posted.length === 0, first);
-  check('and it shows it is armed', first.armed === true, first);
+  check('one click on the × asks in the row and posts nothing', first.posted.length === 0, first);
+  check('and the row replaces its text with the question',
+    first.confirming === true && first.question === 'Delete this run record?', first);
+  check('and offers Delete and Cancel by name',
+    first.actions.join(',') === 'Delete,Cancel', first.actions);
 
-  const second = await p.evaluate(() => {
-    document.querySelector('#hibody .runitem .rdel').click();
-    return window.__posted.slice();
+  // A double-click is a second click on the same ×. It must do nothing: the
+  // question its first click opened stays, and nothing is deleted.
+  const again = await p.evaluate(() => {
+    const item = document.querySelector('#hibody .runitem');
+    item.querySelector('.rdel').click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+    };
   });
-  check('the second click asks the host to delete that run',
-    second.length === 1 && second[0].type === 'deleteRun', second);
+  check('a second click on the × deletes nothing and asks nothing more',
+    again.posted.length === 0 && again.confirming === true, again);
+
+  // While the question is open, a click on the row means "cancel" — it must not
+  // open the run. The row is asking; the first click must not be read twice.
+  const rowClick = await p.evaluate(() => {
+    const item = document.querySelector('#hibody .runitem');
+    item.click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+    };
+  });
+  check('a click on the run row while it asks cancels and opens nothing',
+    rowClick.posted.length === 0 && rowClick.confirming === false, rowClick);
+
+  // Cancel restores the row in place, posts nothing, and returns focus to the ×.
+  const cancelled = await p.evaluate(() => {
+    const item = document.querySelector('#hibody .runitem');
+    item.querySelector('.rdel').click();
+    const opened = !!item.querySelector('.rconfirm');
+    item.querySelector('.rconfirm .btn-secondary').click();
+    return {
+      opened,
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+      question: !!item.querySelector('.rconfirm'),
+      focused: document.activeElement === item.querySelector('.rdel'),
+    };
+  });
+  check('Cancel restores the row and posts nothing',
+    cancelled.opened === true && cancelled.confirming === false
+      && cancelled.question === false && cancelled.posted.length === 0, cancelled);
+  check('and puts focus back on the × it came from', cancelled.focused === true, cancelled);
+
+  // Escape closes it the same way.
+  const escaped = await p.evaluate(() => {
+    const item = document.querySelector('#hibody .runitem');
+    item.querySelector('.rdel').click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+    };
+  });
+  check('Escape closes the question and posts nothing',
+    escaped.posted.length === 0 && escaped.confirming === false, escaped);
+
+  // Only the word Delete destroys anything, and deleting a run never opens it.
+  const deleted = await p.evaluate(() => {
+    const item = document.querySelector('#hibody .runitem');
+    item.querySelector('.rdel').click();
+    item.querySelector('.rconfirm .rdel-confirm').click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+    };
+  });
+  check('the word Delete asks the host to delete exactly that run',
+    deleted.posted.length === 1 && deleted.posted[0].type === 'deleteRun', deleted);
   check('and deleting a run never opens it',
-    !second.some((m) => m.type === 'openRun'), second);
+    !deleted.posted.some((m) => m.type === 'openRun'), deleted);
+  check('and the question closes as it fires', deleted.confirming === false, deleted);
 
   // Still true after all that: the card itself opens the run.
   const open = await p.evaluate(() => {
@@ -367,27 +446,102 @@ async function openRunRecords(p) {
   check('the Chats heading offers Delete all', tabsAtOpen.deleteAll === 'Delete all',
     tabsAtOpen.deleteAll);
 
-  // The confirmations: one per row, one for Delete all, and none fires first.
+  // The confirmations: the × asks in the row, Cancel restores, and only the
+  // word Delete destroys. The current chat is included — deleting it discards
+  // the conversation and leaves a fresh chat — and it posts the id the host
+  // knows.
   const delCurrent = await p.evaluate(() => {
     window.__posted.length = 0;
     const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
-    const b = items[0].querySelector('.rdel');
-    b.click();
+    const item = items[0];
+    item.querySelector('.rdel').click();
     return {
       posted: window.__posted.slice(),
-      armed: b.classList.contains('is-armed'),
+      confirming: item.classList.contains('confirming'),
+      question: (item.querySelector('.rconfirm-q') || {}).textContent || '',
       historyOpen: document.body.classList.contains('show-history'),
     };
   });
-  check('the current chat\'s delete arms on the first click and asks nothing',
-    delCurrent.posted.length === 0 && delCurrent.armed === true, delCurrent);
-  check('and arming it does not leave History', delCurrent.historyOpen === true, delCurrent);
-  const delCurrent2 = await p.evaluate(() => {
+  check('the current chat\'s × asks in the row and posts nothing',
+    delCurrent.posted.length === 0 && delCurrent.confirming === true, delCurrent);
+  check('and names what it is about to delete',
+    delCurrent.question === 'Delete this conversation?', delCurrent.question);
+  check('and asking does not leave History', delCurrent.historyOpen === true, delCurrent);
+
+  // A second click on the × while it asks — a double-click — must not delete.
+  const delAgain = await p.evaluate(() => {
     const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
-    items[0].querySelector('.rdel').click();
+    const item = items[0];
+    item.querySelector('.rdel').click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+    };
+  });
+  check('a second click on the chat\'s × deletes nothing',
+    delAgain.posted.length === 0 && delAgain.confirming === true, delAgain);
+
+  // While the question is open, a click on the row cancels — and the current
+  // row's click would otherwise close History, so the page must still be here.
+  const chatRowClick = await p.evaluate(() => {
+    const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
+    const item = items[0];
+    item.click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+      historyOpen: document.body.classList.contains('show-history'),
+    };
+  });
+  check('a click on the current chat while it asks cancels and stays in History',
+    chatRowClick.posted.length === 0 && chatRowClick.confirming === false
+      && chatRowClick.historyOpen === true, chatRowClick);
+
+  // The saved chat's row DOES post when clicked, which makes it the sharper
+  // witness: while the question is open, that click must resume nothing.
+  const savedRowClick = await p.evaluate(() => {
+    const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
+    const item = items[1];
+    item.querySelector('.rdel').click();
+    const opened = !!item.querySelector('.rconfirm');
+    item.click();
+    return {
+      opened,
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+      historyOpen: document.body.classList.contains('show-history'),
+    };
+  });
+  check('a click on the saved chat while it asks resumes nothing',
+    savedRowClick.opened === true && savedRowClick.posted.length === 0
+      && savedRowClick.confirming === false && savedRowClick.historyOpen === true,
+    savedRowClick);
+
+  // Cancel puts the row back in place and posts nothing.
+  const savedCancel = await p.evaluate(() => {
+    const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
+    const item = items[1];
+    item.querySelector('.rdel').click();
+    item.querySelector('.rconfirm .btn-secondary').click();
+    return {
+      posted: window.__posted.slice(),
+      confirming: item.classList.contains('confirming'),
+      question: !!item.querySelector('.rconfirm'),
+    };
+  });
+  check('Cancel restores the chat row and posts nothing',
+    savedCancel.posted.length === 0 && savedCancel.confirming === false
+      && savedCancel.question === false, savedCancel);
+
+  const delCurrent2 = await p.evaluate(() => {
+    window.__posted.length = 0;
+    const items = document.querySelectorAll('#hibody .sec')[0].querySelectorAll('.runitem');
+    const item = items[0];
+    item.querySelector('.rdel').click();
+    item.querySelector('.rconfirm .rdel-confirm').click();
     return window.__posted.slice();
   });
-  check('the second click asks the host to delete the current chat',
+  check('the word Delete asks the host to delete the current chat',
     delCurrent2.length === 1 && delCurrent2[0].type === 'deleteChat'
       && delCurrent2[0].id === '__current__', delCurrent2);
 

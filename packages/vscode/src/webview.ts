@@ -562,11 +562,34 @@ export function chatHtml(
              position:relative; }
   .runitem:hover { border-color:var(--pl-accent); }
   .runitem .rt { font-weight:600; font-size:12px; word-break:break-word;
-                 padding-right:26px; }
+                 padding-right:34px; }
   .runitem .rm { font-size:11px; color:var(--pl-muted); margin-top:2px; }
   /* D49ay: the per-run delete sits in the card's corner instead of the text
-     flow, so the title and meta keep the layout they already had. */
-  .runitem .rdel { position:absolute; top:5px; right:5px; }
+     flow, so the title and meta keep the layout they already had. The glyph is
+     16px in a 28px hit area: the founder read the old 14px-in-24px control as
+     too small to find, and a delete must be easy to AIM at and hard to do by
+     accident. */
+  .runitem .rdel { position:absolute; top:4px; right:4px; }
+  .runitem .rdel.btn-icon { width:28px; height:28px; font-size:16px; }
+  /* The row asks its own question. The × swaps the row's text for a question
+     and two actions; only the word Delete destroys anything, so one click —
+     or one double-click — can never delete. Cancel puts the row back exactly
+     as it was, in place, so the list keeps its scroll position. */
+  .runitem.confirming .rt, .runitem.confirming .rm,
+  .runitem.confirming .rdel { display:none; }
+  .rconfirm { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .rconfirm-q { flex:1 1 140px; min-width:0; font-size:12px; font-weight:600; }
+  .rconfirm .btn { padding:4px 11px; font-size:11.5px; }
+  /* The confirming action is the one filled control here, in the same fixed red
+     as the footer's Stop: white on #c62828 measures 5.62:1, so the label stays
+     legible in either theme, and a theme cannot repaint it away. */
+  .rconfirm .rdel-confirm { background:#c62828; border-color:#c62828;
+                            color:#fff; }
+  .rconfirm .rdel-confirm:hover { background:#ad2222; border-color:#ad2222;
+                                  color:#fff; }
+  .rconfirm .rdel-confirm:focus-visible {
+                outline:2px solid var(--vscode-editor-foreground,#cccccc);
+                outline-offset:2px; }
   /* The Runs heading carries the action for the whole list, so heading and
      button share a line. */
   .runhead { display:flex; align-items:center; justify-content:space-between;
@@ -2621,11 +2644,19 @@ export function chatHtml(
       }
       // D49cd: every chat can be deleted, the current one too \u2014 deleting it
       // discards it and leaves a fresh chat, which is not the same as archiving
-      // it. The two-step confirm is the one every destructive control uses.
-      const del = armDanger('\u00d7', null, () =>
-        vsapi.postMessage({ type: 'deleteChat', id: c.id }));
+      // it. The \u00d7 only asks; the row's own Delete button is what destroys.
+      const del = sbtn('\u00d7', () => undefined, 'danger');
       del.classList.add('rdel');
       del.setAttribute('aria-label', 'Delete this chat (asks once to confirm)');
+      const askDelete = inlineConfirm(
+        item,
+        'Delete this conversation?',
+        () => vsapi.postMessage({ type: 'deleteChat', id: c.id }),
+      );
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        askDelete(del);
+      });
       item.appendChild(del);
       sec.appendChild(item);
     }
@@ -2675,10 +2706,20 @@ export function chatHtml(
           r.costUsd > 0 ? '\u2248$' + Number(r.costUsd).toFixed(4) : '',
         ].filter(Boolean).join(' \u00b7 ');
         item.appendChild(el('div', 'rm', meta));
-        const del = armDanger('\u00d7', null, () =>
-          vsapi.postMessage({ type: 'deleteRun', file: r.file }));
+        // The same in-row question the Chats tab uses; only the word Delete
+        // removes the record, and deleting a run never opens it.
+        const del = sbtn('\u00d7', () => undefined, 'danger');
         del.classList.add('rdel');
         del.setAttribute('aria-label', 'Delete this run (asks once to confirm)');
+        const askDelete = inlineConfirm(
+          item,
+          'Delete this run record?',
+          () => vsapi.postMessage({ type: 'deleteRun', file: r.file }),
+        );
+        del.addEventListener('click', (e) => {
+          e.stopPropagation();
+          askDelete(del);
+        });
         item.appendChild(del);
         item.addEventListener('click', () => {
           vsapi.postMessage({ type: 'openRun', file: r.file });
@@ -2888,6 +2929,78 @@ export function chatHtml(
     });
     b.addEventListener('blur', disarm);
     return b;
+  }
+  /**
+   * A History row that asks IN PLACE before it deletes. A native dialog is not
+   * used (it blocks the whole webview), and a colour-only arm is not used
+   * either: the founder read a 14px glyph that turned red as "no confirmation
+   * at all", and a double-click deleted with nothing ever said.
+   *
+   * The row's own text is hidden, the question and two labelled actions take
+   * its place, and focus moves to Delete. Cancel, Escape, or any click that is
+   * not Delete puts the row back exactly as it was — no re-render, so the list
+   * keeps its scroll position. Returns the function that opens the question.
+   */
+  function inlineConfirm(item, question, onDelete) {
+    let box = null;
+    let release = null;
+    let opener = null;
+    const close = (refocus) => {
+      if (box === null) return;
+      box.remove();
+      item.classList.remove('confirming');
+      box = null;
+      release();
+      release = null;
+      const o = opener;
+      opener = null;
+      if (refocus && o) o.focus();
+    };
+    return (trigger) => {
+      if (box !== null) return;
+      opener = trigger;
+      item.classList.add('confirming');
+      box = el('div', 'rconfirm');
+      box.appendChild(el('div', 'rconfirm-q', question));
+      // Each action consumes its own click: without this it bubbles to the row
+      // underneath, which resumes the chat or opens the run being questioned.
+      const yes = sbtn('Delete', (e) => {
+        e.stopPropagation();
+        close(false);
+        onDelete();
+      }, 'danger');
+      yes.classList.add('rdel-confirm');
+      const no = sbtn('Cancel', (e) => {
+        e.stopPropagation();
+        close(true);
+      }, 'secondary');
+      box.appendChild(yes);
+      box.appendChild(no);
+      item.appendChild(box);
+      const onKey = (e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+      };
+      const onClick = (e) => {
+        if (box !== null && box.contains(e.target)) return;
+        // A second click on the × — a double-click — must not close the
+        // question its own first click just opened.
+        if (opener !== null && opener.contains(e.target)) return;
+        // The row underneath resumes a chat or opens a run on click; while the
+        // question is showing, that click means "cancel", not "open".
+        if (item.contains(e.target)) e.stopPropagation();
+        close(false);
+      };
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('click', onClick, true);
+      release = () => {
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('click', onClick, true);
+      };
+      yes.focus();
+    };
   }
   function sel(options, value) {
     const s = el('select');

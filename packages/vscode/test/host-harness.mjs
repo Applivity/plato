@@ -203,8 +203,15 @@ export const settings = {
   'plato.search.respectGitignore': false,
 };
 
-/** Start the host and take it past the ready handshake. */
+/**
+ * Start the host and take it past the ready handshake.
+ *
+ * Safe to call more than once against the same state directory: each call is a
+ * fresh activation (a reload), and the restore it waits for is the one THIS
+ * host posted — an earlier host's restore must not satisfy the wait.
+ */
 export async function startHost() {
+  const from = posts.length;
   const host = start({
     root: ROOT,
     stateDir: STATE,
@@ -214,7 +221,7 @@ export async function startHost() {
   });
   await host.execute('plato.openChat');
   host.receive({ type: 'ready' });
-  await waitPost((m) => m.type === 'restore', 'restore');
+  await waitPost((m) => m.type === 'restore', 'restore', from);
   return host;
 }
 
