@@ -288,6 +288,13 @@ const server = createServer(async (req, res) => {
       const match = /^data:([^;]+);base64,/.exec(url);
       return match ? match[1] : 'unknown';
     });
+  // 2026-11-30: a PDF rides an OpenAI-compatible wire as a `file` content part.
+  // The log records how many arrived and their filenames, so a test can witness
+  // that a later message REPLAYED one — the same role `imageParts` plays.
+  const fileNames = messages
+    .flatMap((m) => partsOf(m))
+    .filter((p) => p && p.type === 'file')
+    .map((p) => String(p.file?.filename ?? p.file?.name ?? ''));
   const userTexts = messages
     .filter((m) => m && m.role === 'user')
     .map((m) => {
@@ -312,6 +319,9 @@ const server = createServer(async (req, res) => {
     userTexts,
     imageParts: imageUrls.length,
     imageMimes,
+    // 2026-11-30: PDF content parts, by filename.
+    documentParts: fileNames.length,
+    documentNames: fileNames,
     systemChars: systemText.length,
     streaming: body.stream === true,
     consumedStep: null,

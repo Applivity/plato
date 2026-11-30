@@ -41,8 +41,16 @@ import {
   DEMO_REPO,
   MODE_PROBE,
   ATTACH_IMAGE,
+  ATTACH_PDF,
   ATTACH_TEXT,
   ATTACH_TEXT_WORD,
+  LIMIT_PDF_A,
+  LIMIT_PDF_B,
+  LIMIT_PDF_OVER,
+  TRUNC_TEXT,
+  TRUNC_NEAR,
+  TRUNC_BEYOND,
+  TRUNC_TAIL,
   OBSERVER_CANCEL_REASON,
   OBSERVER_GUIDANCE,
   OBSERVER_PAUSE_REASON,
@@ -668,6 +676,73 @@ describe('Plato field tests — real VS Code', function () {
             }
           } catch (e) {
             notes.push(`ATTACH: attaching the files failed — ${String((e && e.message) || e)}`);
+          }
+        }
+
+        // Cases 46 and 47 (2026-11-30): attach the seeded PDFs through the same
+        // paste door. Case 47's second run attaches 8 MB + 4 MB — over the
+        // 10 MB message limit — so the SECOND file must be refused; whatever
+        // accepted chip remains is removed before the send, and the sentence
+        // is read from the screen after the run.
+        if (c.n === 46 && i === 0) {
+          try {
+            const chips = await field.attachPaths([join(DEMO_REPO, ATTACH_PDF)]);
+            if (chips.length !== 1) {
+              notes.push(`ATTACH: ${chips.length} chip(s) after attaching a PDF (${chips.join(', ') || 'none'})`);
+            } else {
+              notes.push(`attached: ${chips.join(', ')}`);
+            }
+          } catch (e) {
+            notes.push(`ATTACH: attaching the PDF failed — ${String((e && e.message) || e)}`);
+          }
+        }
+        if (c.n === 47 && i === 0) {
+          try {
+            const chips = await field.attachPaths([
+              join(DEMO_REPO, LIMIT_PDF_A),
+              join(DEMO_REPO, LIMIT_PDF_B),
+            ]);
+            if (chips.length !== 2) {
+              notes.push(`ATTACH: ${chips.length} chip(s) for a message AT the 10 MB limit (${chips.join(', ') || 'none'}) — both should be accepted`);
+            } else {
+              notes.push(`attached at the limit: ${chips.join(', ')}`);
+            }
+          } catch (e) {
+            notes.push(`ATTACH: attaching the at-limit files failed — ${String((e && e.message) || e)}`);
+          }
+        }
+        if (c.n === 47 && i === 1) {
+          try {
+            const chips = await field.attachPaths(
+              [join(DEMO_REPO, LIMIT_PDF_A), join(DEMO_REPO, LIMIT_PDF_OVER)],
+              6000,
+            );
+            if (chips.length !== 1) {
+              notes.push(`ATTACH: ${chips.length} chip(s) after the over-limit attach (${chips.join(', ') || 'none'}) — the 8 MB file should stand and the 4 MB one should be refused`);
+            } else {
+              notes.push(`attached before the refusal: ${chips.join(', ')}`);
+            }
+            if (!(await field.clearAttachments())) {
+              notes.push('ATTACH: a pending chip survived the clear, so the run would carry it');
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the over-limit attach failed — ${String((e && e.message) || e)}`);
+          }
+        }
+
+        if (c.n === 48 && i === 0) {
+          try {
+            const chips = await field.attachPaths([join(DEMO_REPO, TRUNC_TEXT)]);
+            if (chips.length !== 1) {
+              notes.push(`ATTACH: ${chips.length} chip(s) after attaching the oversized text file (${chips.join(', ') || 'none'})`);
+            } else if (!/508 KB/.test(chips[0])) {
+              // 520,000 characters is 508 KB by the host's own human-bytes rule.
+              notes.push(`ATTACH: the chip shows "${chips[0]}" instead of the file's real 508 KB`);
+            } else {
+              notes.push(`attached: ${chips[0]}`);
+            }
+          } catch (e) {
+            notes.push(`ATTACH: attaching the oversized text file failed — ${String((e && e.message) || e)}`);
           }
         }
 
@@ -2119,6 +2194,170 @@ describe('Plato field tests — real VS Code', function () {
             for (const f of [ATTACH_IMAGE, ATTACH_TEXT]) {
               rmSync(join(DEMO_REPO, f), { force: true });
             }
+          }
+        }
+        // Case 46 (2026-11-30): a PDF attached once must reach the later
+        // message as a native document. The follow-up has nothing attached, so
+        // a document part in its request is the replay and nothing else. The
+        // scripted model cannot read a PDF; the request is the witness.
+        if (c.n === 46) {
+          try {
+            const log = await stubLog();
+            const agent = (log.log ?? []).filter((e) => Number(e.toolsOffered ?? 0) > 0);
+            const docs = Math.max(0, ...agent.map((e) => Number(e.documentParts ?? 0)));
+            const names = agent.flatMap((e) => e.documentNames ?? []).join(', ');
+            if (docs < 1) {
+              notes.push(`ATTACH: run ${i + 1}'s request carried no document part`);
+            }
+            if (!names.includes(ATTACH_PDF)) {
+              notes.push(`ATTACH: run ${i + 1}'s request carried ${JSON.stringify(names)}, not ${ATTACH_PDF}`);
+            }
+            notes.push(`pdf run ${i + 1}: ${docs} document part(s) (${names || 'none'})`);
+            if (i === 1) {
+              const markers = await field.attachMarkers();
+              const marker = markers.find((m) => m.count === 1);
+              if (!marker) {
+                notes.push(`ATTACH: no bubble marks the PDF (markers: ${JSON.stringify(markers)})`);
+              } else {
+                notes.push(`pdf marker: "${marker.text}" (${marker.count} attachment)`);
+              }
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the PDF request or marker read failed — ${String((e && e.message) || e)}`);
+          }
+        }
+
+        // Case 46, the reload half: resume from History, the bubble still marks
+        // the PDF, and the hover preview names it with its size.
+        if (c.n === 46 && i === 1) {
+          try {
+            await field.closeChat();
+            await field.reopenChat();
+            await field.openHistory();
+            let rows = await field.historyRows(1);
+            const arrived = Date.now() + 15000;
+            while (!(rows[0] && rows[0].title.includes('pdfcheck')) && Date.now() < arrived) {
+              await field.driver.sleep(400);
+              rows = await field.historyRows(1);
+            }
+            if (!rows[0] || !rows[0].title.includes('pdfcheck')) {
+              notes.push(`ATTACH: the conversation was not in History ("${rows[0] ? rows[0].title : 'none'}")`);
+            } else if (!(await field.resumeHistoryRow(0))) {
+              notes.push('ATTACH: clicking the History row did not resume the conversation');
+            } else {
+              await field.switchToChatFrame();
+              await field.driver.sleep(800);
+              const markers = await field.attachMarkers();
+              const marker = markers.find((m) => m.count === 1);
+              if (!marker) {
+                notes.push(`ATTACH: after the reload no bubble marks the PDF (markers: ${JSON.stringify(markers)})`);
+              } else {
+                const preview = await field.hoverAttachMarker(markers.indexOf(marker));
+                const item = preview && preview.items.length > 0 ? preview.items[0] : null;
+                if (item === null) {
+                  notes.push('ATTACH: hovering the PDF marker opened no preview');
+                } else {
+                  if (!item.name.includes(ATTACH_PDF)) {
+                    notes.push(`ATTACH: the preview names "${item.name}", not ${ATTACH_PDF}`);
+                  }
+                  if (item.size.length === 0) {
+                    notes.push('ATTACH: the PDF preview shows no size');
+                  }
+                  if (item.image) {
+                    notes.push('ATTACH: a PDF preview drew an image thumbnail');
+                  }
+                  notes.push(`pdf preview: ${item.name} · ${item.size}`);
+                }
+              }
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the PDF reload check failed — ${String((e && e.message) || e)}`);
+          } finally {
+            rmSync(join(DEMO_REPO, ATTACH_PDF), { force: true });
+          }
+        }
+
+        // Case 47 (2026-11-30): the aggregate limit. Run 1 sent exactly 10 MB
+        // and both PDFs must be in its request. Run 2's over-limit file was
+        // refused at attach, the sentence must name the limit and the way
+        // forward, and the cleared message must reach the model with NO
+        // document — which is what proves nothing was smuggled through.
+        if (c.n === 47) {
+          try {
+            const log = await stubLog();
+            const agent = (log.log ?? []).filter((e) => Number(e.toolsOffered ?? 0) > 0);
+            const docs = Math.max(0, ...agent.map((e) => Number(e.documentParts ?? 0)));
+            const names = agent.flatMap((e) => e.documentNames ?? []).join(', ');
+            if (i === 0) {
+              if (docs < 2) {
+                notes.push(`ATTACH: the message AT the limit carried ${docs} document part(s), not 2`);
+              } else {
+                notes.push('limit: the 10 MB message was accepted and sent with both PDFs');
+              }
+            } else {
+              // Run 2 legitimately carries the PDF REPLAYED from run 1's
+              // message (replay is one PDF by design). The claim is that the
+              // REFUSED file did not get through — so the assertion is on its
+              // name, not on an empty document list. The first version of this
+              // check demanded zero documents and failed a correct build.
+              if (names.includes(LIMIT_PDF_OVER)) {
+                notes.push(`ATTACH: the refused file still reached the model (${names})`);
+              } else {
+                notes.push(`limit run 2: ${docs} document part(s) replayed from the conversation (${names || 'none'}); the refused ${LIMIT_PDF_OVER} is absent`);
+              }
+              const clause = /One message can hold 10 MB — remove a file, or send it in a second message\./;
+              if (!clause.test(screen)) {
+                notes.push('ATTACH: the over-limit refusal did not say "One message can hold 10 MB — remove a file, or send it in a second message."');
+              } else {
+                notes.push('limit: the refusal named the limit and the way forward');
+              }
+              if (!/add up to [\d.]+ MB/.test(screen)) {
+                const line = (screen.match(/[^\n]*add up to[^\n]*/) || [''])[0];
+                notes.push(`ATTACH: the refusal did not name the total ("${line}")`);
+              }
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the limit read failed — ${String((e && e.message) || e)}`);
+          } finally {
+            if (i === 1) {
+              for (const f of [LIMIT_PDF_A, LIMIT_PDF_B, LIMIT_PDF_OVER]) {
+                rmSync(join(DEMO_REPO, f), { force: true });
+              }
+            }
+          }
+        }
+        // Case 48 (2026-12-01): the inclusion budget. The request must carry the
+        // first 400,000 characters of the file — proven by the marker that ends
+        // at 399,997 being present and the one at 400,010 being absent — plus
+        // the one note, verbatim, naming the stored path.
+        if (c.n === 48) {
+          try {
+            const log = await stubLog();
+            const agent = (log.log ?? []).filter((e) => Number(e.toolsOffered ?? 0) > 0);
+            const texts = agent.flatMap((e) => e.userTexts ?? []).join('\n');
+            if (!texts.includes(TRUNC_NEAR)) {
+              notes.push(`ATTACH: the request did not carry the file's characters up to the 400,000 budget (${TRUNC_NEAR} missing)`);
+            }
+            if (texts.includes(TRUNC_BEYOND)) {
+              notes.push('ATTACH: the request carried characters past the inclusion budget');
+            }
+            if (texts.includes(TRUNC_TAIL)) {
+              notes.push('ATTACH: the request carried the end of the file, so it was not cut');
+            }
+            if (!texts.includes('first 400,000 characters')) {
+              notes.push('ATTACH: the cut note is missing or reworded');
+            }
+            if (!texts.includes(TRUNC_TEXT)) {
+              notes.push(`ATTACH: the cut note does not name the stored path (${TRUNC_TEXT})`);
+            }
+            notes.push(
+              `truncation: ${texts.length} characters carried, near-end=${texts.includes(TRUNC_NEAR)}, `
+              + `beyond=${texts.includes(TRUNC_BEYOND)}, note=${texts.includes('first 400,000 characters')}`,
+            );
+          } catch (e) {
+            notes.push(`ATTACH: the truncation read failed — ${String((e && e.message) || e)}`);
+          } finally {
+            rmSync(join(DEMO_REPO, TRUNC_TEXT), { force: true });
           }
         }
         const failures = notes.slice(mark).filter((n) =>

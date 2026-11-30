@@ -76,6 +76,65 @@ export const ATTACH_TEXT_WORD = 'ATTACHTEXTWORD';
 export const ATTACH_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
 
+/**
+ * Cases 46 and 47 (2026-11-30): PDFs and the one-message limit.
+ *
+ * The PDF is a minimal, well-formed one: the host recognises it by the `%PDF-`
+ * header (never the name), and no case parses it. Case 47's sizes are exact
+ * because the limit is checked against raw bytes: 8 MB + 2 MB is the 10 MB
+ * message limit, 8 MB + 4 MB is over it, and both files are inside the 8 MB
+ * per-PDF cap.
+ */
+export const ATTACH_PDF = 'attach-check.pdf';
+export const ATTACH_PDF_BODY = [
+  '%PDF-1.4',
+  '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
+  '2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj',
+  'trailer<</Size 3/Root 1 0 R>>',
+  '%%EOF',
+  '',
+].join('\n');
+
+export const MB = 1024 * 1024;
+export const LIMIT_PDF_A = 'limit-a.pdf';
+export const LIMIT_PDF_B = 'limit-b.pdf';
+export const LIMIT_PDF_OVER = 'limit-over.pdf';
+
+/**
+ * A PDF-shaped file of exactly `bytes` raw bytes. The body after `%%EOF` is
+ * padding the providers never read; the header is what the host sniffs.
+ */
+export function pdfOfSize(bytes, label) {
+  const head = '%PDF-1.4\n% ' + label + '\n%%EOF\n';
+  return head + 'x'.repeat(Math.max(0, bytes - head.length));
+}
+
+/**
+ * Case 48 (2026-12-01): a text file of 520,000 characters — inside the 1 MB
+ * per-file cap, over the 400,000-character inclusion budget. The markers sit
+ * either side of the cut, so "the FIRST 400,000 characters" is checkable
+ * without counting a 520,000-character string in an assertion.
+ */
+export const TRUNC_TEXT = 'trunc-check.txt';
+/** Ends at character 399,997 — inside the budget. */
+export const TRUNC_NEAR = 'NEAREND';
+/** Starts at character 400,010 — past the budget. */
+export const TRUNC_BEYOND = 'BEYONDLIMIT';
+/** The very last characters — past the budget. */
+export const TRUNC_TAIL = 'TAILONLY';
+
+export function truncationFixture() {
+  const nearAt = 399_990;
+  const beyondAt = 400_010;
+  const total = 520_000;
+  const head = 'x'.repeat(nearAt);
+  const gap = 'x'.repeat(beyondAt - nearAt - TRUNC_NEAR.length);
+  const tail = 'x'.repeat(
+    total - beyondAt - TRUNC_BEYOND.length - TRUNC_TAIL.length,
+  );
+  return head + TRUNC_NEAR + gap + TRUNC_BEYOND + tail + TRUNC_TAIL;
+}
+
 // Real snippets from the demo repo — the writes must actually apply, because
 // tests 5 and 9 assert that the change landed rather than that a card appeared.
 const ISO_DECL = 'public final static String ISO8601 = ';
@@ -1561,6 +1620,84 @@ export const CASES = [
         mode: 'auto',
         prompt: 'In a new message: what word is in the screenshot, and what word is in the text file?',
         steps: [{ text: 'The screenshot and the text file were both part of this conversation.' }],
+        cards: [],
+      },
+    ],
+  },
+  {
+    n: 46,
+    title: 'A PDF attached once is discussed on a later message, and the marker previews it after a reload',
+    // 2026-11-30: the same claim case 45 makes for an image and a text file,
+    // for a PDF — which travels as a native document block. The follow-up is a
+    // NEW message with nothing attached, so a document part in its request is
+    // the replay and nothing else. The scripted model cannot read a PDF, so the
+    // request is the witness here; the real-model pass judges the answer.
+    //
+    // Placed AHEAD of case 33 in this array: 33 closes the panel and nothing
+    // after it can reach into the window.
+    runs: [
+      {
+        mode: 'auto',
+        prompt: 'pdfcheck — what does this report say?',
+        seed: { [ATTACH_PDF]: ATTACH_PDF_BODY },
+        steps: [{ text: 'The report is in front of me.' }],
+        cards: [],
+      },
+      {
+        mode: 'auto',
+        prompt: 'In a new message: what does the PDF conclude?',
+        steps: [{ text: 'The PDF was part of this conversation.' }],
+        cards: [],
+      },
+    ],
+  },
+  {
+    n: 47,
+    title: 'A message at the 10 MB limit is accepted, and one over it is refused in plain words',
+    // 2026-11-30: the aggregate cap. Run 1 attaches 8 MB + 2 MB — exactly the
+    // message limit — and must be accepted and sent. Run 2 attaches 8 MB + a
+    // 4 MB file: 12 MB, so the second file must be refused AT ATTACH with the
+    // sentence the brief fixes, and the pending chip removed before the run, so
+    // the run proves nothing was smuggled through.
+    //
+    // The two files are wiped after the case; an 8 MB PDF left behind would
+    // make every later attach look real.
+    runs: [
+      {
+        mode: 'auto',
+        prompt: 'limitcheck at — say ok.',
+        seed: {
+          [LIMIT_PDF_A]: pdfOfSize(8 * MB, 'limit-a'),
+          [LIMIT_PDF_B]: pdfOfSize(2 * MB, 'limit-b'),
+        },
+        steps: [{ text: 'ok at the limit.' }],
+        cards: [],
+      },
+      {
+        mode: 'auto',
+        prompt: 'limitcheck over — say ok after the refusal.',
+        seed: { [LIMIT_PDF_OVER]: pdfOfSize(4 * MB, 'limit-over') },
+        steps: [{ text: 'ok after the refusal.' }],
+        cards: [],
+      },
+    ],
+  },
+  {
+    n: 48,
+    title: 'A text file over the inclusion budget is cut at 400,000 characters, with a note naming it',
+    // 2026-12-01, founder: one text attachment may be 1 MB, but ONE MESSAGE
+    // includes at most 400,000 characters across its text files. The fixture is
+    // 520,000 characters with markers either side of the cut, so the request
+    // proves the cut is AT the budget and not merely "somewhere": NEAREND must
+    // be there, BEYONDLIMIT and TAILONLY must not, and the note must carry the
+    // exact words and the stored path. The chip must still show the file's real
+    // size — the person sent the whole thing, even if the model saw a prefix.
+    runs: [
+      {
+        mode: 'auto',
+        prompt: 'trunccheck — what is in this file?',
+        seed: { [TRUNC_TEXT]: truncationFixture() },
+        steps: [{ text: 'The file is in front of me.' }],
         cards: [],
       },
     ],

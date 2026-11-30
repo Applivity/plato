@@ -1193,6 +1193,70 @@ const RULES = {
       detail: `${a.approvals.length} card(s)`,
     },
   ],
+
+  // 46 — a PDF across turns (2026-11-30). The request and the marker are
+  // checked against the stub and the DOM in field.test.mjs; the record's half
+  // is that each run completed with its answer and nothing was gated. A card
+  // would mean the case stopped measuring attachments.
+  46: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only reply',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
+  // 47 — the one-message limit (2026-11-30). The refusal sentence and the
+  // at-limit send are witnessed on screen and in the stub's log; the record's
+  // half is the same three checks. Attaching files is not a tool call.
+  47: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only reply',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
+  // 48 — the text inclusion budget (2026-12-01). The cut and the note are
+  // witnessed in the stub's log by field.test.mjs; the record's half is the
+  // same three checks.
+  48: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only reply',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
 };
 
 function summarise(events) {

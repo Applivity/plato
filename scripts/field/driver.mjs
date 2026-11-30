@@ -1653,6 +1653,27 @@ export class Field {
   }
 
   /**
+   * Removes every pending attachment chip through the chip's own × (2026-11-30).
+   *
+   * A case that proves a refusal must send the message with NOTHING attached:
+   * leaving the accepted file in place would send it and prove the opposite of
+   * what the case claims. Returns false if a chip survived.
+   */
+  async clearAttachments(timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const left = await this.driver.executeScript(`
+        const x = document.querySelector('#attachRow .attach-chip .ac-x');
+        if (x) { x.click(); }
+        return document.querySelectorAll('#attachRow .attach-chip').length;
+      `);
+      if (left === 0) return true;
+      await this.driver.sleep(150);
+    }
+    return false;
+  }
+
+  /**
    * The attachment markers drawn on user bubbles, oldest first.
    *
    * Read from the DOM, not from the stored conversation: the claim is that a
