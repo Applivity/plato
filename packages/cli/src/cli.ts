@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { runAcp } from './acp/agent.js';
+import { replayAttachments } from './attachments.js';
 import { runAuth, type AuthContext } from './auth.js';
 import { requestHistory, resolveContextWindow } from './compaction.js';
 import { ConfigError, loadConfig } from './config.js';
@@ -189,7 +190,9 @@ async function runPrint(
     session.log === undefined
       ? null
       : requestHistory(
-          session.log,
+          // Earlier turns carry what they carried: text bodies verbatim, the
+          // newest three images as bytes (2026-11-30).
+          await replayAttachments(session.log, root),
           await resolveContextWindow({
             config,
             model: model ?? config.model,

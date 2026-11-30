@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { INBOUND_MARKER, REPLY_MARKER, type Mode } from '@applivity/plato-core';
-import type { ChatRow } from './compaction.js';
+import { INBOUND_MARKER, REPLY_MARKER, type ImageMime, type Mode } from '@applivity/plato-core';
+import type { ChatRow, StoredAttachment } from './compaction.js';
 import type { Team } from './config.js';
 import { platoHome, projectKey, type Env } from './paths.js';
 
@@ -98,6 +98,47 @@ export function saveSession(
 }
 
 /**
+ * The attachments a saved message recorded. Read strictly: an image is a
+ * pointer (path, name, size, type, digest) and a text attachment is its exact
+ * body; anything that does not fit that shape is dropped, not trusted.
+ */
+function parseAttachments(value: unknown): StoredAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: StoredAttachment[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const a = entry as Record<string, unknown>;
+    if (a['kind'] === 'text') {
+      if (typeof a['name'] === 'string' && typeof a['body'] === 'string') {
+        out.push({ kind: 'text', name: a['name'], body: a['body'] });
+      }
+      continue;
+    }
+    if (a['kind'] !== 'image') continue;
+    const mime = a['mime'];
+    const known =
+      mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif';
+    if (
+      known &&
+      typeof a['path'] === 'string' &&
+      typeof a['name'] === 'string' &&
+      typeof a['size'] === 'number' &&
+      typeof a['digest'] === 'string'
+    ) {
+      out.push({
+        kind: 'image',
+        path: a['path'],
+        name: a['name'],
+        size: a['size'],
+        mime: mime as ImageMime,
+        digest: a['digest'],
+      });
+    }
+  }
+  return out.length === 0 ? undefined : out;
+}
+
+/**
  * The row log a newer session file carries. Unknown keys are dropped rather
  * than trusted: this file is on disk and a hand edit must not become a shape the
  * rest of the CLI did not expect.
@@ -110,6 +151,9 @@ function parseLog(value: unknown): ChatRow[] | undefined {
     const r = entry as Record<string, unknown>;
     const k = r['k'];
     if (k !== 'msg' && k !== 'tool' && k !== 'compact') continue;
+    // Only a message row can carry attachments. The bytes field `images` is
+    // request-time and is never read back from disk (D49n).
+    const attachments = k === 'msg' ? parseAttachments(r['attachments']) : undefined;
     rows.push({
       k,
       ...(typeof r['text'] === 'string' ? { text: r['text'] } : {}),
@@ -123,6 +167,7 @@ function parseLog(value: unknown): ChatRow[] | undefined {
       ...(typeof r['who'] === 'string' ? { who: r['who'] } : {}),
       ...(typeof r['from'] === 'string' ? { from: r['from'] } : {}),
       ...(r['reply'] === true ? { reply: true } : {}),
+      ...(attachments === undefined ? {} : { attachments }),
     } as ChatRow);
   }
   return rows;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   isSecretPath,
@@ -7,6 +8,7 @@ import {
   readErrorReason,
   type ImageMime,
 } from '@applivity/plato-core';
+import type { ChatRow, StoredAttachment } from './compaction.js';
 
 /**
  * D49dj, carried into the terminal (parity round).
@@ -32,6 +34,8 @@ export interface TaskAttachments {
   /** The task the model reads: the typed text plus any outside text files. */
   task: string;
   images: { mime: ImageMime; data: string }[];
+  /** What the saved conversation keeps of these attachments — never bytes. */
+  stored: StoredAttachment[];
   rejected: { path: string; kind: 'image' | 'file'; reason: string }[];
 }
 
@@ -73,6 +77,7 @@ export async function taskAttachments(
   root: string,
 ): Promise<TaskAttachments> {
   const images: TaskAttachments['images'] = [];
+  const stored: StoredAttachment[] = [];
   const rejected: TaskAttachments['rejected'] = [];
   const seen = new Set<string>();
   let out = task;
@@ -89,6 +94,14 @@ export async function taskAttachments(
         : await loadImageAttachment(raw, root, MAX_IMAGE_BYTES);
       if (loaded.ok) {
         images.push({ mime: loaded.image.mime, data: loaded.image.data });
+        stored.push({
+          kind: 'image',
+          path: raw,
+          name: loaded.image.name,
+          size: loaded.image.bytes,
+          mime: loaded.image.mime,
+          digest: digestOf(loaded.image.data),
+        });
       } else {
         rejected.push({ path: raw, kind: 'image', reason: loaded.reason });
       }
@@ -108,7 +121,100 @@ export async function taskAttachments(
       continue;
     }
     out += `\n\n[attachment: ${baseName(raw)}]\n\`\`\`\n${read.body}\n\`\`\``;
+    // The exact body that was sent: a later run replays it word for word
+    // instead of re-reading a file that may have moved on.
+    stored.push({ kind: 'text', name: baseName(raw), body: read.body });
   }
 
-  return { task: out, images, rejected };
+  return { task: out, images, stored, rejected };
+}
+
+/** sha256 of the raw bytes, lowercase hex: the check before a replay. */
+function digestOf(base64: string): string {
+  return createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
+}
+
+/** How many images a later turn carries — newest three, the same rule as the panel. */
+export const REPLAY_IMAGE_LIMIT = 3;
+
+type ImageNoteWhy = 'not included' | 'no longer available' | 'changed since it was sent' | 'could not be read';
+
+function imageNote(name: string, why: ImageNoteWhy): string {
+  return `\n\n[image: ${name} — ${why}]`;
+}
+
+/**
+ * The rows a later request is planned from, with what earlier turns carried put
+ * back (2026-11-30).
+ *
+ * A turn's stored text bodies are replayed word for word, because a file the
+ * user attached is content they sent, not a live pointer. Images are read again
+ * — the newest `REPLAY_IMAGE_LIMIT` only — under the same cap rule the picker
+ * uses. A file that is gone, or whose digest no longer matches, becomes a short
+ * note: never a silent gap, and never stale bytes passed off as the image the
+ * user sent. Older images keep a placeholder so the model still knows they
+ * existed.
+ */
+export async function replayAttachments(
+  rows: readonly ChatRow[],
+  root: string,
+): Promise<ChatRow[]> {
+  const references: { row: number; image: Extract<StoredAttachment, { kind: 'image' }> }[] = [];
+  rows.forEach((row, index) => {
+    if (row.k !== 'msg') return;
+    for (const attachment of row.attachments ?? []) {
+      if (attachment.kind === 'image') references.push({ row: index, image: attachment });
+    }
+  });
+  const newest = new Set(references.slice(-REPLAY_IMAGE_LIMIT).map((entry) => entry.image));
+  const carried = new Map<number, { mime: ImageMime; data: string }[]>();
+  const notes = new Map<number, string[]>();
+  const note = (row: number, text: string): void => {
+    notes.set(row, [...(notes.get(row) ?? []), text]);
+  };
+
+  for (const { row, image } of references) {
+    if (!newest.has(image)) {
+      note(row, imageNote(image.name, 'not included'));
+      continue;
+    }
+    const loaded = isAbsoluteMention(image.path)
+      ? await loadImageFile(image.path, MAX_IMAGE_BYTES)
+      : await loadImageAttachment(image.path, root, MAX_IMAGE_BYTES);
+    if (!loaded.ok) {
+      note(
+        row,
+        imageNote(
+          image.name,
+          loaded.reason.startsWith('file not found')
+            ? 'no longer available'
+            : 'could not be read',
+        ),
+      );
+      continue;
+    }
+    if (digestOf(loaded.image.data) !== image.digest) {
+      note(row, imageNote(image.name, 'changed since it was sent'));
+      continue;
+    }
+    carried.set(row, [...(carried.get(row) ?? []), { mime: loaded.image.mime, data: loaded.image.data }]);
+  }
+
+  return rows.map((row, index) => {
+    if (row.k !== 'msg') return row;
+    const extra: string[] = [];
+    for (const attachment of row.attachments ?? []) {
+      if (attachment.kind === 'text') {
+        extra.push(`\n\n[attachment: ${attachment.name}]\n\`\`\`\n${attachment.body}\n\`\`\``);
+      }
+    }
+    extra.push(...(notes.get(index) ?? []));
+    const images = carried.get(index);
+    if (extra.length === 0 && images === undefined) return row;
+    return {
+      ...row,
+      ...(extra.length === 0 ? {} : { text: `${row.text ?? ''}${extra.join('')}` }),
+      ...(images === undefined ? {} : { images }),
+    };
+  });
 }

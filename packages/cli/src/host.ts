@@ -27,6 +27,7 @@ import {
   toolWords,
 } from '@applivity/plato-core';
 import { MAX_IMAGE_BYTES, taskAttachments } from './attachments.js';
+import type { StoredAttachment } from './compaction.js';
 import { type PlatoConfig } from './config.js';
 import {
   createObservers,
@@ -97,6 +98,12 @@ export interface RunSink {
   stuck(request: StuckRequest): Promise<{ action: 'continue' | 'stop'; guidance?: string }>;
   reveal(protectedPath: string): Promise<boolean>;
   notice(text: string): void;
+  /**
+   * What the user's turn carried, once the run has resolved it. The host saves
+   * the stored account (paths, names, sizes, digests and text bodies — no
+   * bytes) beside the turn; a sink without this keeps nothing.
+   */
+  attached?(attachments: StoredAttachment[]): void;
   /**
    * A philosopher asked for a pause, with the reason as its line. The host
    * shows it when the run really parks, not when the answer arrives: until the
@@ -496,6 +503,9 @@ export async function executeTask(
     sink.notice(
       `${skip.kind === 'image' ? 'Image' : 'File'} @${skip.path} not attached — ${skip.reason}`,
     );
+  }
+  if (attached.stored.length > 0) {
+    sink.attached?.(attached.stored);
   }
   const mcp = await startMcpServers(env, options.mode, (text) => sink.notice(text));
 
@@ -899,12 +909,18 @@ export async function runTask(options: TaskOptions): Promise<number> {
   }
 
   let result: LoopResult;
+  // What the turn carried, so the saved session records it beside the message.
+  let stored: StoredAttachment[] = [];
+  const sink = createStreamSink(io, options.outputFormat);
+  sink.attached = (attachments) => {
+    stored = attachments;
+  };
   try {
     // One task and exit: no control in this process can resume a park, so an
     // observer's pause must stop the run rather than strand it.
     result = await executeTask(
       { ...options, resumable: false },
-      createStreamSink(io, options.outputFormat),
+      sink,
       controller,
     );
   } catch (error) {
@@ -927,7 +943,13 @@ export async function runTask(options: TaskOptions): Promise<number> {
     // so a one-shot continuation leaves the next session the same summary the
     // interactive host would.
     options.session.log?.push(
-      { k: 'msg', cls: 'you', text: options.task },
+      // The stored account only: paths, names, sizes, digests and text bodies.
+      {
+        k: 'msg',
+        cls: 'you',
+        text: options.task,
+        ...(stored.length === 0 ? {} : { attachments: stored }),
+      },
       { k: 'msg', cls: 'bot', text: result.finalText },
     );
     options.session.model = options.model ?? options.config.model;

@@ -15,6 +15,7 @@ import {
 } from '@applivity/plato-core';
 import { saveConfig } from './config.js';
 import { createStreamSink, executeTask, summary, undoDir, type RunSink } from './host.js';
+import { replayAttachments } from './attachments.js';
 import { SESSION_HELP, type SessionOptions } from './session.js';
 import { listSessions } from './sessions.js';
 import { withCloseRejection, type Prompter } from './prompt.js';
@@ -57,7 +58,11 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   );
   // The log records tool digests so a fold and the re-injection block can see
   // what the run did, exactly as the Ink session's sink does.
+  let currentRow: ChatRow | undefined;
   const sink: RunSink = {
+    attached: (attachments) => {
+      if (currentRow !== undefined) currentRow.attachments = attachments;
+    },
     ...baseSink,
     tool: (event) => {
       if (
@@ -181,8 +186,14 @@ export async function runPlain(options: PlainOptions): Promise<number> {
 
   const run = async (task: string): Promise<void> => {
     idleFold.cancel();
-    const before = log;
-    log.push({ k: 'msg', cls: 'you', text: task });
+    // A copy: the row pushed below is this turn, which the run adds as its
+    // opening turn. The same row in the history would send the turn twice.
+    // Replay puts back what earlier turns carried: text bodies verbatim, the
+    // newest three images as bytes.
+    const before = await replayAttachments([...log], options.root);
+    const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
+    log.push(userRow);
+    currentRow = userRow;
     const current = new RunController();
     controller = current;
     const onSigint = (): void => current.cancel();
@@ -229,6 +240,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     } finally {
       process.off('SIGINT', onSigint);
       controller = null;
+      currentRow = undefined;
     }
     try {
       await foldNow('auto');

@@ -12,7 +12,7 @@ import type {
 import { outsidePathCard } from '@applivity/plato-core';
 import { loadConfig, type PlatoConfig } from '../src/config.js';
 import { Session } from '../src/session.js';
-import { latestSession, type StoredSession } from '../src/sessions.js';
+import { latestSession, listSessions, type StoredSession } from '../src/sessions.js';
 
 const dirs: string[] = [];
 
@@ -1552,6 +1552,34 @@ describe('commands and mode', () => {
     await active.handleCommand('/new');
     expect(active.getSnapshot().rows.map((row) => row.text)).toEqual(['New conversation.']);
     expect(active.history).toEqual([]);
+  });
+
+  it('keeps an empty new conversation out of the saved list', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const env = environment();
+    const active = session(root, env, scripted([]));
+    await active.handleCommand('/new');
+    await active.handleCommand('/new');
+    expect(listSessions(root, env)).toEqual([]);
+  });
+
+  it('saves a conversation started with /new under its own id, on its first run', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Hello again.' }]));
+    const firstId = active.sessionId;
+    await active.handleCommand('/new');
+    const newId = active.sessionId;
+    expect(newId).not.toBe(firstId);
+    expect(listSessions(root, env)).toEqual([]);
+    await active.submit('second conversation');
+    const saved = listSessions(root, env);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.id).toBe(newId);
+    expect(saved[0]?.history).toEqual([
+      { role: 'user', text: 'second conversation' },
+      { role: 'assistant', text: 'Hello again.' },
+    ]);
   });
 
   it('exits on /exit', async () => {

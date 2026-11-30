@@ -11,6 +11,7 @@ import {
   saveSession,
   sessionsDir,
 } from '../src/sessions.js';
+import type { ChatRow } from '../src/compaction.js';
 import { runSessions } from '../src/sessionsCommand.js';
 
 const dirs: string[] = [];
@@ -81,6 +82,59 @@ describe('session store', () => {
     const newer = createSession('stub:test', 'edit', 'solo');
     saveSession(root, env, newer, new Date('2026-02-01T00:00:00Z'));
     expect(latestSession(root, env)?.id).toBe(newer.id);
+  });
+
+  it('round-trips a turn\'s attachments, and never reads image bytes back', () => {
+    const { root, env } = setup();
+    const session = createSession('stub:test', 'edit', 'solo');
+    session.log = [
+      {
+        k: 'msg',
+        cls: 'you',
+        text: '@shot.png what is this?',
+        attachments: [
+          {
+            kind: 'image',
+            path: '/tmp/shot.png',
+            name: 'shot.png',
+            size: 68,
+            mime: 'image/png',
+            digest: 'ab'.repeat(32),
+          },
+          { kind: 'text', name: 'notes.txt', body: 'alpha' },
+        ],
+        // A hand edit could leave request-time bytes here. The store only keeps
+        // the pointer, and bytes on disk are not read back (D49n).
+        images: [{ mime: 'image/png', data: 'AAAA' }],
+      },
+    ];
+    saveSession(root, env, session);
+    const loaded = loadSession(root, env, session.id);
+    expect(loaded?.log?.[0]?.attachments).toEqual(session.log[0]?.attachments);
+    expect(loaded?.log?.[0]?.images).toBeUndefined();
+  });
+
+  it('drops an attachment that does not fit the stored shape', () => {
+    const { root, env } = setup();
+    const session = createSession('stub:test', 'edit', 'solo');
+    session.log = [
+      {
+        k: 'msg',
+        cls: 'you',
+        text: 'mixed',
+        attachments: [
+          { kind: 'image', path: 'x', name: 'x', size: 1, mime: 'text/plain', digest: 'd' },
+          { kind: 'image', path: 'y', name: 'y', size: 1, mime: 'image/png' },
+          { kind: 'text', name: 5, body: 'b' },
+          { kind: 'text', name: 'ok.txt', body: 'fine' },
+          { kind: 'prose', name: 'p' },
+        ],
+      } as unknown as ChatRow,
+    ];
+    saveSession(root, env, session);
+    expect(loadSession(root, env, session.id)?.log?.[0]?.attachments).toEqual([
+      { kind: 'text', name: 'ok.txt', body: 'fine' },
+    ]);
   });
 
   it('skips a malformed file', () => {

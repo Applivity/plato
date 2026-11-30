@@ -24,6 +24,7 @@ import {
   type OutsidePathCard,
   type StuckRequest,
 } from '@applivity/plato-core';
+import { replayAttachments } from './attachments.js';
 import {
   chatRowsFromHistory,
   foldConversation,
@@ -497,6 +498,11 @@ export class Session {
   private approvalStopped = false;
   /** The approval was closed on the user's behalf (Ctrl+C): cancelled, not denied. */
   private approvalCancelled = false;
+  /**
+   * The user row of the run in flight, so the attachments the host resolves
+   * can be recorded beside it in the saved conversation.
+   */
+  private attachingTo: ChatRow | undefined;
   /** Resolves when the setup screen finishes, so `/model add` can wait. */
   private setupResolve: ((result: { saved: boolean; model?: string }) => void) | null = null;
   /** The host's way to report how an ask was answered (D49aq). */
@@ -886,14 +892,21 @@ export class Session {
     // when this run ends.
     this.idleFold.cancel();
     // The log BEFORE this task: the request carries what was said and done up
-    // to now, and the loop adds this task as its opening user turn.
-    const before = this.log;
+    // to now, and the loop adds this task as its opening user turn. A copy,
+    // because the row below is pushed to `this.log` for the view and the store
+    // and must not ride the request twice — with attachments, twice would mean
+    // two copies of the same image bytes. Replay puts back what each earlier
+    // turn carried: text bodies verbatim, the newest three images as bytes.
+    const before = await replayAttachments([...this.log], this.base.root);
     // D49cq: an inbound run already has its `↳ from …` row. The provenance
     // wrapper is what the MODEL reads; printing it again as a user turn would
     // show the receiving user words they never typed.
+    this.attachingTo = undefined;
     if (origin === 'user') {
       this.append('user', task);
-      this.log.push({ k: 'msg', cls: 'you', text: task });
+      const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
+      this.log.push(userRow);
+      this.attachingTo = userRow;
     }
     this.lastTask = task;
     this.stopNoticed = false;
@@ -1011,6 +1024,7 @@ export class Session {
       this.append('error', message);
     } finally {
       this.controller = null;
+      this.attachingTo = undefined;
       // The pause is live process state only; when the run is over there is
       // nothing left to park or resume. A line still waiting for a park that
       // never came is dropped: the run ended, so no pause happened.
@@ -1717,7 +1731,8 @@ export class Session {
         this.createdAt = fresh.createdAt;
         this.update({ rows: [], streaming: '', card: null });
         this.append('notice', 'New conversation.');
-        this.save();
+        // Not saved here: an empty conversation must not become a saved row.
+        // Its first run saves it, under this id, like any new session.
         return 'handled';
       }
       case '/undo': {
@@ -1777,6 +1792,13 @@ export class Session {
 
   private sink(): RunSink {
     return {
+      attached: (attachments) => {
+        // The host resolved what the typed `@` mentions carried; it belongs
+        // beside this turn in the saved conversation, never in the request.
+        if (this.attachingTo !== undefined) {
+          this.attachingTo.attachments = attachments;
+        }
+      },
       textDelta: (soFar) => {
         // A pause holds the screen where the user stopped it. The text keeps
         // arriving in the background and lands once, on resume or on stop —

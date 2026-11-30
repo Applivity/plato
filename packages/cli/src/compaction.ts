@@ -12,6 +12,7 @@ import {
   planRequest,
   splitModelRef,
   type ChatProvider,
+  type ImageMime,
   type LogRow,
   type RequestTurn,
 } from '@applivity/plato-core';
@@ -33,9 +34,36 @@ import type { Env } from './paths.js';
  * the one fold all three triggers (reached the threshold, the user asked, an
  * hour of silence) go through.
  */
+/**
+ * What a user's message carried, as the saved conversation keeps it
+ * (2026-11-30). Text is the exact body that was sent; an image is a POINTER —
+ * path, name, size, type and digest of the bytes — never the bytes themselves.
+ * The digest is what a later run checks before replaying: a changed file must
+ * not be passed off as the one the user attached.
+ */
+export type StoredAttachment =
+  | {
+      kind: 'image';
+      /** As typed or picked: workspace-relative, or absolute. */
+      path: string;
+      name: string;
+      /** Raw byte count, the number the cap and the display use. */
+      size: number;
+      mime: ImageMime;
+      /** sha256 of the raw bytes, lowercase hex. */
+      digest: string;
+    }
+  | { kind: 'text'; name: string; body: string };
+
 export type ChatRow = LogRow & {
   k: 'msg' | 'tool' | 'compact';
   cls?: 'you' | 'bot' | 'in';
+  /**
+   * The attachments this message carried. Request-time image bytes live in the
+   * inherited `images` field on a copy of the row; `attachments` is the stored
+   * account and is all a session file ever holds.
+   */
+  attachments?: StoredAttachment[];
 };
 
 /** Why a fold ran. The notice names the cause, never just "compacted". */
