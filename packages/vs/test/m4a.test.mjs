@@ -10,7 +10,9 @@
  *     nothing; and a plan run starts no server while keeping the last outcome;
  *   - an image and a text file are picked by the native dialog contract, the
  *     image is validated by its BYTES, and the model receives both — the image
- *     as a parts-array on the opening user turn, the file as its text;
+ *     as a parts-array on the user turn that sent it, the file as its text; a
+ *     later turn replays the newest images (2026-11-30), so a second image
+ *     request carries its own image and the earlier one;
  *   - /undo draws the undo card, deletes a file Plato created, puts back a file
  *     Plato edited, and a restore is the redo; a file the user touched since is
  *     refused and no card is drawn;
@@ -598,8 +600,26 @@ try {
   const shotDone = await runToEnd(host, 'Look at the desktop screenshot.', mark);
   assert.equal(shotDone.type, 'done', JSON.stringify(shotDone));
   const shotTurn = await agentTurn();
-  assert.equal(shotTurn.imageParts, 1, 'the outside image reached the provider');
-  assert.deepEqual(shotTurn.imageMimes, ['image/png'], 'as its sniffed MIME');
+  // Attachments (2026-11-30): a later turn replays the newest images, so this
+  // second image message carries TWO parts — its own desktop-shot.png and the
+  // picture.png from the earlier turn, replayed from the stored row. The stub
+  // records a flat count per request, with no per-turn image attribution, so
+  // two is the whole claim it can witness; that both images are the same PNG
+  // means the MIME list cannot tell them apart either.
+  assert.equal(
+    shotTurn.imageParts,
+    2,
+    'the outside image reached the provider, beside the replayed one',
+  );
+  assert.deepEqual(
+    shotTurn.imageMimes,
+    ['image/png', 'image/png'],
+    'both parts are the sniffed PNG type',
+  );
+  assert.ok(
+    shotTurn.userTexts.some((t) => t.includes('Look at the picture and the note.')),
+    'the earlier turn that carries the replayed image is in the same request',
+  );
   // Pending attachments are consumed by the send, so the next run is clean.
   await settle();
 
