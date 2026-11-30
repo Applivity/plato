@@ -9489,10 +9489,16 @@ left, and a file that does not fit is refused in a sentence that says why.**
   image cap, and a host or the CLI that declares one again is wrong. The
   founder chose **one aggregate cap per message** (option A in the R&D), not a
   separate cap for each kind.
-- **What the person sees.** The composer carries one quiet limits line and a
-  live total ("4.2 of 10 MB"), hidden until something is attached; every chip
-  shows its real size. A text file cut at the inclusion budget keeps the note
-  that names the cut, and that note repeats on every later turn.
+- **What the person sees.** The composer shows only the total ("4.2 of
+  10 MB"); below 1 MB it reads in real units, for example "132 B of 10 MB".
+  Hovering or focusing the total opens a small popover with the rules:
+  `Images up to 3 MB · Text files up to 1 MB · PDFs up to 8 MB · The message
+  holds 10 MB in total.` At 80% or more the text becomes "<n> left this
+  message". Nothing shows while no file is attached, and there is no (i)
+  icon. Every chip shows its real size. The terminal prints no limits list; it
+  adds one quiet line, `This message: 8.1 of 10 MB.`, when a message reaches
+  80%. A text file cut at the inclusion budget keeps the note that names the
+  cut, and that note repeats on every later turn.
 - **A refusal is a sentence.** It names the file, its size, the limit and the
   way forward; the machine reason stays beside the sentence for the suite to
   read, and the page prefers the sentence. In the terminal, a refused mention
