@@ -1,13 +1,14 @@
 /**
- * The composer states its limits, and every chip states its size (2026-11-30).
+ * The composer states its room, and the rules are behind it (2026-12-01).
  *
- * The founder's rule after the limits R&D: a person should know what a message
- * may hold before a refusal teaches him, and a refusal itself must read as a
- * sentence. The numbers live in core and reach the page from the host, so the
- * page asserts only that it renders what it is given.
+ * The founder read the first shape — a four-clause legend printed under the
+ * chips — as a spec sheet, and chose this instead: while something is attached
+ * the row shows ONLY the room used, and the rules live in a popover that the
+ * same words open on hover or focus. Near the cap the number becomes what is
+ * left. No (i) icon anywhere.
  *
- * The same `PLATO_WEBVIEW_OUT` override park-hint and history-confirm use, so
- * these assertions can be pointed at the previous build and shown failing.
+ * The numbers come from the host (which takes them from core); the page only
+ * formats them. `PLATO_WEBVIEW_OUT` points these assertions at an older build.
  */
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
@@ -32,10 +33,18 @@ function around(needle, chars) {
 assert.match(
   html,
   /<div class="attach-limits" id="attachLimits" hidden>/,
-  'the composer carries one limits line, hidden until it has something to say',
+  'the composer carries one limits row, hidden until it has something to say',
 );
-assert.match(html, /id="alLimits"/, 'the line names the limits');
-assert.match(html, /id="alTotal"[^>]*hidden/, 'and a total that starts hidden');
+assert.match(
+  html,
+  /<button class="al-total" id="alTotal" type="button" hidden><\/button>/,
+  'whose one control is the total itself, focusable and hidden with it',
+);
+assert.equal(
+  html.includes('id="alLimits"'),
+  false,
+  'the four-clause legend is gone from the row',
+);
 
 /* --------------------------------------------------------------- the CSS */
 
@@ -47,38 +56,68 @@ assert.match(
 assert.match(
   html,
   /\.attach-limits \{ display:flex;[^}]*font-size:10\.5px;[^}]*color:var\(--pl-muted\);/,
-  'the line is small, quiet and muted — a footnote, not a banner',
+  'the row is small, quiet and muted',
+);
+assert.match(
+  html,
+  /\.attach-rules \{ display:none;[^}]*border:1px solid var\(--pl-border\);/,
+  'the rules popover uses the attachment-preview language',
 );
 
 /* ------------------------------------------------------------- the rules */
 
-const paint = around('function paintAttachLimits', 1_600);
+const paint = around('function paintAttachLimits', 2_000);
 assert.match(paint, /attachRow\.children/, 'the total comes from the chips on screen');
 assert.match(paint, /c\.dataset\.size/, 'adding the size each chip carries');
 assert.match(
   paint,
-  /chips\.length === 0\) \{ row\.hidden = true; return; \}/,
-  'the line hides itself when nothing is attached',
+  /if \(attachLimits === null \|\| chips\.length === 0\) \{\s*row\.hidden = true;/,
+  'the row hides itself when nothing is attached',
 );
-assert.match(paint, /' of ' \+ fmtLimit\(attachLimits\.message\)/, 'the total names the message limit');
+assert.match(
+  paint,
+  /used >= limit \* 0\.8/,
+  'at 80% the wording changes to what is left',
+);
+assert.match(
+  paint,
+  /' left this message'/,
+  'and it says the room left, not the total used',
+);
+assert.match(
+  paint,
+  /used >= limit\s*\?\s*'This message is full\.'/,
+  'a full message says so in words, never "0 B left"',
+);
+assert.match(
+  paint,
+  /tot\.setAttribute\('aria-label', tot\.textContent \+ '\. Open for the limits\.'\)/,
+  'the control has an accessible name',
+);
 
-const chip = around('function addChip', 2_000);
+const rules = around('function attachRulesText', 900);
+assert.match(rules, /'Images up to ' \+ fmtLimit\(attachLimits\.image\)/);
+assert.match(rules, /'Text files up to ' \+ fmtLimit\(attachLimits\.text\)/);
+assert.match(rules, /'PDFs up to ' \+ fmtLimit\(attachLimits\.pdf\)/);
+assert.match(rules, /'The message holds ' \+ fmtLimit\(attachLimits\.message\) \+ ' in total'/);
+
 assert.match(
-  chip,
-  /chip\.dataset\.size = String\(size\);/,
-  'every chip records its size, whatever the kind',
+  around('function fmtLeft', 400),
+  /' MB'[\s\S]*?fmtLimit\(/,
+  'room left is one decimal for MB and the chip formatter under one',
 );
-assert.equal(
-  /a\.image && a\.size \? shown/.test(chip),
-  false,
-  'the size is no longer drawn only for images',
-);
-assert.match(chip, /paintAttachLimits\(\);/, 'adding a chip updates the total');
 assert.match(
-  around('function clearChips', 200),
-  /paintAttachLimits\(\);/,
-  'clearing the chips hides the total',
+  around('function fmtUsed', 500),
+  /fmtLimit\(n\)/,
+  'the used part is never rounded away to "0 KB" while something is attached',
 );
+
+/* ------------------------------------------------------- open and close */
+
+const open = around("tot.addEventListener('mouseenter', rulesShow)", 800);
+assert.match(open, /tot\.addEventListener\('focus', rulesShow\)/, 'and so does focus');
+assert.match(open, /e\.key !== 'Escape'/, 'Escape closes them');
+assert.match(open, /tot\.addEventListener\('blur', rulesHide\)/, 'and losing focus closes them');
 
 /* -------------------------------------------------------- the refusals */
 

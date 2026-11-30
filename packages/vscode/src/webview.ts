@@ -1455,19 +1455,31 @@ export function chatHtml(
                        cursor:pointer; font-size:13px; line-height:1; }
   .attach-chip .ac-x:hover { color:var(--vscode-testing-iconFailed, #f14c4c);
                              background:rgba(241,76,76,.16); }
-  /* Attachments (2026-11-30, limits): one quiet line naming the limits, with
-     the message's running total beside it. It appears only while something is
-     attached — a permanent legend under the composer would be a banner nobody
-     asked to read. Placed directly under the chips, above the controls, because
-     that is the list it describes. */
+  /* Attachments (2026-11-30, limits): one quiet line under the chips. Since
+     2026-12-01 it shows ONLY the room used; the rules are behind the control's
+     hover and focus. It appears only while something is attached. */
   .attach-limits { display:flex; gap:12px; align-items:baseline;
                    flex-wrap:wrap; padding:0 10px 6px;
                    font-size:10.5px; line-height:1.5;
                    color:var(--pl-muted); }
   .attach-limits[hidden] { display:none; }
-  .attach-limits .al-total { white-space:nowrap;
+  .attach-limits .al-total { font:inherit; color:inherit; background:none;
+                             border:none; padding:0; margin:0; cursor:pointer;
+                             white-space:nowrap; text-align:left;
                              font-variant-numeric:tabular-nums; }
+  .attach-limits .al-total:hover { color:var(--vscode-foreground); }
+  .attach-limits .al-total:focus-visible {
+                   outline:1px solid var(--pl-accent); outline-offset:2px; }
   .attach-limits .al-total[hidden] { display:none; }
+  /* The rules, in the same small popover language as an attachment preview. */
+  .attach-rules { display:none; position:fixed; z-index:60;
+                  max-width:340px; padding:7px 9px;
+                  background:var(--vscode-editorWidget-background, #252526);
+                  border:1px solid var(--pl-border); border-radius:6px;
+                  box-shadow:0 6px 20px rgba(0,0,0,.4);
+                  font-size:11px; line-height:1.5;
+                  color:var(--vscode-foreground); }
+  .attach-rules.open { display:block; }
   /* D49bo: the queue. Flex-wrap is on the row itself, so a long queue stacks
      rather than pushing the Start control off the edge. The Start control only
      exists while the queue is held, so it reads as the way out of a hold. */
@@ -1765,8 +1777,10 @@ export function chatHtml(
        container that is cleared at different times. -->
   <div class="attach-row queue-row" id="queueRow" hidden></div>
   <div class="attach-limits" id="attachLimits" hidden>
-    <span class="al-limits" id="alLimits"></span>
-    <span class="al-total" id="alTotal" hidden></span>
+    <!-- 2026-12-01: the total IS the way in. The four-clause legend was read as
+         a spec sheet; the rules now live behind this control's hover and focus.
+         An (i) icon was rejected too, so the control is the words themselves. -->
+    <button class="al-total" id="alTotal" type="button" hidden></button>
   </div>
   <div class="composer-bar">
     <div class="bar-left">
@@ -5070,42 +5084,112 @@ export function chatHtml(
   // from core, so the page and the CLI cannot disagree about a limit.
   let attachLimits = null;
   function fmtLimit(n) { return fmtBytes(n).replace('.0 ', ' '); }
-  // The running total names the number only; the limit beside it carries the
-  // unit ("4.2 of 10 MB"), which is the founder's own phrasing.
+  // The running total names the number only; the control's label carries the
+  // unit ("4.2 of 10 MB"), which is the founder's own phrasing. Below one
+  // megabyte it uses the chip's own formatter — "132 B", "240 KB" — because a
+  // total that reads "0 KB" while something is attached is the crude picture
+  // this row was rebuilt to avoid.
   function fmtUsed(n) {
     if (n >= 1024 * 1024) { return (n / (1024 * 1024)).toFixed(1); }
-    return Math.round(n / 1024) + ' KB';
+    return fmtLimit(n);
+  }
+  // Near the cap the row speaks about what is LEFT, which is the only number a
+  // person can act on. One decimal for MB; the same formatter under one.
+  function fmtLeft(n) {
+    if (n >= 1024 * 1024) { return (n / (1024 * 1024)).toFixed(1) + ' MB'; }
+    return fmtLimit(Math.max(0, n));
+  }
+  // The rules, in words, built from the host's numbers — the four-clause legend
+  // that used to sit in the row was read as a spec sheet. One line, no list.
+  function attachRulesText() {
+    if (attachLimits === null) { return ''; }
+    const parts = [
+      'Images up to ' + fmtLimit(attachLimits.image),
+      'Text files up to ' + fmtLimit(attachLimits.text),
+    ];
+    if (typeof attachLimits.pdf === 'number' && attachLimits.pdf > 0) {
+      parts.push('PDFs up to ' + fmtLimit(attachLimits.pdf));
+    }
+    parts.push('The message holds ' + fmtLimit(attachLimits.message) + ' in total');
+    return parts.join(' · ') + '.';
   }
   function paintAttachLimits() {
     const row = document.getElementById('attachLimits');
     if (row === null) { return; }
     const chips = attachRow.children;
-    if (attachLimits === null || chips.length === 0) { row.hidden = true; return; }
-    row.hidden = false;
-    const lim = document.getElementById('alLimits');
     const tot = document.getElementById('alTotal');
-    if (lim !== null) {
-      const parts = [
-        'Up to ' + fmtLimit(attachLimits.image) + ' an image',
-        fmtLimit(attachLimits.text) + ' a text file',
-      ];
-      if (typeof attachLimits.pdf === 'number' && attachLimits.pdf > 0) {
-        parts.push(fmtLimit(attachLimits.pdf) + ' a PDF');
-      }
-      parts.push(fmtLimit(attachLimits.message) + ' a message');
-      lim.textContent = parts.join(' · ');
+    if (attachLimits === null || chips.length === 0) {
+      row.hidden = true;
+      if (tot !== null) { tot.hidden = true; }
+      if (typeof rulesHide === 'function') { rulesHide(); }
+      return;
     }
-    if (tot !== null) {
-      let used = 0;
-      for (const c of Array.from(chips)) { used += Number(c.dataset.size || 0) || 0; }
-      tot.textContent = fmtUsed(used) + ' of ' + fmtLimit(attachLimits.message);
-      tot.hidden = false;
+    row.hidden = false;
+    if (tot === null) { return; }
+    let used = 0;
+    for (const c of Array.from(chips)) {
+      used += Number(c.dataset.size || 0) || 0;
     }
+    const limit = attachLimits.message;
+    // 2026-12-01: a full message says so in words — "0 B left this message"
+    // was the last crude string the field run caught. Every nonzero remainder
+    // keeps the numeric sentence.
+    tot.textContent = used >= limit
+      ? 'This message is full.'
+      : used >= limit * 0.8
+        ? fmtLeft(limit - used) + ' left this message'
+        : fmtUsed(used) + ' of ' + fmtLimit(limit);
+    tot.setAttribute('aria-label', tot.textContent + '. Open for the limits.');
+    tot.hidden = false;
+    if (typeof rulesPlace === 'function') { rulesPlace(); }
   }
   function applyLimits(l) {
     if (!l || typeof l !== 'object') { return; }
     attachLimits = l;
     paintAttachLimits();
+  }
+
+  // The rules popover: hover or focus opens it; Escape, leaving, or blur closes
+  // it. Same visual language as an attachment preview.
+  const attachRules = document.createElement('div');
+  attachRules.className = 'attach-rules';
+  attachRules.setAttribute('role', 'tooltip');
+  document.body.appendChild(attachRules);
+  function rulesShow() {
+    if (attachLimits === null) { return; }
+    attachRules.textContent = attachRulesText();
+    attachRules.classList.add('open');
+    rulesPlace();
+  }
+  function rulesHide() {
+    attachRules.classList.remove('open');
+  }
+  function rulesPlace() {
+    const tot = document.getElementById('alTotal');
+    if (tot === null || !attachRules.classList.contains('open')) { return; }
+    const r = tot.getBoundingClientRect();
+    const w = attachRules.offsetWidth || 300;
+    const h = attachRules.offsetHeight || 40;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+    // Above the control: it sits at the bottom edge of the window.
+    const top = Math.max(8, r.top - h - 6);
+    attachRules.style.left = left + 'px';
+    attachRules.style.top = top + 'px';
+  }
+  {
+    const tot = document.getElementById('alTotal');
+    if (tot !== null) {
+      tot.addEventListener('mouseenter', rulesShow);
+      tot.addEventListener('mouseleave', rulesHide);
+      tot.addEventListener('focus', rulesShow);
+      tot.addEventListener('blur', rulesHide);
+      tot.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') { return; }
+        e.preventDefault();
+        rulesHide();
+        tot.blur();
+      });
+    }
   }
 
   // --- Attachments (2026-11-30): the bubble's marker and its hover preview ---
