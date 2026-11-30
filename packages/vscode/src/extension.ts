@@ -130,7 +130,7 @@ import type {
 import type { DigestEntry } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
-import type { ApprovalRequest, Mode, ImageMime } from '@applivity/plato-core';
+import type { ApprovalRequest, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
 import {
   EditorDiagnostics,
   describeDiagLook,
@@ -601,9 +601,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
         // D49dj: a reply may name an image in the workspace, and the chat draws
         // a thumbnail of it from a webview URI. Without this the URI is not
         // loadable and the thumbnail would fail silently.
-        localResourceRoots: (vscode.workspace.workspaceFolders ?? []).map(
-          (f) => f.uri,
-        ),
+        //
+        // Attachments (2026-11-30): Plato's own pasted store joins the roots for
+        // the same reason — a pasted screenshot's preview is served from there
+        // by `asWebviewUri`, with no `file:` opening anywhere.
+        localResourceRoots: [
+          ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+          vscode.Uri.file(join(homePlatoDir(), 'pasted')),
+        ],
       },
     );
     return attach(tabSurface(panel), tabId ?? newTabId(), {
@@ -770,9 +775,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
               enableScripts: true,
               // D49dj: the same resource roots as a chat tab, so a thumbnail
               // from this surface can load too.
-              localResourceRoots: (
-                vscode.workspace.workspaceFolders ?? []
-              ).map((f) => f.uri),
+              //
+              // Attachments (2026-11-30): and the pasted store, for the same
+              // reason a chat tab declares it.
+              localResourceRoots: [
+                ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
+                vscode.Uri.file(join(homePlatoDir(), 'pasted')),
+              ],
             };
             void attach(sideSurface(view), SIDE_ID, {
               indexed: false,
@@ -1058,6 +1067,54 @@ function tailOf(log: Entry[]): string {
 }
 
 /**
+ * Attachments (2026-11-30): how many of the NEWEST images a later turn replays
+ * as bytes. One constant, one home. Older images stay in their turn as a text
+ * placeholder, so the model knows they existed and the turn's words are
+ * unchanged. Three is enough to hold the provider's prompt-cache prefix while
+ * keeping a long conversation's request bounded.
+ */
+const IMAGE_REPLAY_MAX = 3;
+
+/** The page's view of an attachment list — no bodies, no digests. */
+function shownAttOf(
+  attach: readonly string[],
+  images: readonly string[],
+): ShownAtt[] {
+  const one = (path: string, kind: 'image' | 'text'): ShownAtt => {
+    const t = attachmentTarget(path);
+    // `attachmentTarget` refuses a `..` escape; a stored path never is one, but
+    // if it were, the path itself is the honest label.
+    return { kind, path, name: 'error' in t ? path : t.name };
+  };
+  return [
+    ...images.map((p) => one(p, 'image')),
+    ...attach.map((p) => one(p, 'text')),
+  ];
+}
+
+/** The display form of a stored attachment. */
+function shownAtt(a: CarriedAtt): ShownAtt {
+  return { kind: a.kind, path: a.path, name: a.name };
+}
+
+/**
+ * Attachments (2026-11-30): the most a preview will inline as a data URI when
+ * the webview cannot serve the file from a resource root. The same 512 KB the
+ * Visual Studio shim already uses for a thumbnail; above it the preview shows
+ * the name and size and no picture.
+ */
+const PREVIEW_INLINE_MAX = 512 * 1024;
+
+/** The first few lines of a stored text body, bounded for a small popover. */
+function firstLines(body: string, maxLines = 6, maxChars = 600): string {
+  const lines = body.split(/\r?\n/);
+  let head = lines.slice(0, maxLines).join('\n');
+  if (head.length > maxChars) head = head.slice(0, maxChars).trimEnd() + '…';
+  else if (lines.length > maxLines) head += '\n…';
+  return head;
+}
+
+/**
  * D49bg: one question from `ask_user`, as the shell needs it — to draw the card
  * now, and to draw it AGAIN after a reload.
  *
@@ -1076,6 +1133,24 @@ interface AskQuestion {
 }
 
 /**
+ * One attachment a user message carried, as the STORED conversation keeps it.
+ *
+ * An image is named by its path and a digest of its bytes — never the bytes
+ * themselves, so no base64 reaches workspaceState, the transcript, a run record
+ * or History (D49n). A text file keeps the exact body that was sent: a later
+ * read could have drifted, and the user attached content, not a live pointer.
+ *
+ * `path` is workspace-relative or absolute, exactly as the attachment was
+ * stored; `name` is what the bubble and the preview show.
+ */
+type CarriedAtt =
+  | { kind: 'image'; path: string; name: string; size: number; mime: ImageMime; digest: string }
+  | { kind: 'text'; path: string; name: string; body: string };
+
+/** What the PAGE sees: no body, no digest — only what a marker and a click need. */
+type ShownAtt = { kind: 'image' | 'text'; path: string; name: string };
+
+/**
  * Persisted chat entries. The log lives in workspaceState (survives
  * window reloads and restarts); the webview renders whatever it is given.
  */
@@ -1087,7 +1162,13 @@ type Entry =
    */
   | { k: 'msg'; cls: string; who: string; text: string; from?: string; reply?: boolean;
       /** D49fj: when it was said, epoch ms. Absent on rows written before it. */
-      t?: number }
+      t?: number;
+      /**
+       * Attachments (2026-11-30): what this message carried. Stored rows keep
+       * paths, names, sizes, digests and text bodies only — never image bytes.
+       * `historyFor` replays them into the request.
+       */
+      att?: CarriedAtt[] }
   /**
    * D49ag: `digest` is what the call WAS FOR (see `digestToolCall`), `ok`
    * whether it worked. Without them this row recorded only that something ran,
@@ -1204,6 +1285,12 @@ interface RunCtx {
   attach?: string[];
   /** D49o: root-relative image paths, read as BYTES at run start. */
   images?: string[];
+  /**
+   * Attachments (2026-11-30): the log row this message wrote. The run records
+   * on it exactly what it read — the text bodies it sent and the image digests
+   * — so the stored conversation can replay them on a later turn.
+   */
+  row?: Entry;
   /**
    * D49cq (amended): `'session'` when another session sent this task, `'reply'`
    * when the task was itself an answer. A session run may answer its sender
@@ -1408,8 +1495,11 @@ class ChatHost {
    * only: a reload kills the run too, and a restored non-empty queue would
    * either sit there forever or start a run nobody asked for the moment the
    * panel opened.
+   *
+   * Attachments (2026-11-30): a queued message carries the attachments that
+   * were pending when it was queued, in the same two forms a send uses.
    */
-  private queue: string[] = [];
+  private queue: { text: string; attach: string[]; images: string[] }[] = [];
   /**
    * D49bo: set when a run ended for a reason that must not hand the queue on —
    * a cancel, a stuck run, or a failure. It stays set until the user asks for
@@ -2326,6 +2416,12 @@ class ChatHost {
           await this.sendPathInfo(m.paths.map(String));
           return;
         }
+        // Attachments (2026-11-30): the hover preview for one message's
+        // attachments. The host owns the thumbnail URI and the honesty checks.
+        if (m.type === 'attach-info' && Array.isArray(m.paths)) {
+          await this.sendAttachInfo(m.paths.map(String));
+          return;
+        }
         // D44c: real commands execute in the host — no text expansion.
         // D49bo: `text` carries what followed the command, which only /queue
         // reads today. The four older commands ignore it, exactly as before.
@@ -2386,8 +2482,8 @@ class ChatHost {
           // consume now
           const attach = this.pendingAttachments.splice(0);
           const images = this.pendingImages.splice(0);
-          this.push({ k: 'msg', cls: 'you', who: 'You', text: m.text });
-          this.startRun(m.text, { attach, images });
+          const row = this.push({ k: 'msg', cls: 'you', who: 'You', text: m.text });
+          this.startRun(m.text, { attach, images, row });
           return;
         }
         // The webview asks for the log once its script is live; posting
@@ -2395,11 +2491,7 @@ class ChatHost {
         if (m.type === 'ready') {
           // Decorate bot entries with host-rendered markdown for the
           // restore path (D25a); raw text stays the stored truth.
-          const decorated = this.log.map((e) =>
-            e.k === 'msg' && e.cls === 'bot'
-              ? { ...e, html: renderMarkdown(e.text) }
-              : e,
-          );
+          const decorated = this.pageLog();
           this.postModelState();
           this.postSlashMeta();
           // D49dm: the view preference travels with the page, so a reload
@@ -2424,7 +2516,7 @@ class ChatHost {
             // D49bo: the queue is host-authoritative, and this host can outlive
             // a webview reload — so the view is told what is waiting rather than
             // keeping its own copy that would drift.
-            queue: this.queue,
+            queue: this.queue.map((q) => q.text),
             queueHeld: this.queueHeld,
           });
           // Opening the chat is the other moment a stored list can be missing
@@ -3026,18 +3118,50 @@ class ChatHost {
    * failing the run — the user asked for a reply, not for an error about a
    * screenshot.
    */
+  /**
+   * D49o: read the pending images fresh, as bytes. A file that has become
+   * unreadable or unsupported since it was attached is skipped rather than
+   * failing the run — the user asked for a reply, not for an error about a
+   * screenshot.
+   *
+   * Attachments (2026-11-30): each image also yields the STORED record — path,
+   * name, size, mime and a digest of the bytes that were actually sent. The
+   * digest is what a later replay checks before it re-sends a file, so a
+   * changed file becomes a note instead of stale bytes passed off as current.
+   */
   private async loadRunImages(
     paths: string[],
     root: string,
-  ): Promise<{ mime: ImageMime; data: string }[]> {
-    const out: { mime: ImageMime; data: string }[] = [];
+  ): Promise<
+    { mime: ImageMime; data: string; att: Extract<CarriedAtt, { kind: 'image' }> }[]
+  > {
+    const out: {
+      mime: ImageMime;
+      data: string;
+      att: Extract<CarriedAtt, { kind: 'image' }>;
+    }[] = [];
     for (const rel of paths) {
       // D49cd: an absolute entry is a file the user picked by hand, anywhere on
       // disk; a relative one is still the workspace-scoped form.
-      const r = isAbsoluteAttachmentPath(rel)
+      const outside = isAbsoluteAttachmentPath(rel);
+      const r = outside
         ? await loadImageFile(rel, MAX_IMAGE_BYTES)
         : await loadImageAttachment(rel, root, MAX_IMAGE_BYTES);
-      if (r.ok) out.push({ mime: r.image.mime, data: r.image.data });
+      if (r.ok) {
+        const bytes = Buffer.from(r.image.data, 'base64');
+        out.push({
+          mime: r.image.mime,
+          data: r.image.data,
+          att: {
+            kind: 'image',
+            path: rel,
+            name: outside ? basename(rel) : rel,
+            size: r.image.bytes,
+            mime: r.image.mime,
+            digest: createHash('sha256').update(bytes).digest('hex'),
+          },
+        });
+      }
     }
     return out;
   }
@@ -3081,10 +3205,19 @@ class ChatHost {
 
   /** True when the file is under a workspace folder — the thumbnail rule. */
   private insideWorkspace(abs: string): boolean {
+    return this.underDir(abs, this.workspaceRoots());
+  }
+
+  /** Attachments: Plato's own pasted store is a resource root too (see `attach`). */
+  private insidePastedStore(abs: string): boolean {
+    return this.underDir(abs, [this.pastedDir()]);
+  }
+
+  private underDir(abs: string, roots: readonly string[]): boolean {
     const norm = (p: string): string =>
       p.replace(/\\/g, '/').replace(/\/+$/, '');
     const target = norm(abs);
-    return this.workspaceRoots().some((root) => {
+    return roots.some((root) => {
       const r = norm(root);
       return r.length > 0 && (target === r || target.startsWith(r + '/'));
     });
@@ -3246,6 +3379,112 @@ class ChatHost {
     void this.panel.webview.postMessage({ type: 'path-info', entries });
   }
 
+  /**
+   * Attachments (2026-11-30): answer the page's hover for one message's
+   * attachments.
+   *
+   * The text the preview shows is the STORED body — what was actually sent —
+   * not a re-read that may have drifted. A file that has gone is said plainly.
+   * The image rule is chosen here and stated once: a file that sits under a
+   * resource root (a workspace folder, or Plato's own pasted store — both are
+   * declared in `attach`) is served by `asWebviewUri`; anything else is inlined
+   * as a data URI only up to `PREVIEW_INLINE_MAX`, because a webview cannot
+   * load a file outside its roots and opening the whole filesystem to draw a
+   * thumbnail is not a trade worth making. `file:` is never used.
+   */
+  private async sendAttachInfo(paths: string[]): Promise<void> {
+    const stored = new Map<string, CarriedAtt>();
+    for (const e of this.log) {
+      if (e.k !== 'msg' || e.att === undefined) continue;
+      for (const a of e.att) stored.set(a.path, a);
+    }
+    const entries: Record<string, unknown>[] = [];
+    for (const raw of paths.slice(0, MAX_ATTACH_FILES)) {
+      const att = stored.get(raw);
+      const abs = this.resolveLocalPath(raw);
+      const entry: Record<string, unknown> = {
+        path: raw,
+        name: att !== undefined ? att.name : this.baseNameOf(abs ?? raw),
+        kind: att === undefined ? (looksLikeImage(raw) ? 'image' : 'text') : att.kind,
+      };
+      if (att !== undefined && att.kind === 'text') {
+        entry['size'] = Buffer.byteLength(att.body, 'utf8');
+        entry['lines'] = firstLines(att.body);
+      }
+      if (att !== undefined && att.kind === 'image') entry['size'] = att.size;
+      if (abs === null) {
+        entry['missing'] = 'open a folder so Plato can find it';
+        entries.push(entry);
+        continue;
+      }
+      let size: number;
+      try {
+        const st = await stat(abs);
+        if (!st.isFile()) throw Object.assign(new Error('not a file'), { code: 'EISDIR' });
+        size = st.size;
+      } catch (e) {
+        entry['missing'] = readErrorReason(e);
+        entries.push(entry);
+        continue;
+      }
+      if (entry['size'] === undefined) entry['size'] = size;
+      if (entry['kind'] === 'text') {
+        if (typeof entry['lines'] === 'string') {
+          entries.push(entry);
+          continue;
+        }
+        // No stored body (a message from before this change, or an attachment
+        // the run never read): read the file honestly, under the same cap and
+        // deny-list a send applies.
+        if (isSecretPath(abs)) {
+          entry['missing'] = 'on the secret deny-list';
+        } else {
+          const r = await this.readOutsideText(abs);
+          if (r.ok) entry['lines'] = firstLines(r.body);
+          else entry['missing'] = r.reason;
+        }
+        entries.push(entry);
+        continue;
+      }
+      const probe = await probeImageFile(abs, MAX_IMAGE_BYTES);
+      if (!probe.ok) {
+        entry['missing'] = probe.reason;
+        entries.push(entry);
+        continue;
+      }
+      const thumb = await this.previewUri(abs);
+      if (thumb === null) entry['missing'] = 'no preview for this file';
+      else entry['thumb'] = thumb;
+      entries.push(entry);
+    }
+    void this.panel.webview.postMessage({ type: 'attach-info', entries });
+  }
+
+  /**
+   * The URI the page can draw an attachment image from. A served URI where a
+   * resource root covers the file; otherwise a data URI, capped — see the rule
+   * on `sendAttachInfo`.
+   */
+  private async previewUri(abs: string): Promise<string | null> {
+    if (this.insideWorkspace(abs) || this.insidePastedStore(abs)) {
+      try {
+        return this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
+      } catch {
+        // Fall through to the inlined form below.
+      }
+    }
+    try {
+      const st = await stat(abs);
+      if (st.size > PREVIEW_INLINE_MAX) return null;
+      const buf = await readFile(abs);
+      const mime = sniffImageMime(buf);
+      if (mime === null) return null;
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
   /** /compact and the ring's Compact-now share one force-compact path. */
   private requestCompactNow(): void {
     if (!this.running) {
@@ -3274,7 +3513,15 @@ class ChatHost {
         );
         return;
       }
-      this.queue.push(msg);
+      // Attachments (2026-11-30): the message carries what was attached when it
+      // was queued, exactly like a send. They are consumed here — the composer
+      // shows them no longer — and the page is told to clear its chips.
+      const attach = this.pendingAttachments.splice(0);
+      const images = this.pendingImages.splice(0);
+      this.queue.push({ text: msg, attach, images });
+      if (attach.length + images.length > 0) {
+        this.send('attach-clear');
+      }
       this.postQueue();
       this.advanceQueue();
       return;
@@ -3621,11 +3868,7 @@ class ChatHost {
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
     // A fold adds its summary row, so the live log differs from the stored
     // copy and the next archive updates it instead of being skipped.
-    const decorated = this.log.map((e) =>
-      e.k === 'msg' && e.cls === 'bot'
-        ? { ...e, html: renderMarkdown(e.text) }
-        : e,
-    );
+    const decorated = this.pageLog();
     void this.panel.webview.postMessage({
       type: 'restore',
       log: decorated,
@@ -3749,9 +3992,21 @@ class ChatHost {
     }, 0);
   }
 
-  /** The model-visible task: user text + attached files, read fresh. */
-  private async buildModelTask(task: string, ctx: RunCtx, root: string): Promise<string> {
+  /**
+   * The model-visible task: user text + attached files, read fresh.
+   *
+   * Attachments (2026-11-30): returns, beside the text, the exact bodies that
+   * went into it. That snapshot — not a re-read at replay time — is what the
+   * stored conversation keeps, so a file edited after sending cannot silently
+   * change what a later turn shows the model.
+   */
+  private async buildModelTask(
+    task: string,
+    ctx: RunCtx,
+    root: string,
+  ): Promise<{ text: string; att: CarriedAtt[] }> {
     let out = task;
+    const att: CarriedAtt[] = [];
     for (const entry of ctx.attach ?? []) {
       // D49cd: an absolute entry is a user-picked file outside the root. Its
       // base name labels it; the deny-list is applied again here, because the
@@ -3763,15 +4018,17 @@ class ChatHost {
         const r = await this.readOutsideText(entry);
         if (r.ok) {
           out += '\n\n[attachment: ' + label + ']\n```\n' + r.body + '\n```';
+          att.push({ kind: 'text', path: entry, name: label, body: r.body });
         }
         continue;
       }
       const r = await loadProjectFile(entry, root, MAX_ATTACH_BYTES);
       if (r.found) {
         out += '\n\n[attachment: ' + label + ']\n```\n' + r.body + '\n```';
+        att.push({ kind: 'text', path: entry, name: label, body: r.body });
       }
     }
-    return out;
+    return { text: out, att };
   }
 
   // ---- Settings surface (D27) -------------------------------------------
@@ -4562,9 +4819,7 @@ class ChatHost {
     // the same answer.
     this.linkedChatId = s.id;
     await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), s.id);
-    const decorated = this.log.map((e) =>
-      e.k === 'msg' && e.cls === 'bot' ? { ...e, html: renderMarkdown(e.text) } : e,
-    );
+    const decorated = this.pageLog();
     void this.panel.webview.postMessage({
       type: 'restore',
       log: decorated,
@@ -4631,12 +4886,17 @@ class ChatHost {
   private async historyFor(
     conn: ConnectionConfig,
     ref: string,
-  ): Promise<{ role: 'user' | 'assistant'; text: string }[]> {
+  ): Promise<RequestTurn[]> {
     const plan = this.contextPlan(conn, ref);
     const cap = Math.floor(plan.maxContext * plan.threshold);
     // Exclude the entry for the task being sent now.
     const before = this.log.slice(0, -1);
-    const req = planRequest(before, cap);
+    const root = this.workspaceRoot();
+    // Attachments (2026-11-30): the stored rows are never modified. The request
+    // is built from CLONES that append their text bodies and carry the loaded
+    // image bytes, so no base64 can reach workspaceState, History, a transcript
+    // or a run record (D49n).
+    const req = planRequest(await this.requestRows(before, root), cap);
     if (req.omitted > 0) {
       this.send(
         'notice',
@@ -4648,12 +4908,111 @@ class ChatHost {
     // D49dn: after a summary, the model is shown the CURRENT state of the work
     // the summary can no longer show. Built fresh here, at run start; absent
     // before a fold, so nothing is carried twice.
-    const root = this.workspaceRoot();
     if (root !== null) {
       const block = await recentWorkBlock(before, { root });
       if (block !== null) req.turns.push({ role: 'user', text: block });
     }
     return req.turns;
+  }
+
+  /**
+   * Attachments (2026-11-30): the rows a request is built from.
+   *
+   * A row that carried attachments is CLONED; the clone's text gains each stored
+   * text body verbatim, and its `images` carries the loaded bytes of at most the
+   * newest `IMAGE_REPLAY_MAX` images in the whole conversation. An older image
+   * stays in its turn as a text placeholder, so the model knows it existed and
+   * the turn's words are unchanged. A file that is gone or whose digest no
+   * longer matches becomes a short honest note — never a silent gap, never stale
+   * bytes.
+   *
+   * A row without attachments is passed through as the same object, so a
+   * conversation written before this change produces a byte-identical request.
+   */
+  private async requestRows(
+    rows: Entry[],
+    root: string | null,
+  ): Promise<(Entry & { images?: { mime: ImageMime; data: string }[] })[]> {
+    // Which image occurrences are inside the replay window. Walk newest first,
+    // and within a row newest first, so the budget always covers the newest.
+    const inWindow = new Map<Entry, Set<number>>();
+    let left = IMAGE_REPLAY_MAX;
+    for (let i = rows.length - 1; i >= 0 && left > 0; i -= 1) {
+      const e = rows[i]!;
+      if (e.k !== 'msg' || e.att === undefined) continue;
+      for (let j = e.att.length - 1; j >= 0 && left > 0; j -= 1) {
+        if (e.att[j]!.kind !== 'image') continue;
+        let set = inWindow.get(e);
+        if (set === undefined) {
+          set = new Set();
+          inWindow.set(e, set);
+        }
+        set.add(j);
+        left -= 1;
+      }
+    }
+    const out: (Entry & { images?: { mime: ImageMime; data: string }[] })[] = [];
+    for (const e of rows) {
+      if (e.k !== 'msg' || e.att === undefined || e.att.length === 0) {
+        out.push(e);
+        continue;
+      }
+      let text = e.text;
+      const images: { mime: ImageMime; data: string }[] = [];
+      const window = inWindow.get(e);
+      for (let j = 0; j < e.att.length; j += 1) {
+        const a = e.att[j]!;
+        if (a.kind === 'text') {
+          text += '\n\n[attachment: ' + a.name + ']\n```\n' + a.body + '\n```';
+          continue;
+        }
+        if (window === undefined || !window.has(j)) {
+          text += '\n\n[image: ' + a.name + ' — not included]';
+          continue;
+        }
+        const r = await this.readReplayImage(a, root);
+        if ('image' in r) {
+          images.push(r.image);
+        } else {
+          text += '\n\n[image: ' + a.name + ' — ' + r.note + ']';
+        }
+      }
+      const clone: Entry & { images?: { mime: ImageMime; data: string }[] } = {
+        ...e,
+        text,
+      };
+      if (images.length > 0) clone.images = images;
+      out.push(clone);
+    }
+    return out;
+  }
+
+  /**
+   * Replay one stored image: the same reader a send uses, the deny-list applied
+   * again (it covers the pasted store and a protected file alike), and the
+   * digest checked against the row so changed bytes are refused rather than
+   * presented as current.
+   */
+  private async readReplayImage(
+    a: Extract<CarriedAtt, { kind: 'image' }>,
+    root: string | null,
+  ): Promise<
+    | { image: { mime: ImageMime; data: string } }
+    | { note: string }
+  > {
+    const abs = isAbsoluteAttachmentPath(a.path)
+      ? a.path
+      : root === null
+        ? null
+        : join(root, a.path);
+    if (abs === null) return { note: 'no longer available at its stored path' };
+    const r = await loadImageFile(abs, MAX_IMAGE_BYTES);
+    if (!r.ok) return { note: 'no longer available (' + r.reason + ')' };
+    const bytes = Buffer.from(r.image.data, 'base64');
+    if (createHash('sha256').update(bytes).digest('hex') !== a.digest) {
+      return { note: 'the file changed since it was sent' };
+    }
+    return { image: { mime: r.image.mime, data: r.image.data } };
   }
 
   // ---- Transcript replay (M3) -------------------------------------------
@@ -5127,19 +5486,41 @@ class ChatHost {
     }
   }
 
-  private push(entry: Entry): void {
+  private push(entry: Entry): Entry {
     // D49fj: every message the record keeps is stamped here rather than at each
     // of its call sites, so a row cannot be added without a time — and a reload
     // shows the same time the live page showed.
-    if (entry.k === 'msg' && entry.t === undefined) {
-      this.log.push({ ...entry, t: Date.now() });
-    } else {
-      this.log.push(entry);
-    }
+    //
+    // Returns the row that is now IN the log, so a caller that will learn more
+    // about it later (the attachments a run actually read) can hold the exact
+    // object and fill it in, instead of searching the log for a look-alike.
+    const stored: Entry =
+      entry.k === 'msg' && entry.t === undefined
+        ? { ...entry, t: Date.now() }
+        : entry;
+    this.log.push(stored);
     if (this.log.length > LOG_MAX) {
       this.recordTrim(LOG_MAX);
     }
     void this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    return stored;
+  }
+
+  /**
+   * The log as the PAGE receives it. A bot row also carries host-rendered
+   * markdown (D25a); an attachment is reduced to its display form — kind, path
+   * and name — so no text body, digest or image byte ever rides a message to
+   * the page. The page asks the host for a preview when one is hovered.
+   */
+  private pageLog(): (Entry | Record<string, unknown>)[] {
+    return this.log.map((e) => {
+      if (e.k !== 'msg') return e;
+      const { att, ...rest } = e;
+      const row: Record<string, unknown> = { ...rest };
+      if (att !== undefined && att.length > 0) row['att'] = att.map(shownAtt);
+      if (e.cls === 'bot') row['html'] = renderMarkdown(e.text);
+      return row;
+    });
   }
 
   /**
@@ -5564,7 +5945,7 @@ class ChatHost {
   private advanceAfterRun(): void {
     if (this.disposed) return;
     if (!this.queueHeld && this.queue.length > 0) {
-      if (nextQueued(this.queue, this.lastRunEnd) !== null) {
+      if (nextQueued(this.queue.map((q) => q.text), this.lastRunEnd) !== null) {
         this.advanceQueue();
       } else {
         // Cancel, stuck, or a failure. The hold is sticky until the user asks
@@ -6211,7 +6592,8 @@ class ChatHost {
     // both must hold the queue.
     this.lastRunEnd = null;
     try {
-      let modelTask = await this.buildModelTask(task, ctx, root);
+      const built = await this.buildModelTask(task, ctx, root);
+      let modelTask = built.text;
       // D44c: /history-imported context rides this run's task. Consumed here,
       // so an aborted run (the guards above) keeps it for the next attempt.
       if (this.pendingHistory !== null) {
@@ -6227,6 +6609,13 @@ class ChatHost {
         ctx.images && ctx.images.length > 0
           ? await this.loadRunImages(ctx.images, root)
           : [];
+      // Attachments (2026-11-30): the stored row records exactly what this run
+      // read — the text bodies it sent and the image digests. The row was pushed
+      // when the message was sent, so it is updated in place and persisted.
+      if (ctx.row !== undefined && ctx.row.k === 'msg' && (built.att.length > 0 || runImages.length > 0)) {
+        ctx.row.att = [...runImages.map((r) => r.att), ...built.att];
+        void this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+      }
       // D49cd: files whose language never answered, counted per language for
       // this run. Emitted once at the end so the line can carry the count — the
       // per-file version fired on every write and said nothing new.
@@ -6243,7 +6632,9 @@ class ChatHost {
         respectGitignore: vscode.workspace
           .getConfiguration('plato')
           .get<boolean>('search.respectGitignore', false),
-        ...(runImages.length > 0 ? { images: runImages } : {}),
+        ...(runImages.length > 0
+          ? { images: runImages.map(({ mime, data }) => ({ mime, data })) }
+          : {}),
         // D49cq: the registry is this host's, so the engine is handed the two
         // callbacks and nothing else. `origin` is depth 1: a run that arrived
         // from another session may not send one.
@@ -6623,16 +7014,19 @@ class ChatHost {
     // D49cg: the host starts this run, so no `ask` set the page's run UI. Tell
     // it now, with the task, or Pause and Cancel stay hidden for the whole
     // queued run and the conversation loses the message that started it.
-    this.push({ k: 'msg', cls: 'you', who: 'You', text: next });
-    this.send('queue-run', next);
-    this.startRun(next, {});
+    //
+    // Attachments (2026-11-30): the marker rides the same message, because the
+    // page never saw this text in its own composer and cannot draw one itself.
+    const row = this.push({ k: 'msg', cls: 'you', who: 'You', text: next.text });
+    this.send('queue-run', next.text, { att: shownAttOf(next.attach, next.images) });
+    this.startRun(next.text, { attach: next.attach, images: next.images, row });
   }
 
-  /** D49bo: the queue is host-authoritative; the view only draws what it is sent. */
+  /** The queue is host-authoritative; the view only draws what it is sent. */
   private postQueue(): void {
     void this.panel.webview.postMessage({
       type: 'queue',
-      items: this.queue,
+      items: this.queue.map((q) => q.text),
       held: this.queueHeld,
     });
   }

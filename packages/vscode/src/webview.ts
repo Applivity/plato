@@ -50,8 +50,19 @@ export function chatHtml(
   // passes its own `webview.cspSource`; the VS shim has none and passes
   // `file:`. Nothing else is opened up — the page still cannot fetch, frame or
   // script from anywhere.
+  //
+  // Attachments (2026-11-30): `data:` is the only addition. An attachment
+  // preview image that sits outside every resource root (a screenshot picked
+  // from the Desktop, say) can only reach a webview as an inlined data URI, and
+  // the host caps that at 512 KB. There is no `file:` rule: a blanket filesystem
+  // opening is not worth a 64px thumbnail.
   const imgSrc = String(opts.imgSrc ?? '').replace(/["\r\n]/g, '').trim();
-  const imgRule = imgSrc.length > 0 ? `img-src ${imgSrc}; ` : '';
+  const imgRule =
+    'img-src '
+    + [imgSrc, imgSrc.includes('data:') ? '' : 'data:']
+        .filter((s) => s.length > 0)
+        .join(' ')
+    + '; ';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -294,6 +305,49 @@ export function chatHtml(
      tooltip. A record written before this shows nothing rather than a guess. */
   .msg .msg-time { flex:none; font-size:10px; letter-spacing:0;
                    text-transform:none; opacity:.75; }
+  /* Attachments (2026-11-30): a message that carried files keeps one quiet
+     marker under its text — a small paperclip and a count, not a banner. It is
+     the answer to "did I send that screenshot?", which a restored conversation
+     used to lose. The preview is the host's answer, filled on hover. */
+  .msg .msg-attach { display:inline-flex; align-items:center; gap:5px;
+                     margin-top:6px; padding:1px 7px 1px 5px;
+                     border:1px solid var(--pl-border); border-radius:10px;
+                     font-size:10.5px; line-height:1.7; color:var(--pl-muted);
+                     white-space:nowrap; cursor:pointer; user-select:none; }
+  .msg .msg-attach:hover { color:var(--vscode-foreground);
+                           border-color:var(--pl-accent); }
+  .msg .msg-attach:focus-visible { outline:1px solid var(--pl-accent);
+                                   outline-offset:2px; }
+  .msg .msg-attach svg { width:11px; height:11px; opacity:.8; flex:none; }
+  .attach-preview { display:none; position:fixed; z-index:60;
+                    flex-direction:column; gap:4px; min-width:220px;
+                    max-width:340px; max-height:320px; overflow:auto;
+                    padding:7px;
+                    background:var(--vscode-editorWidget-background, #252526);
+                    border:1px solid var(--pl-border); border-radius:6px;
+                    box-shadow:0 6px 20px rgba(0,0,0,.4);
+                    font-size:12px; color:var(--vscode-foreground);
+                    white-space:normal; }
+  .attach-preview.open { display:flex; }
+  .ap-item { display:flex; gap:8px; align-items:flex-start; padding:3px 4px;
+             border-radius:4px; cursor:pointer; }
+  .ap-item:hover { background:var(--vscode-list-hoverBackground,
+                                  rgba(128,128,128,.12)); }
+  .ap-item:focus-visible { outline:1px solid var(--pl-accent);
+                           outline-offset:1px; }
+  .ap-img { width:64px; height:64px; object-fit:cover; flex:none;
+            border:1px solid var(--pl-border); border-radius:3px;
+            background:rgba(128,128,128,.08); }
+  .ap-body { min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .ap-name { font-weight:600; white-space:nowrap; overflow:hidden;
+             text-overflow:ellipsis; }
+  .ap-size { color:var(--pl-muted); font-size:11px;
+             font-variant-numeric:tabular-nums; }
+  .ap-text { white-space:pre-wrap; overflow:hidden; max-height:110px;
+             font-family:var(--vscode-editor-font-family, monospace);
+             font-size:11px; color:var(--pl-muted); }
+  .ap-missing { color:var(--vscode-testing-iconFailed, #f14c4c);
+                font-size:11px; }
   /* The person's own turn is a filled bubble on the right, so it cannot be
      lost among Plato's. Three facts hold it together:
      1. The 2px bar is kept on purpose. It is the cue that survives high
@@ -4948,6 +5002,10 @@ export function chatHtml(
   function addChip(a) {
     const path = String(a.path || '');
     const chip = el('div', 'attach-chip');
+    // Attachments (2026-11-30): a send carries these to the bubble's marker.
+    chip.dataset.path = path;
+    chip.dataset.kind = a.image ? 'image' : 'text';
+    chip.dataset.name = String(a.name || path);
     if (a.image) {
       const glyph = el('span', 'ac-img', '▣');
       glyph.title = 'image';
@@ -4977,6 +5035,169 @@ export function chatHtml(
     attachRow.textContent = '';
     attachRow.hidden = true;
   }
+
+  // --- Attachments (2026-11-30): the bubble's marker and its hover preview ---
+  //
+  // A message that carried files keeps one quiet marker under its text, on
+  // send and after a restore — the answer to "did I send that screenshot?",
+  // which a rebuilt conversation used to lose. The page holds no text body and
+  // no image bytes: hovering asks the host, which answers with the stored
+  // body's first lines, a served thumbnail URI, or the reason a file is gone.
+  const attachPreview = document.createElement('div');
+  attachPreview.className = 'attach-preview';
+  attachPreview.setAttribute('role', 'tooltip');
+  document.body.appendChild(attachPreview);
+  let apMarker = null;        // the marker the popover is showing for
+  let apHideTimer = null;
+  const attInfo = new Map();  // path -> the host's answer
+  const attAsked = new Set(); // paths already asked about
+
+  function countLabel(att) {
+    const n = att.length;
+    const images = att.filter((a) => a.kind === 'image').length;
+    if (images === n) { return n + (n === 1 ? ' image' : ' images'); }
+    return n + (n === 1 ? ' file' : ' files');
+  }
+
+  function addAttachMarker(row, att) {
+    if (!Array.isArray(att) || att.length === 0) { return; }
+    row.classList.add('has-attach');
+    const marker = el('div', 'msg-attach');
+    marker.dataset.count = String(att.length);
+    marker.tabIndex = 0;
+    marker.setAttribute('role', 'button');
+    marker.setAttribute('aria-label',
+      att.length + ' attachment' + (att.length === 1 ? '' : 's'));
+    const ico = document.createElement('span');
+    ico.setAttribute('aria-hidden', 'true');
+    // One drawn paperclip, 11px — an icon, not a banner.
+    ico.innerHTML = '<svg viewBox="0 0 16 16"><path d="M10.6 4.4 5.8 9.2a1.6 1.6 0 0 0 2.3 2.3l4.8-4.8a3 3 0 0 0-4.2-4.2L3.4 7.7a4.4 4.4 0 0 0 6.2 6.2l4.1-4.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+    marker.appendChild(ico);
+    marker.appendChild(document.createTextNode(countLabel(att)));
+    marker.__att = att;
+    row.appendChild(marker);
+  }
+
+  function apPlace() {
+    if (apMarker === null) { return; }
+    const r = apMarker.getBoundingClientRect();
+    const w = attachPreview.offsetWidth || 260;
+    const h = attachPreview.offsetHeight || 80;
+    let left = Math.min(r.left, window.innerWidth - w - 8);
+    left = Math.max(8, left);
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) { top = Math.max(8, r.top - h - 6); }
+    attachPreview.style.left = left + 'px';
+    attachPreview.style.top = top + 'px';
+  }
+
+  // One item per attachment. Fields come from the host when its answer has
+  // arrived; before that the item still names the file and holds the space, so
+  // the preview appears immediately and fills in.
+  function apBuild() {
+    const att = apMarker !== null && Array.isArray(apMarker.__att) ? apMarker.__att : [];
+    attachPreview.textContent = '';
+    for (const a of att) {
+      const info = attInfo.get(a.path) || {};
+      const name = String(info.name || a.name || a.path);
+      const item = el('div', 'ap-item');
+      item.dataset.path = a.path;
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.title = 'Open ' + name;
+      if (info.kind === 'image' && typeof info.thumb === 'string' && info.thumb.length > 0) {
+        const img = document.createElement('img');
+        img.className = 'ap-img';
+        img.alt = name;
+        img.src = info.thumb;
+        item.appendChild(img);
+      }
+      const body = el('div', 'ap-body');
+      body.appendChild(el('div', 'ap-name', name));
+      body.appendChild(el('div', 'ap-size',
+        typeof info.size === 'number' ? fmtBytes(info.size) : ''));
+      if (info.kind === 'text' && typeof info.lines === 'string') {
+        body.appendChild(el('div', 'ap-text', info.lines));
+      }
+      if (typeof info.missing === 'string' && info.missing.length > 0) {
+        body.appendChild(el('div', 'ap-missing', info.missing));
+      }
+      item.appendChild(body);
+      item.addEventListener('click', () => {
+        vsapi.postMessage({ type: 'open-path', path: a.path });
+        apHide();
+      });
+      attachPreview.appendChild(item);
+    }
+    apPlace();
+  }
+
+  function apShow(marker) {
+    if (apHideTimer !== null) { clearTimeout(apHideTimer); apHideTimer = null; }
+    if (apMarker === marker && attachPreview.classList.contains('open')) { return; }
+    apMarker = marker;
+    attachPreview.classList.add('open');
+    apBuild();
+    const ask = [];
+    for (const a of marker.__att) {
+      if (!attAsked.has(a.path)) { attAsked.add(a.path); ask.push(a.path); }
+    }
+    if (ask.length > 0) { vsapi.postMessage({ type: 'attach-info', paths: ask }); }
+  }
+
+  function apHide() {
+    apMarker = null;
+    attachPreview.classList.remove('open');
+  }
+
+  function apLater() {
+    if (apHideTimer !== null) { clearTimeout(apHideTimer); }
+    apHideTimer = setTimeout(apHide, 180);
+  }
+
+  function fillAttachInfo(entries) {
+    if (!Array.isArray(entries)) { return; }
+    for (const e of entries) {
+      if (e && typeof e.path === 'string') { attInfo.set(e.path, e); }
+    }
+    if (apMarker !== null) { apBuild(); }
+  }
+
+  // Hovering the marker opens it; moving into the popover keeps it open. The
+  // field driver dispatches "mouseover", which bubbles — hence a document
+  // listener rather than one per marker.
+  document.addEventListener('mouseover', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) { return; }
+    const marker = t.closest('.msg-attach');
+    if (marker !== null) { apShow(marker); return; }
+    if (t.closest('.attach-preview') !== null && apHideTimer !== null) {
+      clearTimeout(apHideTimer);
+      apHideTimer = null;
+    }
+  });
+  document.addEventListener('mouseout', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) { return; }
+    const to = ev.relatedTarget;
+    const into = to && to.closest
+      ? (to.closest('.attach-preview') || to.closest('.msg-attach'))
+      : null;
+    if (t.closest('.msg-attach') !== null) {
+      if (into === null) { apLater(); }
+      return;
+    }
+    if (t.closest('.attach-preview') !== null && into === null) { apLater(); }
+  });
+  document.addEventListener('focusin', (ev) => {
+    const t = ev.target;
+    const marker = t && t.closest ? t.closest('.msg-attach') : null;
+    if (marker !== null) { apShow(marker); }
+  });
+  document.addEventListener('focusout', (ev) => {
+    const t = ev.target;
+    if (t && t.closest && t.closest('.msg-attach') !== null) { apLater(); }
+  });
   // D49bo: the queued follow-ups. Unlike the attachment chips these are NOT
   // removed locally — removal is by INDEX, and the host is authoritative, so a
   // local edit that disagreed with it would take the wrong message out. The
@@ -5190,7 +5411,17 @@ export function chatHtml(
     if (lead) { runSlash(lead.slice(1), payloadFor(lead.slice(1))); return; }
     if (busy) { sendGuidance(); return; }
     const text = raw.trim();
-    addMsg('you', 'You', text, false, Date.now());
+    // Attachments (2026-11-30): the chips on screen are the message's marker.
+    // The host is authoritative for what was read; this is only the label.
+    const carried = [];
+    for (const chip of Array.from(attachRow.children)) {
+      carried.push({
+        kind: chip.dataset.kind || 'text',
+        path: chip.dataset.path || '',
+        name: chip.dataset.name || '',
+      });
+    }
+    addMsg('you', 'You', text, false, Date.now(), carried);
     clearChips();           // local only - the host consumes on ask
     q.value = '';
     busy = true;
@@ -5497,6 +5728,12 @@ export function chatHtml(
           addMsg('sys', 'Plato', 'Attachment refused: ' + r.path + ' — ' + r.error);
         }
         break;
+      // Attachments (2026-11-30): the host consumed the pending files for a
+      // queued message, so the chips on screen no longer stand for anything.
+      case 'attach-clear': clearChips(); break;
+      // The host's answer for a hovered marker: names, sizes, a thumbnail URI
+      // or the stored body's first lines, and why a file cannot be shown.
+      case 'attach-info': fillAttachInfo(m.entries); break;
       case 'restore':
         document.body.classList.remove('show-settings', 'show-history');
         // The tab id is what makes a reload restore THIS conversation. The
@@ -5549,14 +5786,18 @@ export function chatHtml(
       // D49cg: the host started a queued run. It never saw an ask, so this is
       // the only chance to show the message and set the run UI. Without it the
       // Pause and Stop controls stayed hidden for the whole queued run.
-      case 'queue-run':
-        addMsg('you', 'You', String(m.text || ''), false, Date.now());
+      case 'queue-run': {
+        // Attachments (2026-11-30): a queued message's chips were consumed
+        // when it was queued, so the host hands back the marker's list here.
+        const carried = m.meta && Array.isArray(m.meta.att) ? m.meta.att : [];
+        addMsg('you', 'You', String(m.text || ''), false, Date.now(), carried);
         busy = true;
         runT0 = Date.now();
         refreshChip();
         setRunUi(true);
         setStatus('Plato is thinking');
         break;
+      }
       case 'md': flushToolBuffer(); streamHtml(String(m.text || '')); refreshChip(); setStatus('writing'); break;
       case 'turn': {
         // Turn boundary: commit the ongoing stream into a finished block so
@@ -5800,10 +6041,10 @@ export function chatHtml(
     switch (t.k) {
       case 'msg': {
         if (t.cls === 'bot' && t.html) {
-          addMsg('bot', t.who, String(t.html), true, t.t);
+          addMsg('bot', t.who, String(t.html), true, t.t, t.att);
           break;
         }
-        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t);
+        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t, t.att);
         // D49cq: a replayed incoming message keeps its sender's host, exactly
         // as the live row showed it.
         if (t.cls === 'in' && t.from) {
@@ -6223,7 +6464,7 @@ export function chatHtml(
     div.appendChild(copyButton('msg-copy', body));
   }
 
-  function addMsg(cls, who, text, asHtml, at) {
+  function addMsg(cls, who, text, asHtml, at, att) {
     const div = document.createElement('div');
     div.className = 'msg ' + cls;
     const w = document.createElement('span');
@@ -6233,6 +6474,10 @@ export function chatHtml(
     const body = document.createElement('span');
     if (asHtml) { body.innerHTML = text; } else { body.textContent = text; }
     div.appendChild(body);
+    // Attachments (2026-11-30): one quiet marker for what this message carried,
+    // live and after a restore. The list itself stays on the element; the host
+    // answers the hover.
+    addAttachMarker(div, att);
     log.appendChild(div);
     if (asHtml) {
       scanPaths(div);
