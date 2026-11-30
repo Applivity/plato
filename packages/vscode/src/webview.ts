@@ -1455,6 +1455,19 @@ export function chatHtml(
                        cursor:pointer; font-size:13px; line-height:1; }
   .attach-chip .ac-x:hover { color:var(--vscode-testing-iconFailed, #f14c4c);
                              background:rgba(241,76,76,.16); }
+  /* Attachments (2026-11-30, limits): one quiet line naming the limits, with
+     the message's running total beside it. It appears only while something is
+     attached — a permanent legend under the composer would be a banner nobody
+     asked to read. Placed directly under the chips, above the controls, because
+     that is the list it describes. */
+  .attach-limits { display:flex; gap:12px; align-items:baseline;
+                   flex-wrap:wrap; padding:0 10px 6px;
+                   font-size:10.5px; line-height:1.5;
+                   color:var(--pl-muted); }
+  .attach-limits[hidden] { display:none; }
+  .attach-limits .al-total { white-space:nowrap;
+                             font-variant-numeric:tabular-nums; }
+  .attach-limits .al-total[hidden] { display:none; }
   /* D49bo: the queue. Flex-wrap is on the row itself, so a long queue stacks
      rather than pushing the Start control off the edge. The Start control only
      exists while the queue is held, so it reads as the way out of a hold. */
@@ -1751,6 +1764,10 @@ export function chatHtml(
        the send; a queued message outlives runs, so the two must not share a
        container that is cleared at different times. -->
   <div class="attach-row queue-row" id="queueRow" hidden></div>
+  <div class="attach-limits" id="attachLimits" hidden>
+    <span class="al-limits" id="alLimits"></span>
+    <span class="al-total" id="alTotal" hidden></span>
+  </div>
   <div class="composer-bar">
     <div class="bar-left">
       <button id="cmds" class="cmd-btn" type="button" title="Commands (/…)"
@@ -5004,18 +5021,28 @@ export function chatHtml(
     const chip = el('div', 'attach-chip');
     // Attachments (2026-11-30): a send carries these to the bubble's marker.
     chip.dataset.path = path;
-    chip.dataset.kind = a.image ? 'image' : 'text';
+    chip.dataset.kind = a.pdf ? 'pdf' : (a.image ? 'image' : 'text');
     chip.dataset.name = String(a.name || path);
+    // Limits (2026-11-30): every chip shows its size — the running total under
+    // the composer is the sum of these — so a text or PDF chip carries it too.
+    const size = Number(a.size);
+    if (Number.isFinite(size) && size >= 0 && a.size !== undefined && a.size !== null) {
+      chip.dataset.size = String(size);
+    }
     if (a.image) {
       const glyph = el('span', 'ac-img', '▣');
       glyph.title = 'image';
+      chip.appendChild(glyph);
+    } else if (a.pdf) {
+      const glyph = el('span', 'ac-img', '▤');
+      glyph.title = 'PDF';
       chip.appendChild(glyph);
     }
     // D49cd: a file picked from outside the workspace is shown by its base
     // name — the full path is stored, but it is not the chip's label.
     const shown = String(a.name || path);
     const name = el('span', 'ac-name',
-      a.image && a.size ? shown + '  ' + fmtBytes(Number(a.size)) : shown);
+      chip.dataset.size ? shown + '  ' + fmtLimit(size) : shown);
     const x = document.createElement('button');
     x.className = 'ac-x';
     x.type = 'button';
@@ -5024,16 +5051,61 @@ export function chatHtml(
     x.addEventListener('click', () => {
       if (chip.parentNode) { chip.parentNode.removeChild(chip); }
       if (!attachRow.hasChildNodes()) { attachRow.hidden = true; }
+      paintAttachLimits();
       vsapi.postMessage({ type: 'attach-remove', path: path });
     });
     chip.appendChild(name);
     chip.appendChild(x);
     attachRow.appendChild(chip);
     attachRow.hidden = false;
+    paintAttachLimits();
   }
   function clearChips() {
     attachRow.textContent = '';
     attachRow.hidden = true;
+    paintAttachLimits();
+  }
+
+  // --- Limits (2026-11-30): the numbers come from the host, which takes them
+  // from core, so the page and the CLI cannot disagree about a limit.
+  let attachLimits = null;
+  function fmtLimit(n) { return fmtBytes(n).replace('.0 ', ' '); }
+  // The running total names the number only; the limit beside it carries the
+  // unit ("4.2 of 10 MB"), which is the founder's own phrasing.
+  function fmtUsed(n) {
+    if (n >= 1024 * 1024) { return (n / (1024 * 1024)).toFixed(1); }
+    return Math.round(n / 1024) + ' KB';
+  }
+  function paintAttachLimits() {
+    const row = document.getElementById('attachLimits');
+    if (row === null) { return; }
+    const chips = attachRow.children;
+    if (attachLimits === null || chips.length === 0) { row.hidden = true; return; }
+    row.hidden = false;
+    const lim = document.getElementById('alLimits');
+    const tot = document.getElementById('alTotal');
+    if (lim !== null) {
+      const parts = [
+        'Up to ' + fmtLimit(attachLimits.image) + ' an image',
+        fmtLimit(attachLimits.text) + ' a text file',
+      ];
+      if (typeof attachLimits.pdf === 'number' && attachLimits.pdf > 0) {
+        parts.push(fmtLimit(attachLimits.pdf) + ' a PDF');
+      }
+      parts.push(fmtLimit(attachLimits.message) + ' a message');
+      lim.textContent = parts.join(' · ');
+    }
+    if (tot !== null) {
+      let used = 0;
+      for (const c of Array.from(chips)) { used += Number(c.dataset.size || 0) || 0; }
+      tot.textContent = fmtUsed(used) + ' of ' + fmtLimit(attachLimits.message);
+      tot.hidden = false;
+    }
+  }
+  function applyLimits(l) {
+    if (!l || typeof l !== 'object') { return; }
+    attachLimits = l;
+    paintAttachLimits();
   }
 
   // --- Attachments (2026-11-30): the bubble's marker and its hover preview ---
@@ -5115,7 +5187,10 @@ export function chatHtml(
       const body = el('div', 'ap-body');
       body.appendChild(el('div', 'ap-name', name));
       body.appendChild(el('div', 'ap-size',
-        typeof info.size === 'number' ? fmtBytes(info.size) : ''));
+        typeof info.size === 'number'
+          ? fmtBytes(info.size) + (typeof info.label === 'string' && info.label
+              ? ' · ' + info.label : '')
+          : (typeof info.label === 'string' ? info.label : '')));
       if (info.kind === 'text' && typeof info.lines === 'string') {
         body.appendChild(el('div', 'ap-text', info.lines));
       }
@@ -5725,9 +5800,18 @@ export function chatHtml(
       case 'attach-result':
         for (const a of m.accepted || []) { addChip(a); }
         for (const r of m.rejected || []) {
-          addMsg('sys', 'Plato', 'Attachment refused: ' + r.path + ' — ' + r.error);
+          // Limits (2026-11-30): a size refusal is its own sentence, with the
+          // file, its size, the limit and the way forward. The older reasons
+          // keep this frame, which already reads clearly.
+          addMsg('sys', 'Plato',
+            typeof r.sentence === 'string' && r.sentence.length > 0
+              ? r.sentence
+              : 'Attachment refused: ' + r.path + ' — ' + r.error);
         }
         break;
+      // Limits (2026-11-30): the numbers the composer's hint states. Sent once
+      // at ready; the page only formats them.
+      case 'attach-limits': applyLimits(m.limits); break;
       // Attachments (2026-11-30): the host consumed the pending files for a
       // queued message, so the chips on screen no longer stand for anything.
       case 'attach-clear': clearChips(); break;

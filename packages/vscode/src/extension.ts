@@ -82,6 +82,16 @@ import {
   IdleFold,
   recentWorkBlock,
   DEFAULT_MAX_IMAGE_BYTES,
+  // Limits (2026-11-30): the caps live in core so host, CLI and page cannot
+  // disagree. Nothing here re-declares a number.
+  MAX_PDF_BYTES,
+  MAX_MESSAGE_ATTACH_BYTES,
+  // 2026-12-01: a text file's own cap (characters) and the per-message text
+  // budget, both in core so host, CLI and page agree.
+  MAX_TEXT_ATTACH_BYTES,
+  MAX_TEXT_INCLUDE_CHARS,
+  MAX_MESSAGE_ATTACH_FILES,
+  textCutNote,
   looksLikeImage,
   DEFAULT_PLATO_BODY,
   slashCommand,
@@ -131,6 +141,7 @@ import type { DigestEntry } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
 import type { ApprovalRequest, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
+import type { DocumentAttachment } from '@applivity/plato-core';
 import {
   EditorDiagnostics,
   describeDiagLook,
@@ -141,22 +152,28 @@ import { chatHtml, type ChatCaps } from './webview.js';
 import { resolvePlatoHome } from './home.js';
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, join } from 'node:path';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
 
-// D44a attachment hard caps (constants in v1, settings later). The per-file
-// cap follows loadProjectFile's char semantics — 200 KB measured in chars.
-const MAX_ATTACH_FILES = 20;
-const MAX_ATTACH_BYTES = 200 * 1024;
+// D44a attachment hard caps. Every number now lives in core (2026-12-01) —
+// the per-file text cap, the image, PDF and message caps and the file count —
+// so host, CLI and page cannot disagree.
 /**
- * D49o: images get their own cap, measured on RAW bytes. The text cap above is
- * in chars and meaningless here — and measuring base64 instead would refuse
- * files comfortably inside the limit, since encoding inflates by ~33%.
+ * D49o: images get their own cap, measured on RAW bytes. The text cap is in
+ * chars and meaningless here — and measuring base64 instead would refuse files
+ * comfortably inside the limit, since encoding inflates by ~33%.
  */
 const MAX_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES;
+
+/**
+ * Limits (2026-11-30): a PDF is what its bytes say it is. The header is the
+ * whole test — a `.pdf` name proves nothing, and a PDF saved as `.txt` is
+ * still a document the user meant to send.
+ */
+const PDF_MAGIC = '%PDF-';
 
 // D44d amended (2026-11-12): the memory fold has no cadence of its own any
 // more. It is triggered by the measured size of the history — the summary plus
@@ -1070,17 +1087,21 @@ function tailOf(log: Entry[]): string {
  * Attachments (2026-11-30): how many of the NEWEST images a later turn replays
  * as bytes. One constant, one home. Older images stay in their turn as a text
  * placeholder, so the model knows they existed and the turn's words are
- * unchanged. Three is enough to hold the provider's prompt-cache prefix while
- * keeping a long conversation's request bounded.
+ * unchanged. Five keeps the provider's prompt-cache prefix stable across a
+ * normal conversation at the price of one screenshot's tokens apiece.
  */
-const IMAGE_REPLAY_MAX = 3;
+const IMAGE_REPLAY_MAX = 5;
+
+/** Limits (2026-11-30): the newest ONE PDF replays; an older one is a note. */
+const PDF_REPLAY_MAX = 1;
 
 /** The page's view of an attachment list — no bodies, no digests. */
 function shownAttOf(
   attach: readonly string[],
   images: readonly string[],
+  pdfs: readonly string[] = [],
 ): ShownAtt[] {
-  const one = (path: string, kind: 'image' | 'text'): ShownAtt => {
+  const one = (path: string, kind: 'image' | 'pdf' | 'text'): ShownAtt => {
     const t = attachmentTarget(path);
     // `attachmentTarget` refuses a `..` escape; a stored path never is one, but
     // if it were, the path itself is the honest label.
@@ -1088,6 +1109,7 @@ function shownAttOf(
   };
   return [
     ...images.map((p) => one(p, 'image')),
+    ...pdfs.map((p) => one(p, 'pdf')),
     ...attach.map((p) => one(p, 'text')),
   ];
 }
@@ -1145,10 +1167,13 @@ interface AskQuestion {
  */
 type CarriedAtt =
   | { kind: 'image'; path: string; name: string; size: number; mime: ImageMime; digest: string }
-  | { kind: 'text'; path: string; name: string; body: string };
+  | { kind: 'pdf'; path: string; name: string; size: number; digest: string }
+  | { kind: 'text'; path: string; name: string; body: string;
+      /** 2026-12-01: the message's text budget cut this file. */
+      cut?: 'partial' | 'omitted' };
 
 /** What the PAGE sees: no body, no digest — only what a marker and a click need. */
-type ShownAtt = { kind: 'image' | 'text'; path: string; name: string };
+type ShownAtt = { kind: 'image' | 'pdf' | 'text'; path: string; name: string };
 
 /**
  * Persisted chat entries. The log lives in workspaceState (survives
@@ -1285,6 +1310,8 @@ interface RunCtx {
   attach?: string[];
   /** D49o: root-relative image paths, read as BYTES at run start. */
   images?: string[];
+  /** Limits (2026-11-30): attached PDFs, read as bytes at run start. */
+  pdfs?: string[];
   /**
    * Attachments (2026-11-30): the log row this message wrote. The run records
    * on it exactly what it read — the text bodies it sent and the image digests
@@ -1499,7 +1526,12 @@ class ChatHost {
    * Attachments (2026-11-30): a queued message carries the attachments that
    * were pending when it was queued, in the same two forms a send uses.
    */
-  private queue: { text: string; attach: string[]; images: string[] }[] = [];
+  private queue: {
+    text: string;
+    attach: string[];
+    images: string[];
+    pdfs: string[];
+  }[] = [];
   /**
    * D49bo: set when a run ended for a reason that must not hand the queue on —
    * a cancel, a stuck run, or a failure. It stays set until the user asks for
@@ -1545,6 +1577,8 @@ class ChatHost {
   private pendingAttachments: string[] = [];
   /** D49o: attached images, kept apart from text so they never enter the task. */
   private pendingImages: string[] = [];
+  /** Limits (2026-11-30): attached PDFs, sent natively as documents. */
+  private pendingPdfs: string[] = [];
   /** D44c: /history-imported conversation awaiting the next run. */
   private pendingHistory: { title: string; text: string } | null = null;
   /** D44d: a cross-message fold (summary call + log rewrite) is in flight. */
@@ -2384,11 +2418,13 @@ class ChatHost {
             (p) => p !== m.path,
           );
           this.pendingImages = this.pendingImages.filter((p) => p !== m.path);
+          this.pendingPdfs = this.pendingPdfs.filter((p) => p !== m.path);
           return;
         }
         if (m.type === 'attach-clear') {
           this.pendingAttachments = [];
           this.pendingImages = [];
+          this.pendingPdfs = [];
           return;
         }
         // D49dj: the ways a file arrives without the native picker — a paste,
@@ -2482,8 +2518,9 @@ class ChatHost {
           // consume now
           const attach = this.pendingAttachments.splice(0);
           const images = this.pendingImages.splice(0);
+          const pdfs = this.pendingPdfs.splice(0);
           const row = this.push({ k: 'msg', cls: 'you', who: 'You', text: m.text });
-          this.startRun(m.text, { attach, images, row });
+          this.startRun(m.text, { attach, images, pdfs, row });
           return;
         }
         // The webview asks for the log once its script is live; posting
@@ -2494,6 +2531,19 @@ class ChatHost {
           const decorated = this.pageLog();
           this.postModelState();
           this.postSlashMeta();
+          // Limits (2026-11-30): the numbers the composer's hint states. Sent
+          // from here so the page only formats them — no second copy of a
+          // limit, in the page or anywhere else.
+          void panel.webview.postMessage({
+            type: 'attach-limits',
+            limits: {
+              image: MAX_IMAGE_BYTES,
+              text: MAX_TEXT_ATTACH_BYTES,
+              pdf: MAX_PDF_BYTES,
+              message: MAX_MESSAGE_ATTACH_BYTES,
+              files: MAX_MESSAGE_ATTACH_FILES,
+            },
+          });
           // D49dm: the view preference travels with the page, so a reload
           // applies the setting the same way the first load did.
           void panel.webview.postMessage({
@@ -2995,16 +3045,21 @@ class ChatHost {
   /**
    * Validate + collect attached files. The deny-list and caps are checked at
    * attach time so refusals surface immediately; content is re-read at send.
+   *
+   * Limits (2026-11-30): every accepted file reports its size, whatever its
+   * kind, so the composer can show a per-file size and a message total. A file
+   * over a cap is refused in a sentence that names the file, its size, the
+   * limit and the way forward.
    */
   private async attachFiles(
     root: string,
     paths: string[],
   ): Promise<{
-    accepted: { path: string; name: string; image?: boolean; size?: number }[];
-    rejected: { path: string; error: string }[];
+    accepted: { path: string; name: string; image?: boolean; pdf?: boolean; size?: number }[];
+    rejected: { path: string; error: string; sentence?: string }[];
   }> {
-    const accepted: { path: string; name: string; image?: boolean; size?: number }[] = [];
-    const rejected: { path: string; error: string }[] = [];
+    const accepted: { path: string; name: string; image?: boolean; pdf?: boolean; size?: number }[] = [];
+    const rejected: { path: string; error: string; sentence?: string }[] = [];
     for (const raw of paths) {
       // D49cd: a file the user PICKED may live anywhere on disk. The workspace
       // rule is for tool calls the model makes, not for a screenshot on the
@@ -3025,18 +3080,61 @@ class ChatHost {
       }
       if (this.pendingAttachments.includes(stored)) continue; // already attached
       if (this.pendingImages.includes(stored)) continue;
+      if (this.pendingPdfs.includes(stored)) continue;
+
+      const abs = absolute ? stored : join(root, stored);
+      const rawSize = await this.sizeOf(abs);
+      // Limits (2026-11-30): one message holds at most MAX_MESSAGE_ATTACH_FILES files,
+      // of every kind together.
+      if (
+        this.pendingAttachments.length +
+          this.pendingImages.length +
+          this.pendingPdfs.length >=
+        MAX_MESSAGE_ATTACH_FILES
+      ) {
+        rejected.push({
+          path: stored,
+          error: `over the ${MAX_MESSAGE_ATTACH_FILES}-file cap`,
+        });
+        continue;
+      }
+      // ...and at most MAX_MESSAGE_ATTACH_BYTES of raw bytes, all kinds
+      // together, checked on the files as they are now. The refusal names the
+      // total this message would hold and the way forward.
+      const tooMuch = async (size: number): Promise<boolean> => {
+        const total = (await this.pendingBytes(root)) + size;
+        if (total <= MAX_MESSAGE_ATTACH_BYTES) return false;
+        rejected.push({
+          path: stored,
+          error:
+            'over the ' + humanBytes(MAX_MESSAGE_ATTACH_BYTES) + ' message limit',
+          sentence:
+            'These files add up to ' +
+            humanBytes(total) +
+            '. One message can hold ' +
+            humanBytes(MAX_MESSAGE_ATTACH_BYTES) +
+            ' — remove a file, or send it in a second message.',
+        });
+        return true;
+      };
 
       // D49o: validated HERE, not at send time, so a bad image is refused while
       // the user is still looking at the picker. The bytes are re-read at send,
       // which is what the text attachments already do.
       if (looksLikeImage(stored)) {
-        if (
-          this.pendingAttachments.length + this.pendingImages.length >=
-          MAX_ATTACH_FILES
-        ) {
+        // Limits (2026-11-30): the cap refusal is its own sentence, measured on
+        // the file as it is now. The loader below still makes the final call —
+        // the bytes, not the name, decide what an image is.
+        if (rawSize !== null && rawSize > MAX_IMAGE_BYTES) {
           rejected.push({
             path: stored,
-            error: `over the ${MAX_ATTACH_FILES}-file cap`,
+            // `error` stays the machine-readable reason existing callers and
+            // tests read; `sentence` is what the person is shown.
+            error:
+              humanBytes(rawSize) + ' is over the ' + humanBytes(MAX_IMAGE_BYTES) + ' limit',
+            sentence:
+              name + ' is ' + humanBytes(rawSize) + '. One image can be at most '
+              + humanBytes(MAX_IMAGE_BYTES) + '.',
           });
           continue;
         }
@@ -3049,8 +3147,34 @@ class ChatHost {
           rejected.push({ path: stored, error: img.reason });
           continue;
         }
+        if (await tooMuch(img.image.bytes)) continue;
         this.pendingImages.push(stored);
         accepted.push({ path: stored, name, image: true, size: img.image.bytes });
+        continue;
+      }
+
+      // Limits (2026-11-30): a PDF is the bytes' claim, not the name's. A file
+      // saved as `.txt` that starts with %PDF- is a document the user meant.
+      if (await this.sniffPdf(abs)) {
+        if (rawSize !== null && rawSize > MAX_PDF_BYTES) {
+          rejected.push({
+            path: stored,
+            error:
+              humanBytes(rawSize) + ' is over the ' + humanBytes(MAX_PDF_BYTES) + ' limit',
+            sentence:
+              name + ' is ' + humanBytes(rawSize) + '. One PDF can be at most '
+              + humanBytes(MAX_PDF_BYTES) + '.',
+          });
+          continue;
+        }
+        const doc = await this.loadPdfFile(abs);
+        if (!doc.ok) {
+          rejected.push({ path: stored, error: doc.reason });
+          continue;
+        }
+        if (await tooMuch(doc.bytes)) continue;
+        this.pendingPdfs.push(stored);
+        accepted.push({ path: stored, name, pdf: true, size: doc.bytes });
         continue;
       }
 
@@ -3061,7 +3185,7 @@ class ChatHost {
         if (r.ok) body = r.body;
         else why = r.reason;
       } else {
-        const r = await loadProjectFile(stored, root, MAX_ATTACH_BYTES);
+        const r = await loadProjectFile(stored, root, MAX_TEXT_ATTACH_BYTES);
         if (r.found) body = r.body;
         else {
           why =
@@ -3076,12 +3200,12 @@ class ChatHost {
         rejected.push({ path: stored, error: why });
         continue;
       }
-      if (this.pendingAttachments.length >= MAX_ATTACH_FILES) {
-        rejected.push({ path: stored, error: `over the ${MAX_ATTACH_FILES}-file cap` });
-        continue;
-      }
+      // Limits (2026-11-30): the chip shows it, and the composer's total adds
+      // it. The bytes that travel are the UTF-8 bytes of the body that was read.
+      const bodyBytes = Buffer.byteLength(body, 'utf8');
+      if (await tooMuch(bodyBytes)) continue;
       this.pendingAttachments.push(stored);
-      accepted.push({ path: stored, name });
+      accepted.push({ path: stored, name, size: bodyBytes });
     }
     return { accepted, rejected };
   }
@@ -3101,12 +3225,13 @@ class ChatHost {
       // D49dj: name the cause, with the platform's own code.
       return { ok: false, reason: readErrorReason(e) };
     }
-    if (text.length > MAX_ATTACH_BYTES) {
+    if (text.length > MAX_TEXT_ATTACH_BYTES) {
       return {
         ok: false,
         reason:
-          text.length +
-          ' characters is over the 200 KB text cap',
+          'A text file can be at most ' +
+          humanBytes(MAX_TEXT_ATTACH_BYTES) +
+          ' of text.',
       };
     }
     return { ok: true, body: text };
@@ -3162,6 +3287,45 @@ class ChatHost {
           },
         });
       }
+    }
+    return out;
+  }
+
+  /**
+   * Limits (2026-11-30): read the pending PDFs fresh, as documents. A file that
+   * has become unreadable, changed its header or outgrown its cap since it was
+   * attached is skipped — the refusal happened at attach, and a reply is still
+   * what the user asked for.
+   */
+  private async loadRunPdfs(
+    paths: string[],
+    root: string,
+  ): Promise<
+    { doc: DocumentAttachment; att: Extract<CarriedAtt, { kind: 'pdf' }> }[]
+  > {
+    const out: {
+      doc: DocumentAttachment;
+      att: Extract<CarriedAtt, { kind: 'pdf' }>;
+    }[] = [];
+    for (const rel of paths) {
+      const outside = isAbsoluteAttachmentPath(rel);
+      const abs = outside ? rel : join(root, rel);
+      const r = await this.loadPdfFile(abs);
+      if (!r.ok) continue;
+      const bytes = Buffer.from(r.data, 'base64');
+      const name = outside ? basename(rel) : rel;
+      out.push({
+        // The wire wants the BASE name; a workspace-relative path keeps it as
+        // its last segment, never the whole path.
+        doc: { mime: 'application/pdf', data: r.data, name: this.baseNameOf(name) },
+        att: {
+          kind: 'pdf',
+          path: rel,
+          name,
+          size: r.bytes,
+          digest: createHash('sha256').update(bytes).digest('hex'),
+        },
+      });
     }
     return out;
   }
@@ -3229,6 +3393,78 @@ class ChatHost {
     return cut >= 0 ? abs.slice(cut + 1) : abs;
   }
 
+  /** Limits (2026-11-30): a file's raw size, or null when it cannot be read. */
+  private async sizeOf(abs: string): Promise<number | null> {
+    try {
+      return (await stat(abs)).size;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Limits (2026-11-30): a PDF is recognised by its header, never its name.
+   * Only the first five bytes are read, so a large file costs nothing to sniff.
+   */
+  private async sniffPdf(abs: string): Promise<boolean> {
+    let fh: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      fh = await open(abs, 'r');
+      const head = Buffer.alloc(PDF_MAGIC.length);
+      const { bytesRead } = await fh.read(head, 0, head.length, 0);
+      return bytesRead === head.length && head.toString('latin1') === PDF_MAGIC;
+    } catch {
+      return false;
+    } finally {
+      await fh?.close();
+    }
+  }
+
+  /**
+   * Load one PDF as the document attachment core sends. Every guard a send
+   * applies is here: the deny-list, the raw-byte cap and the header — a file
+   * named `.pdf` that is not one is refused rather than sent as garbage.
+   */
+  private async loadPdfFile(
+    abs: string,
+  ): Promise<
+    { ok: true; data: string; bytes: number } | { ok: false; reason: string }
+  > {
+    if (isSecretPath(abs)) return { ok: false, reason: 'on the secret deny-list' };
+    let buf: Buffer;
+    try {
+      buf = await readFile(abs);
+    } catch (e) {
+      return { ok: false, reason: readErrorReason(e) };
+    }
+    if (buf.length > MAX_PDF_BYTES) {
+      return { ok: false, reason: 'One PDF can be at most ' + humanBytes(MAX_PDF_BYTES) + '.' };
+    }
+    if (buf.subarray(0, PDF_MAGIC.length).toString('latin1') !== PDF_MAGIC) {
+      return { ok: false, reason: 'not a PDF — the bytes do not start with %PDF-' };
+    }
+    return { ok: true, data: buf.toString('base64'), bytes: buf.length };
+  }
+
+  /**
+   * Limits (2026-11-30): the raw bytes already attached to this message. The
+   * aggregate cap is measured on the files as they are NOW, so a file replaced
+   * by a larger one is measured as the larger one.
+   */
+  private async pendingBytes(root: string): Promise<number> {
+    let total = 0;
+    for (const p of [
+      ...this.pendingImages,
+      ...this.pendingPdfs,
+      ...this.pendingAttachments,
+    ]) {
+      const abs = isAbsoluteAttachmentPath(p) ? p : join(root, p);
+      const size = await this.sizeOf(abs);
+      if (size !== null) total += size;
+    }
+    return total;
+  }
+
   /**
    * D49dj: attach paths the page was handed — a paste or a drop with real
    * paths, and the paperclip's testable door. The rules are `attachFiles`, so
@@ -3266,27 +3502,43 @@ class ChatHost {
       return;
     }
     const buf = Buffer.from(data, 'base64');
-    const refuse = (error: string): void => {
+    const refuse = (error: string, sentence?: string): void => {
       void this.panel.webview.postMessage({
         type: 'attach-result',
         accepted: [],
-        rejected: [{ path: name || 'pasted image', error }],
+        rejected: [{ path: name || 'pasted file', error, ...(sentence ? { sentence } : {}) }],
       });
     };
-    const mime = sniffImageMime(buf);
-    if (mime === null) {
-      refuse('not a PNG, JPEG, WebP or GIF — the bytes are not an image');
+    // Limits (2026-11-30): pasted bytes may be a PDF. The header decides, and
+    // the stored copy keeps a `.pdf` name so the picker path sees the same file.
+    const isPdf = buf.subarray(0, PDF_MAGIC.length).toString('latin1') === PDF_MAGIC;
+    const mime = isPdf ? null : sniffImageMime(buf);
+    if (mime === null && !isPdf) {
+      refuse('not a PNG, JPEG, WebP, GIF or PDF — the bytes are not one of those');
       return;
     }
-    if (buf.length > MAX_IMAGE_BYTES) {
+    const shownName = this.baseNameOf(name) || (isPdf ? 'pasted.pdf' : 'pasted-image');
+    if (isPdf && buf.length > MAX_PDF_BYTES) {
       refuse(
-        humanBytes(buf.length) + ' is over the ' + humanBytes(MAX_IMAGE_BYTES) + ' limit',
+        humanBytes(buf.length) + ' is over the ' + humanBytes(MAX_PDF_BYTES) + ' limit',
+        shownName + ' is ' + humanBytes(buf.length) + '. One PDF can be at most '
+          + humanBytes(MAX_PDF_BYTES) + '.',
       );
       return;
     }
-    const base = this.baseNameOf(name) || 'pasted-image';
+    if (!isPdf && buf.length > MAX_IMAGE_BYTES) {
+      refuse(
+        humanBytes(buf.length) + ' is over the ' + humanBytes(MAX_IMAGE_BYTES) + ' limit',
+        shownName + ' is ' + humanBytes(buf.length) + '. One image can be at most '
+          + humanBytes(MAX_IMAGE_BYTES) + '.',
+      );
+      return;
+    }
+    const base = this.baseNameOf(name) || (isPdf ? 'pasted.pdf' : 'pasted-image');
     let safe = base.replace(/[^A-Za-z0-9._ -]+/g, '_').slice(0, 80);
-    if (!looksLikeImage(safe)) {
+    if (isPdf) {
+      if (!/\.pdf$/i.test(safe)) safe += '.pdf';
+    } else if (!looksLikeImage(safe)) {
       safe +=
         mime === 'image/png'
           ? '.png'
@@ -3399,7 +3651,7 @@ class ChatHost {
       for (const a of e.att) stored.set(a.path, a);
     }
     const entries: Record<string, unknown>[] = [];
-    for (const raw of paths.slice(0, MAX_ATTACH_FILES)) {
+    for (const raw of paths.slice(0, MAX_MESSAGE_ATTACH_FILES)) {
       const att = stored.get(raw);
       const abs = this.resolveLocalPath(raw);
       const entry: Record<string, unknown> = {
@@ -3412,6 +3664,7 @@ class ChatHost {
         entry['lines'] = firstLines(att.body);
       }
       if (att !== undefined && att.kind === 'image') entry['size'] = att.size;
+      if (att !== undefined && att.kind === 'pdf') entry['size'] = att.size;
       if (abs === null) {
         entry['missing'] = 'open a folder so Plato can find it';
         entries.push(entry);
@@ -3428,6 +3681,13 @@ class ChatHost {
         continue;
       }
       if (entry['size'] === undefined) entry['size'] = size;
+      // Limits (2026-11-30): a PDF previews by name and size, with the kind
+      // named — there is no thumbnail and no page count, by decision.
+      if (entry['kind'] === 'pdf') {
+        entry['label'] = 'PDF';
+        entries.push(entry);
+        continue;
+      }
       if (entry['kind'] === 'text') {
         if (typeof entry['lines'] === 'string') {
           entries.push(entry);
@@ -3518,8 +3778,9 @@ class ChatHost {
       // shows them no longer — and the page is told to clear its chips.
       const attach = this.pendingAttachments.splice(0);
       const images = this.pendingImages.splice(0);
-      this.queue.push({ text: msg, attach, images });
-      if (attach.length + images.length > 0) {
+      const pdfs = this.pendingPdfs.splice(0);
+      this.queue.push({ text: msg, attach, images, pdfs });
+      if (attach.length + images.length + pdfs.length > 0) {
         this.send('attach-clear');
       }
       this.postQueue();
@@ -3999,6 +4260,12 @@ class ChatHost {
    * went into it. That snapshot — not a re-read at replay time — is what the
    * stored conversation keeps, so a file edited after sending cannot silently
    * change what a later turn shows the model.
+   *
+   * 2026-12-01: one message includes at most MAX_TEXT_INCLUDE_CHARS characters
+   * across its text files. A file that crosses that line is cut, and the task
+   * says so with core's own note — naming the path, so the model can read the
+   * rest itself when the file is in the project. The stored body is the part
+   * that was sent, and a later turn repeats the same note.
    */
   private async buildModelTask(
     task: string,
@@ -4007,6 +4274,41 @@ class ChatHost {
   ): Promise<{ text: string; att: CarriedAtt[] }> {
     let out = task;
     const att: CarriedAtt[] = [];
+    let usedText = 0;
+    const include = (entry: string, label: string, body: string): void => {
+      const room = Math.max(0, MAX_TEXT_INCLUDE_CHARS - usedText);
+      if (body.length <= room) {
+        out += '\n\n[attachment: ' + label + ']\n```\n' + body + '\n```';
+        att.push({ kind: 'text', path: entry, name: label, body });
+        usedText += body.length;
+        return;
+      }
+      const part = body.slice(0, room);
+      usedText += part.length;
+      if (room === 0) {
+        // The budget was spent by earlier files: say that, rather than claim a
+        // cut of this one. The file is still marked on the row.
+        out +=
+          '\n\n[attachment: ' +
+          label +
+          ' — not included; this message already holds ' +
+          MAX_TEXT_INCLUDE_CHARS +
+          ' characters of text]';
+        att.push({ kind: 'text', path: entry, name: label, body: '', cut: 'omitted' });
+        return;
+      }
+      // Core's own words when the cut starts at the top of the budget (the
+      // ordinary case, and the field case's wording); an honest count when an
+      // earlier file had already used part of it.
+      out +=
+        '\n\n' +
+        (room === MAX_TEXT_INCLUDE_CHARS
+          ? textCutNote(label)
+          : '[attachment: ' + label + ' — first ' + room +
+            ' characters shown; the file is at ' + label + ']') +
+        '\n```\n' + part + '\n```';
+      att.push({ kind: 'text', path: entry, name: label, body: part, cut: 'partial' });
+    };
     for (const entry of ctx.attach ?? []) {
       // D49cd: an absolute entry is a user-picked file outside the root. Its
       // base name labels it; the deny-list is applied again here, because the
@@ -4016,17 +4318,11 @@ class ChatHost {
       if (outside) {
         if (isSecretPath(entry)) continue;
         const r = await this.readOutsideText(entry);
-        if (r.ok) {
-          out += '\n\n[attachment: ' + label + ']\n```\n' + r.body + '\n```';
-          att.push({ kind: 'text', path: entry, name: label, body: r.body });
-        }
+        if (r.ok) include(entry, label, r.body);
         continue;
       }
-      const r = await loadProjectFile(entry, root, MAX_ATTACH_BYTES);
-      if (r.found) {
-        out += '\n\n[attachment: ' + label + ']\n```\n' + r.body + '\n```';
-        att.push({ kind: 'text', path: entry, name: label, body: r.body });
-      }
+      const r = await loadProjectFile(entry, root, MAX_TEXT_ATTACH_BYTES);
+      if (r.found) include(entry, label, r.body);
     }
     return { text: out, att };
   }
@@ -4932,26 +5228,48 @@ class ChatHost {
   private async requestRows(
     rows: Entry[],
     root: string | null,
-  ): Promise<(Entry & { images?: { mime: ImageMime; data: string }[] })[]> {
-    // Which image occurrences are inside the replay window. Walk newest first,
-    // and within a row newest first, so the budget always covers the newest.
+  ): Promise<
+    (Entry & {
+      images?: { mime: ImageMime; data: string }[];
+      documents?: DocumentAttachment[];
+    })[]
+  > {
+    // Which image and PDF occurrences are inside their replay windows. Walk
+    // newest first, and within a row newest first, so the budget always covers
+    // the newest.
     const inWindow = new Map<Entry, Set<number>>();
-    let left = IMAGE_REPLAY_MAX;
-    for (let i = rows.length - 1; i >= 0 && left > 0; i -= 1) {
+    const pdfWindow = new Map<Entry, Set<number>>();
+    let leftImages = IMAGE_REPLAY_MAX;
+    let leftPdfs = PDF_REPLAY_MAX;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
       const e = rows[i]!;
       if (e.k !== 'msg' || e.att === undefined) continue;
-      for (let j = e.att.length - 1; j >= 0 && left > 0; j -= 1) {
-        if (e.att[j]!.kind !== 'image') continue;
-        let set = inWindow.get(e);
-        if (set === undefined) {
-          set = new Set();
-          inWindow.set(e, set);
+      for (let j = e.att.length - 1; j >= 0; j -= 1) {
+        const kind = e.att[j]!.kind;
+        if (kind === 'image' && leftImages > 0) {
+          let set = inWindow.get(e);
+          if (set === undefined) {
+            set = new Set();
+            inWindow.set(e, set);
+          }
+          set.add(j);
+          leftImages -= 1;
+        } else if (kind === 'pdf' && leftPdfs > 0) {
+          let set = pdfWindow.get(e);
+          if (set === undefined) {
+            set = new Set();
+            pdfWindow.set(e, set);
+          }
+          set.add(j);
+          leftPdfs -= 1;
         }
-        set.add(j);
-        left -= 1;
       }
+      if (leftImages === 0 && leftPdfs === 0) break;
     }
-    const out: (Entry & { images?: { mime: ImageMime; data: string }[] })[] = [];
+    const out: (Entry & {
+      images?: { mime: ImageMime; data: string }[];
+      documents?: DocumentAttachment[];
+    })[] = [];
     for (const e of rows) {
       if (e.k !== 'msg' || e.att === undefined || e.att.length === 0) {
         out.push(e);
@@ -4959,11 +5277,33 @@ class ChatHost {
       }
       let text = e.text;
       const images: { mime: ImageMime; data: string }[] = [];
+      const documents: DocumentAttachment[] = [];
       const window = inWindow.get(e);
+      const pdfs = pdfWindow.get(e);
       for (let j = 0; j < e.att.length; j += 1) {
         const a = e.att[j]!;
         if (a.kind === 'text') {
-          text += '\n\n[attachment: ' + a.name + ']\n```\n' + a.body + '\n```';
+          if (a.cut === 'omitted') {
+            text +=
+              '\n\n[attachment: ' + a.name +
+              ' — not included; this message already holds ' +
+              MAX_TEXT_INCLUDE_CHARS + ' characters of text]';
+          } else if (a.cut === 'partial') {
+            text +=
+              '\n\n' + textCutNote(a.name) + '\n```\n' + a.body + '\n```';
+          } else {
+            text += '\n\n[attachment: ' + a.name + ']\n```\n' + a.body + '\n```';
+          }
+          continue;
+        }
+        if (a.kind === 'pdf') {
+          if (pdfs === undefined || !pdfs.has(j)) {
+            text += '\n\n[PDF: ' + a.name + ' — not included]';
+            continue;
+          }
+          const r = await this.readReplayPdf(a, root);
+          if ('doc' in r) documents.push(r.doc);
+          else text += '\n\n[PDF: ' + a.name + ' — ' + r.note + ']';
           continue;
         }
         if (window === undefined || !window.has(j)) {
@@ -4977,14 +5317,46 @@ class ChatHost {
           text += '\n\n[image: ' + a.name + ' — ' + r.note + ']';
         }
       }
-      const clone: Entry & { images?: { mime: ImageMime; data: string }[] } = {
-        ...e,
-        text,
-      };
+      const clone: Entry & {
+        images?: { mime: ImageMime; data: string }[];
+        documents?: DocumentAttachment[];
+      } = { ...e, text };
       if (images.length > 0) clone.images = images;
+      if (documents.length > 0) clone.documents = documents;
       out.push(clone);
     }
     return out;
+  }
+
+  /**
+   * Limits (2026-11-30): replay one stored PDF, under the same rules as an
+   * image — the same loader a send uses (deny-list, header, cap) and the digest
+   * checked against the row, so changed bytes are refused rather than presented
+   * as current.
+   */
+  private async readReplayPdf(
+    a: Extract<CarriedAtt, { kind: 'pdf' }>,
+    root: string | null,
+  ): Promise<{ doc: DocumentAttachment } | { note: string }> {
+    const abs = isAbsoluteAttachmentPath(a.path)
+      ? a.path
+      : root === null
+        ? null
+        : join(root, a.path);
+    if (abs === null) return { note: 'no longer available' };
+    const r = await this.loadPdfFile(abs);
+    if (!r.ok) return { note: 'no longer available' };
+    const bytes = Buffer.from(r.data, 'base64');
+    if (createHash('sha256').update(bytes).digest('hex') !== a.digest) {
+      return { note: 'changed since it was sent' };
+    }
+    return {
+      doc: {
+        mime: 'application/pdf',
+        data: r.data,
+        name: this.baseNameOf(a.name),
+      },
+    };
   }
 
   /**
@@ -6609,11 +6981,48 @@ class ChatHost {
         ctx.images && ctx.images.length > 0
           ? await this.loadRunImages(ctx.images, root)
           : [];
+      // Limits (2026-11-30): PDFs ride the same turn as documents. A PDF that
+      // has become unreadable since it was attached is skipped, exactly as an
+      // image is — the user asked for a reply, not for an error.
+      const runPdfs =
+        ctx.pdfs && ctx.pdfs.length > 0
+          ? await this.loadRunPdfs(ctx.pdfs, root)
+          : [];
+      // Limits (2026-11-30): the aggregate is checked AGAIN here, on the bytes
+      // as they are now — a file replaced by a larger one between attach and
+      // send must not slip past the cap the composer showed. The refusal names
+      // the total and the way forward, and nothing was sent.
+      const sentBytes =
+        runImages.reduce((n, r) => n + r.att.size, 0) +
+        runPdfs.reduce((n, r) => n + r.att.size, 0) +
+        built.att.reduce(
+          (n, a) => n + (a.kind === 'text' ? Buffer.byteLength(a.body, 'utf8') : 0),
+          0,
+        );
+      if (sentBytes > MAX_MESSAGE_ATTACH_BYTES) {
+        // The run ends here, as an error, so the page leaves its "thinking"
+        // state and the person reads the same sentence the attach path uses.
+        this.send(
+          'error',
+          'These files add up to ' + humanBytes(sentBytes) + '. One message can hold '
+            + humanBytes(MAX_MESSAGE_ATTACH_BYTES)
+            + ' — remove a file, or send it in a second message.',
+        );
+        return;
+      }
       // Attachments (2026-11-30): the stored row records exactly what this run
-      // read — the text bodies it sent and the image digests. The row was pushed
-      // when the message was sent, so it is updated in place and persisted.
-      if (ctx.row !== undefined && ctx.row.k === 'msg' && (built.att.length > 0 || runImages.length > 0)) {
-        ctx.row.att = [...runImages.map((r) => r.att), ...built.att];
+      // read — the text bodies it sent, and the image and PDF digests. The row
+      // was pushed when the message was sent, so it is updated in place.
+      if (
+        ctx.row !== undefined &&
+        ctx.row.k === 'msg' &&
+        (built.att.length > 0 || runImages.length > 0 || runPdfs.length > 0)
+      ) {
+        ctx.row.att = [
+          ...runImages.map((r) => r.att),
+          ...runPdfs.map((r) => r.att),
+          ...built.att,
+        ];
         void this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
       }
       // D49cd: files whose language never answered, counted per language for
@@ -6634,6 +7043,11 @@ class ChatHost {
           .get<boolean>('search.respectGitignore', false),
         ...(runImages.length > 0
           ? { images: runImages.map(({ mime, data }) => ({ mime, data })) }
+          : {}),
+        // Limits (2026-11-30): PDFs ride the opening turn as documents, in the
+        // same order rule the history merge uses (images, documents, text).
+        ...(runPdfs.length > 0
+          ? { documents: runPdfs.map(({ doc }) => doc) }
           : {}),
         // D49cq: the registry is this host's, so the engine is handed the two
         // callbacks and nothing else. `origin` is depth 1: a run that arrived
@@ -7018,8 +7432,15 @@ class ChatHost {
     // Attachments (2026-11-30): the marker rides the same message, because the
     // page never saw this text in its own composer and cannot draw one itself.
     const row = this.push({ k: 'msg', cls: 'you', who: 'You', text: next.text });
-    this.send('queue-run', next.text, { att: shownAttOf(next.attach, next.images) });
-    this.startRun(next.text, { attach: next.attach, images: next.images, row });
+    this.send('queue-run', next.text, {
+      att: shownAttOf(next.attach, next.images, next.pdfs),
+    });
+    this.startRun(next.text, {
+      attach: next.attach,
+      images: next.images,
+      pdfs: next.pdfs,
+      row,
+    });
   }
 
   /** The queue is host-authoritative; the view only draws what it is sent. */

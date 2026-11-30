@@ -325,7 +325,7 @@ try {
   }
 
   /* ================================================================ */
-  /* 4. Six images: only the newest three replay, the rest are said.  */
+  /* 4. Six images: only the newest five replay, the rest are said.   */
   /* ================================================================ */
   {
     const h3 = await startHost();
@@ -340,12 +340,12 @@ try {
     await ask(h3, 'What is in them?', 'The same pixel, six times.');
     const calls = await agentCalls();
     const c = calls[calls.length - 1];
-    assert.equal(c.imageParts, 3, 'exactly the newest three images replay');
+    assert.equal(c.imageParts, 5, 'exactly the newest five images replay');
     const said = c.userTexts.join('\n');
     assert.equal(
       (said.match(/\[image: [^\]]*not included\]/g) || []).length,
-      3,
-      'each older image stays in the turn as a text placeholder',
+      1,
+      'the older image stays in the turn as a text placeholder',
     );
     await h3.panel().disposeAsync();
   }
