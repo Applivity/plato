@@ -9382,3 +9382,46 @@ stay three.**
   glyph size with its own font. The decimal-as-link repair (D49fq) does not
   reach it either, because the terminal makes a link only from
   `[text](url)` — `0.88` in a sentence was already plain text there.
+
+## History's row asks before it deletes, and one conversation keeps one row (2026-11-30)
+
+**D49fv — A destructive control in a row asks in the row, and one conversation
+is one History item.**
+
+- **The defect was a confirm that could not be seen.** The per-row × armed a
+  two-step: it turned the same 14px glyph red for six seconds and a second click
+  deleted. The founder read that as no confirmation at all, and a double-click
+  deleted with nothing ever said. The × is now 16px inside a 28px hit area, so
+  it is easy to aim at, and a click opens a question in the row itself —
+  `Delete this conversation?` for a chat, `Delete this run record?` for a run —
+  with a named **Delete** and a **Cancel**. Only the word Delete posts the
+  delete.
+- **The row comes back in place.** Cancel, Escape, or any click that is not
+  Delete puts the row back exactly as it was, with no re-render, so the list
+  keeps its scroll position. While the question shows, a click on the row means
+  cancel — it must not resume the chat or open the run underneath — and a
+  second click on the × (a double-click) is inert. A native dialog is not used,
+  because it blocks the whole page; a colour-only change is not used, because
+  that was the defect.
+- **What did not change.** "Delete all" keeps its two-step arm, because it is a
+  different control with its own confirm. The current chat's × still discards
+  the live conversation and leaves a fresh chat, which is not the same as
+  archiving it.
+- **One conversation is one History item.** A tab resumed from a saved chat
+  remembers that chat's id — persisted with the tab's log, title and mode, so the
+  link survives a reload — and on close it updates that entry in place: same id,
+  new time, updated log, moved to the front. It never gains a second row. A
+  conversation with no link, or whose stored entry was deleted from History,
+  inserts a new entry and links it. History lists an open conversation once, in
+  the list and in search: the current row is the copy, and its saved copy is not
+  listed beside it.
+- **The "nothing new" guard reads the stored copy, not memory.** The old marker
+  reset to zero on every reload, so a restored conversation archived itself
+  again. The guard now compares the stored log's length and its tail row — the
+  tail because a log held at its cap can gain a row and lose one without the
+  length moving — and both are plain stored values, so a reload cannot defeat it.
+- **The edges, stated.** Deleting the saved copy of an open conversation clears
+  the link, so if the conversation continues afterwards it becomes a new entry.
+  Two tabs on the same conversation: the last close wins. Deleting the current
+  row discards the live chat, and any earlier archived copy stays until it is
+  deleted too.
