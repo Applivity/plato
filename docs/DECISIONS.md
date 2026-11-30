@@ -9425,3 +9425,53 @@ is one History item.**
   Two tabs on the same conversation: the last close wins. Deleting the current
   row discards the live chat, and any earlier archived copy stays until it is
   deleted too.
+
+## Attachments are part of the conversation (2026-11-30)
+
+**D49fw — An attachment stays with the turn that carried it, and each later
+request in the conversation replays it.**
+
+- **The defect.** An attached image or text file reached the request for the
+  message that carried it and nothing after it. On the next message it was not
+  in the request, not in the stored conversation, and not in History. The
+  founder approved the repair as an essential capability, and he stated its
+  scope: this is **not images only** — attachments are part of the conversation.
+- **What is stored.** A message row keeps an image's path, name, size, mime and
+  a SHA-256 of its bytes. It keeps a text file as the exact body that was sent,
+  because that body is what the model read; a path would let the file change
+  under the conversation. Bytes are never stored with the conversation, so no
+  base64 enters the stored chat, the transcript or a run record.
+- **What is replayed.** A text body comes back word for word. An image comes
+  back as bytes only if it is one of the newest three (`IMAGE_REPLAY_MAX = 3`),
+  and its digest is checked first. An older image stays in its turn as a
+  placeholder that says it existed; a file that is gone or changed becomes an
+  honest note in that turn. Three images hold the provider's prompt-cache
+  prefix while the request stays bounded.
+- **Core carries; the host decides.** `RequestTurn` and `LogRow` gain an
+  optional image list. The loop's history merge builds image blocks ahead of
+  the turn's text, and a turn without images produces the same message it did
+  before. The history cap counts each image at `IMAGE_TOKENS` (1,600), the
+  constant the context ring already uses, so the ring and the cap cannot
+  disagree. The engine carries only the bytes a host loads; paths, digests and
+  the newest-three rule stay in the hosts.
+- **What the person sees.** The chat bubble carries a quiet marker (icon and
+  count) on send and after a restore; a hover opens a preview with the name,
+  the size, a served thumbnail or the first lines of the stored body. The page's
+  CSP adds `data:` for those previews and never `file:`; a file outside every
+  resource root is inlined only up to 512 KB. The pasted store joins the
+  resource roots, so a pasted image previews like a picked one.
+- **One host, two editors, and the same rule in the terminal.** VS Code and
+  Visual Studio share the host, so the rule lives once and the Visual Studio
+  bundle inherits it. The CLI keeps the same row shape for a saved session and
+  reads it defensively: a hand-edited row that does not fit the shape is
+  dropped, so a session file cannot feed back request-time bytes.
+- **Two defects found on the CLI path.** `/new` saved an empty conversation
+  immediately, so a conversation that never happened became a saved row; and
+  every interactive message rode the next request twice, as the last history
+  turn and again as the opening task. Both are fixed — `/new` saves nothing
+  until the first run, and the history snapshot is taken before the new row is
+  pushed — and both were red before the fix.
+- **What is not in this round.** ACP image support is a separate ticket, open
+  and not built: an image attached in an ACP session is not replayed there.
+  The round reuses the image block (D49n) and the host's image loading (D49o);
+  neither was redesigned.
