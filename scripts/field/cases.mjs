@@ -1484,6 +1484,37 @@ export const CASES = [
     ],
   },
   {
+    n: 44,
+    title: 'A continued conversation keeps ONE History row, and the row asks before it deletes',
+    // The founder's two History defects, in the window where a person meets
+    // them. The first conversation is archived by closing its panel; History is
+    // read; its row's × is asked and cancelled; the row is resumed and a second
+    // turn is sent. History must still show ONE row for the conversation, and
+    // that row's count must grow with the new turn. The doubled row was the
+    // shipped defect.
+    //
+    // The host tests cover the archive stitch and the render suite covers a
+    // fixture, but neither drives the real resume → archive → list path, so a
+    // row could double again with both of those green.
+    //
+    // Placed AHEAD of case 33 in this array: 33 closes the panel and nothing
+    // after it can reach into the window.
+    runs: [
+      {
+        mode: 'auto',
+        prompt: 'historyrow first — what is this?',
+        steps: [{ text: 'first reply about historyrow.' }],
+        cards: [],
+      },
+      {
+        mode: 'auto',
+        prompt: 'second turn about historyrow.',
+        steps: [{ text: 'second reply about historyrow.' }],
+        cards: [],
+      },
+    ],
+  },
+  {
     n: 33,
     title: 'Closing the chat panel stops the run instead of leaving it going',
     // D49bn. The panel is the run's only supervisor: the buttons, the cards and

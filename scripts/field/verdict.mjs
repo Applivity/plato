@@ -1147,6 +1147,29 @@ const RULES = {
       detail: summarise(a.phasesFor('read_file')),
     },
   ],
+
+  // 44 — one conversation, one History row. The claim itself is on SCREEN
+  // (field.test.mjs reads History between and after the runs); the record's
+  // half is that each run COMPLETED with its answer and nothing was gated. Both
+  // runs are text-only in `auto`, so a card here would mean the case is no
+  // longer measuring History.
+  44: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only reply',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
 };
 
 function summarise(events) {

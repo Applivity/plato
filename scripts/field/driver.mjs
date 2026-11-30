@@ -1474,6 +1474,140 @@ export class Field {
   }
 
   /**
+   * Opens the History page from the chat's own header button.
+   *
+   * History lives in the SAME webview as the chat, so nothing here steps out of
+   * the frame — unlike `closeChat`/`reopenChat`, which drive the workbench.
+   */
+  async openHistory(timeoutMs = 15000) {
+    await this.switchToChatFrame();
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const open = await this.driver.executeScript(`
+        if (!document.body.classList.contains('show-history')) {
+          const h = document.getElementById('hist');
+          if (h) h.click();
+        }
+        return document.body.classList.contains('show-history')
+          && !!document.querySelector('#hibody');
+      `);
+      if (open === true) {
+        await this.driver.sleep(300);
+        return;
+      }
+      await this.driver.sleep(200);
+    }
+    throw new Error('the History page did not open');
+  }
+
+  /**
+   * History's rows, once at least `want` of them are drawn.
+   *
+   * The page asks the host for the list when it opens, so the rows arrive after
+   * the page does. A caller that expects one row and gets two wants to read two,
+   * not to time out — so anything at or above `want` is returned as it is.
+   */
+  async historyRows(want = 0, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    let rows = [];
+    while (Date.now() < deadline) {
+      rows = await this.driver.executeScript(`
+        return [...document.querySelectorAll('#hibody .runitem')].map((i) => ({
+          title: (i.querySelector('.rt') || {}).textContent || '',
+          meta: (i.querySelector('.rm') || {}).textContent || '',
+          current: i.classList.contains('current'),
+        }));
+      `);
+      if (rows.length >= want) return rows;
+      await this.driver.sleep(300);
+    }
+    return rows;
+  }
+
+  /**
+   * Clicks a History row's × and reads what the row asked.
+   *
+   * The × must only ASK. The row count comes back with the question so a caller
+   * can prove the asking click removed nothing — the arm-then-confirm shape it
+   * replaced deleted on the second click, with nothing ever said.
+   */
+  async askHistoryDelete(index = 0) {
+    await this.driver.executeScript(`
+      const row = document.querySelectorAll('#hibody .runitem')[arguments[0]];
+      const b = row ? row.querySelector('.rdel') : null;
+      if (b) b.click();
+    `, index);
+    await this.driver.sleep(300);
+    return await this.driver.executeScript(`
+      const item = document.querySelector('#hibody .runitem.confirming');
+      return {
+        confirming: !!item,
+        question: item ? (item.querySelector('.rconfirm-q') || {}).textContent || '' : '',
+        rows: document.querySelectorAll('#hibody .runitem').length,
+      };
+    `);
+  }
+
+  /** Cancels the open History question and reports whether the row came back. */
+  async cancelHistoryDelete() {
+    await this.driver.executeScript(`
+      const b = document.querySelector('.rconfirm .btn-secondary');
+      if (b) b.click();
+    `);
+    await this.driver.sleep(250);
+    return await this.driver.executeScript(`
+      return {
+        restored: document.querySelectorAll('#hibody .runitem.confirming').length === 0
+          && document.querySelectorAll('.rconfirm').length === 0,
+        rows: document.querySelectorAll('#hibody .runitem').length,
+      };
+    `);
+  }
+
+  /**
+   * Clicks a History row to resume that conversation, and reports whether the
+   * page returned to the chat. A click that did nothing must not be mistaken
+   * for a resume: the run after it would then start in the wrong conversation.
+   */
+  async resumeHistoryRow(index = 0, timeoutMs = 15000) {
+    await this.driver.executeScript(`
+      const row = document.querySelectorAll('#hibody .runitem')[arguments[0]];
+      if (row) row.click();
+    `, index);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const open = await this.driver.executeScript(
+        `return document.body.classList.contains('show-history');`,
+      );
+      if (open === false) {
+        // The resumed conversation is re-rendered from the host; give the
+        // composer a moment before the next send looks for it.
+        await this.driver.sleep(800);
+        return true;
+      }
+      await this.driver.sleep(250);
+    }
+    return false;
+  }
+
+  /** Returns from History to the chat with the page's own Back control. */
+  async closeHistory(timeoutMs = 10000) {
+    await this.driver.executeScript(`
+      const b = document.getElementById('hback');
+      if (b) b.click();
+    `);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const open = await this.driver.executeScript(
+        `return document.body.classList.contains('show-history');`,
+      );
+      if (open === false) return;
+      await this.driver.sleep(200);
+    }
+    throw new Error('History did not close');
+  }
+
+  /**
    * D49bo: waits for `want` NEW runs to finish on their own.
    *
    * The queue advances by itself, so nothing the spec does starts the second

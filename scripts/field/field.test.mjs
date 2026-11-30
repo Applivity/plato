@@ -499,6 +499,12 @@ describe('Plato field tests — real VS Code', function () {
       field.cardsSeen = [];
       field.decisions = [];
       const notes = [];
+      // Case 44: the archive's total and the row's message count after the
+      // first close, so the second read can prove one did not grow the list and
+      // the other DID grow the row. Zero means the first read never happened.
+      let historyTotal44 = 0;
+      let historyMsgs44 = 0;
+      const msgCount = (meta) => Number((String(meta).match(/(\d+)\s+messages/) || [])[1] || 0);
       // D49ca: cases 34 and 35 prove that a write was admitted or refused, so
       // their probe starts ABSENT rather than inheriting a previous run's file.
       // Case 36 also writes the probe, and `write_file` refuses to replace an
@@ -516,6 +522,57 @@ describe('Plato field tests — real VS Code', function () {
         // misdiagnosis: a note saying "model was told: refused" appearing under
         // the masked-read run looked like the wrong case definition had loaded.
         const mark = notes.length;
+
+        // Case 44: the History round trip happens BETWEEN its two runs. The
+        // first conversation is archived by closing its panel; History is read;
+        // its row's × is asked and cancelled; and the row is RESUMED so run 2
+        // continues the same conversation. This is the sequence a person
+        // performs, and it is what the doubled row needed to be seen.
+        if (c.n === 44 && i === 1) {
+          try {
+            await field.closeChat();
+            await field.reopenChat();
+            await field.openHistory();
+            // The archive is CUMULATIVE and persists between suite runs, so a
+            // title match would collect last run's conversation too. History
+            // lists the newest first: the conversation just archived is row 0,
+            // and the total is the second witness — the defect ADDED a row.
+            let rows = await field.historyRows(1);
+            const arrived = Date.now() + 15000;
+            while (!(rows[0] && rows[0].title.includes('historyrow')) && Date.now() < arrived) {
+              await field.driver.sleep(400);
+              rows = await field.historyRows(1);
+            }
+            historyTotal44 = rows.length;
+            if (!rows[0] || !rows[0].title.includes('historyrow')) {
+              notes.push(`HISTORY: the newest row is "${rows[0] ? rows[0].title : 'none'}", not the conversation`);
+            } else {
+              historyMsgs44 = msgCount(rows[0].meta);
+              // The count covers every message-kind row, notices included, so
+              // the number itself is not the claim — that it GROWS with the
+              // second turn, on this same row, is. Zero here means the meta
+              // could not be read at all.
+              if (historyMsgs44 === 0) notes.push(`HISTORY: the row's meta has no message count ("${rows[0].meta}")`);
+            }
+            const asked = await field.askHistoryDelete(0);
+            if (asked.question !== 'Delete this conversation?') {
+              notes.push(`HISTORY: the × asked "${asked.question}"`);
+            }
+            if (asked.rows !== rows.length) {
+              notes.push(`HISTORY: the asking click changed the list (${rows.length} rows, then ${asked.rows})`);
+            }
+            const cancelled = await field.cancelHistoryDelete();
+            if (!cancelled.restored || cancelled.rows !== rows.length) {
+              notes.push(`HISTORY: Cancel did not restore the list (${JSON.stringify(cancelled)})`);
+            }
+            const resumed = await field.resumeHistoryRow(0);
+            if (!resumed) notes.push('HISTORY: clicking the row did not resume the conversation');
+            await field.switchToChatFrame();
+          } catch (e) {
+            notes.push(`HISTORY: the round trip failed — ${String((e && e.message) || e)}`);
+          }
+        }
+
         await setScript(run.steps, [], run.modelsDelayMs ?? 0, run.observers ?? []);
         await field.setMode(run.mode);
         // D49ca: the picker changed the mode and nothing has been sent. If the
@@ -1906,8 +1963,45 @@ describe('Plato field tests — real VS Code', function () {
         //
         // D49bm/D49bo: `PAUSE`, `QUEUE` and `PANEL` join it in the same breath as
         // the checks that use them, for exactly that reason.
+        //
+        // Case 44, second half: the continued conversation is STILL one row, and
+        // that row carries the new turn. This is the founder's defect — resume,
+        // continue, close, and History showed two rows for one conversation. It
+        // runs after the screen read above, so the panel it closes and reopens
+        // cannot change what that read saw.
+        if (c.n === 44 && i === 1) {
+          try {
+            await field.closeChat();
+            await field.reopenChat();
+            await field.openHistory();
+            let rows = await field.historyRows(1);
+            const arrived = Date.now() + 15000;
+            while (!(rows[0] && rows[0].title.includes('historyrow')
+              && msgCount(rows[0].meta) > historyMsgs44) && Date.now() < arrived) {
+              await field.driver.sleep(400);
+              rows = await field.historyRows(1);
+            }
+            if (!rows[0] || !rows[0].title.includes('historyrow')) {
+              notes.push(`HISTORY: after continuing, the newest row is "${rows[0] ? rows[0].title : 'none'}", not the conversation`);
+            } else if (!(msgCount(rows[0].meta) > historyMsgs44)) {
+              notes.push(`HISTORY: the same row still says "${rows[0].meta}" — the new turn did not reach it`);
+            } else if (msgCount(rows[0].meta) < historyMsgs44 + 2) {
+              // A user row and a bot row at the very least; anything less means
+              // the update carried a notice and not the conversation.
+              notes.push(`HISTORY: the row grew only from ${historyMsgs44} to ${msgCount(rows[0].meta)}`);
+            }
+            // The defect ADDED a row, so the total is the second witness: a
+            // duplicate whose title did not carry the word would still show here.
+            if (historyTotal44 > 0 && rows.length !== historyTotal44) {
+              notes.push(`HISTORY: the archive grew from ${historyTotal44} to ${rows.length} rows when the conversation was continued`);
+            }
+            await field.closeHistory();
+          } catch (e) {
+            notes.push(`HISTORY: the second History read failed — ${String((e && e.message) || e)}`);
+          }
+        }
         const failures = notes.slice(mark).filter((n) =>
-          /^(CARDS|QUESTION|MEMORY|NOTICE|PLAN|PLANNOTE|LOG|DISK|TRANSCRIPT|TICKS|CANCEL|DIAGNOSTICS|STUCK|GUIDANCE|FETCH|OBSERVER|UNDO|SECRET|MODEL|REVEAL|PAUSE|QUEUE|PANEL|CUT|MCP|SCHEMA|IGNORE|MODE|CHAIN|COPY):/.test(n),
+          /^(CARDS|QUESTION|MEMORY|NOTICE|PLAN|PLANNOTE|LOG|DISK|TRANSCRIPT|TICKS|CANCEL|DIAGNOSTICS|STUCK|GUIDANCE|FETCH|OBSERVER|UNDO|SECRET|MODEL|REVEAL|PAUSE|QUEUE|PANEL|CUT|MCP|SCHEMA|IGNORE|MODE|CHAIN|COPY|HISTORY):/.test(n),
         );
         // D49bt: the seeded home config goes as soon as this run is over, so the
         // next case starts from the same empty state this one did.
