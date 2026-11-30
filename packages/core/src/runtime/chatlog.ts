@@ -36,9 +36,10 @@
  * `FOLD_KEEP_FRACTION` of the window — never a row count.
  */
 import { INBOUND_MARKER, REPLY_MARKER } from '../live.js';
+import type { ImageMime } from '../providers/types.js';
 import { pathArgsOf } from '../security/paths.js';
 import { parseTodos, todoSummary } from '../tools/todo.js';
-import { estimateTokens, shouldAutoCompact } from './context.js';
+import { IMAGE_TOKENS, estimateTokens, shouldAutoCompact } from './context.js';
 
 /** The part of a chat-log row these rules read. */
 export interface LogRow {
@@ -79,12 +80,31 @@ export interface LogRow {
    * again that the exchange is over and it must not answer back.
    */
   readonly reply?: boolean | undefined;
+  /**
+   * Attachments (2026-11-30): image bytes to replay with this message row on a
+   * LATER run. REQUEST-TIME ONLY — the host loads the bytes and attaches them to
+   * the row it hands `planRequest`; the stored conversation keeps paths, names,
+   * sizes and digests, and neither the transcript nor a run record ever carries
+   * base64 (D49n).
+   *
+   * It lives here rather than on `RequestTurn` alone because the request is
+   * DERIVED from rows (D49aa): a row is the only place a turn can say it had an
+   * attachment. Absent or empty means the turn has no images, and every reader
+   * that predates this field behaves exactly as it did.
+   */
+  readonly images?: { mime: ImageMime; data: string }[] | undefined;
 }
 
 /** A message the model should see, in wire form. */
 export interface RequestTurn {
   role: 'user' | 'assistant';
   text: string;
+  /**
+   * Attachments (2026-11-30): image bytes the host loaded for this turn. The
+   * engine carries what it is given and never decides which images exist. When
+   * absent the loop builds exactly today's text-only message.
+   */
+  images?: { mime: ImageMime; data: string }[];
 }
 
 /**
@@ -282,7 +302,12 @@ function sentTokens(row: LogRow): number {
   if (isToolRow(row)) {
     return (row.digest ?? '').length > 0 ? estimateTokens('- ' + toolLine(row)) : 0;
   }
-  return isMessageRow(row) ? estimateTokens(row.text ?? '') : 0;
+  if (!isMessageRow(row)) return 0;
+  // Attachments: an image rides its turn and costs the same flat estimate the
+  // context ring uses, so a crowded plan drops an attached turn no differently
+  // from a long one.
+  const images = (row.images ?? []).length;
+  return estimateTokens(row.text ?? '') + images * IMAGE_TOKENS;
 }
 
 /** Indexes of the rows after `start` that a request actually carries. */
@@ -425,9 +450,15 @@ export function planRequest(
     if (!isMessageRow(row)) continue;
     flush();
     const inbound = row.cls === 'in';
+    const images = row.images ?? [];
     out.push({
       role: row.cls === 'you' || inbound ? 'user' : 'assistant',
       text: inbound ? inboundTurn(row) : (row.text ?? ''),
+      // Attachments (2026-11-30): a row that carried images hands them on; a
+      // row without them produces the SAME turn object it always did — the
+      // property is not spelled out as `undefined`, so nothing downstream sees
+      // a new key where there is no attachment.
+      ...(images.length > 0 ? { images } : {}),
     });
   }
   flush();
@@ -448,7 +479,9 @@ export function requestFromLog(
  */
 export function historyTokens(rows: readonly LogRow[]): number {
   let n = 0;
-  for (const turn of requestFromLog(rows)) n += estimateTokens(turn.text);
+  for (const turn of requestFromLog(rows)) {
+    n += estimateTokens(turn.text) + (turn.images?.length ?? 0) * IMAGE_TOKENS;
+  }
   return n;
 }
 

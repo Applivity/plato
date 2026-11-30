@@ -26,7 +26,12 @@ vi.mock('@anthropic-ai/sdk', () => ({
 
 import { AnthropicNativeProvider } from '../src/providers/anthropic-native.js';
 import { createProvider } from '../src/providers/registry.js';
-import { promptBreakdown, buildCompactPrompt } from '../src/runtime/context.js';
+import {
+  IMAGE_TOKENS,
+  promptBreakdown,
+  buildCompactPrompt,
+} from '../src/runtime/context.js';
+import { historyTokens, planRequest, type LogRow } from '../src/runtime/chatlog.js';
 import { runAgentLoop } from '../src/runtime/loop.js';
 import { AgentBus } from '../src/runtime/bus.js';
 import { TranscriptWriter } from '../src/runtime/transcript.js';
@@ -292,5 +297,189 @@ describe('images reach the model but never the transcript (D49n)', () => {
     const jsonl = readFileSync(join(runsDir, files[0]!), 'utf8');
     expect(jsonl).not.toContain(B64);
     expect(jsonl).toContain('what is this?');
+  });
+});
+
+/**
+ * Attachments across turns (2026-11-30). An image sent once must stay usable
+ * for the rest of the conversation. The engine's whole share of that is one
+ * field: a history turn may carry the bytes its host loaded, and the merge at
+ * the start of a run turns those into image blocks ahead of the turn's text.
+ *
+ * The host decides which images exist, loads them and produces the honest
+ * note for one that is gone. Core only carries what it is given.
+ */
+describe('attachments across turns (2026-11-30)', () => {
+  const capture = async (
+    history: {
+      role: 'user' | 'assistant';
+      text: string;
+      images?: { mime: ImageMime; data: string }[];
+    }[],
+  ): Promise<TurnRequest> => {
+    let first: TurnRequest | undefined;
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        // The loop keeps pushing turns into this same array after the call, so
+        // the snapshot is taken at call time rather than by reference.
+        first ??= structuredClone(req);
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    await runAgentLoop({
+      root: process.cwd(),
+      task: 'follow-up question',
+      getMode: () => 'edit' as const,
+      approve: () => Promise.resolve(true),
+      model: 'anthropic:claude-3-5-haiku-latest',
+      provider: p,
+      history,
+    });
+    return first!;
+  };
+
+  it('reaches the provider with the earlier image block plus the turn text', async () => {
+    const req = await capture([
+      {
+        role: 'user',
+        text: 'what is in the screenshot?',
+        images: [{ mime: PNG, data: B64 }],
+      },
+      { role: 'assistant', text: 'A one-pixel image.' },
+    ]);
+    // Image blocks first, then the turn's own words — the same order the
+    // opening turn has used since D49n.
+    expect(req.messages[0]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'image', mime: PNG, data: B64 },
+        { type: 'text', text: 'what is in the screenshot?' },
+      ],
+    });
+    expect(req.messages[1]).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'A one-pixel image.' }],
+    });
+    // The new task follows as its own turn, unchanged.
+    expect(req.messages[2]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'follow-up question' }],
+    });
+  });
+
+  it('builds exactly today’s messages for turns without images', async () => {
+    const req = await capture([
+      { role: 'user', text: 'earlier question' },
+      { role: 'user', text: 'a second user turn' },
+      { role: 'assistant', text: 'earlier answer' },
+    ]);
+    expect(req.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'earlier question\n\na second user turn' },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }] },
+      { role: 'user', content: [{ type: 'text', text: 'follow-up question' }] },
+    ]);
+  });
+
+  it('writes no base64 into the run transcript, even with an attached history', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'plato-img-history-runs-'));
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 't', root: '/x' });
+    writer.attach(bus);
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(): Promise<TurnResponse> {
+        return {
+          content: [{ type: 'text', text: 'seen' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    await runAgentLoop({
+      root: process.cwd(),
+      task: 'and what does it say?',
+      getMode: () => 'edit' as const,
+      approve: () => Promise.resolve(true),
+      model: 'anthropic:claude-3-5-haiku-latest',
+      provider: p,
+      bus,
+      history: [
+        {
+          role: 'user',
+          text: 'what is this?',
+          images: [{ mime: PNG, data: B64 }],
+        },
+        { role: 'assistant', text: 'an image' },
+      ],
+    });
+    writer.close();
+
+    const files = readdirSync(runsDir);
+    expect(files).toHaveLength(1);
+    const jsonl = readFileSync(join(runsDir, files[0]!), 'utf8');
+    expect(jsonl).not.toContain(B64);
+    expect(jsonl).toContain('and what does it say?');
+  });
+});
+
+describe('the history plan carries and counts attachments (2026-11-30)', () => {
+  it('hands a message row’s images to its turn', () => {
+    const rows: LogRow[] = [
+      {
+        k: 'msg',
+        cls: 'you',
+        text: 'what is this?',
+        images: [{ mime: PNG, data: B64 }],
+      },
+      { k: 'msg', cls: 'bot', text: 'an image' },
+    ];
+    const turns = planRequest(rows).turns;
+    expect(turns[0]).toEqual({
+      role: 'user',
+      text: 'what is this?',
+      images: [{ mime: PNG, data: B64 }],
+    });
+    // A row with no attachment produces the same turn object it always did.
+    expect(turns[1]).toEqual({ role: 'assistant', text: 'an image' });
+  });
+
+  it('counts every image at the flat estimate the ring uses', () => {
+    const plain: LogRow[] = [{ k: 'msg', cls: 'you', text: 'hi' }];
+    const attached: LogRow[] = [
+      {
+        k: 'msg',
+        cls: 'you',
+        text: 'hi',
+        images: [{ mime: PNG, data: B64 }],
+      },
+    ];
+    // Base64 length must not matter: the same turn costs one flat image.
+    expect(historyTokens(attached) - historyTokens(plain)).toBe(IMAGE_TOKENS);
+  });
+
+  it('makes a crowded plan drop an attached turn sooner than a plain one', () => {
+    const rows = (withImage: boolean): LogRow[] =>
+      Array.from({ length: 8 }, (_, i) => ({
+        k: 'msg',
+        cls: i % 2 === 0 ? 'you' : 'bot',
+        text: 'm' + i + ' ' + 'x'.repeat(80),
+        ...(withImage && i === 5
+          ? { images: [{ mime: PNG, data: B64 }] }
+          : {}),
+      }));
+    const plain = planRequest(rows(false), 120);
+    const attached = planRequest(rows(true), 120);
+    expect(plain.omitted).toBe(3);
+    expect(attached.omitted).toBe(6);
   });
 });

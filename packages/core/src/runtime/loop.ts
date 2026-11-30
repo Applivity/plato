@@ -20,6 +20,7 @@ import type {
 } from '../providers/types.js';
 import { decideWithArgs, isWriteTool } from './modes.js';
 import { recordWrites } from './undo.js';
+import type { RequestTurn } from './chatlog.js';
 import type { Mode } from './modes.js';
 
 /** D49cq: per-run cap on cross-session messages, the same number as the team cap. */
@@ -627,8 +628,13 @@ export interface LoopOptions {
    * Prior conversation as plain text pairs (oldest first) so resumed
    * chats keep context. Same-role neighbors are merged; leading
    * assistant messages are dropped to satisfy role alternation.
+   *
+   * Attachments (2026-11-30): a turn may also carry `images` — the bytes the
+   * host loaded for an attachment it stored with that message. It is the same
+   * `RequestTurn` the chat log plans (D49aa), so the request and the transcript
+   * cannot grow two shapes.
    */
-  history?: { role: 'user' | 'assistant'; text: string }[];
+  history?: RequestTurn[];
   /**
    * Called when the model calls ask_user (D34). The model may ask up to 3
    * questions at once; returns an array of answers, one per question, in
@@ -833,14 +839,36 @@ async function runLoop(
     if (prevRole === null && h.role === 'assistant') {
       continue; // must open with a user turn
     }
+    const images = h.images ?? [];
     const last = messages[messages.length - 1];
-    if (h.role === prevRole && last && last.content[0]?.type === 'text') {
+    // A turn with attachments is never folded into its neighbour: the merge
+    // below joins TEXT blocks, and doing that would strand the images on the
+    // other side of the boundary they belong to.
+    if (
+      images.length === 0 &&
+      h.role === prevRole &&
+      last &&
+      last.content[0]?.type === 'text'
+    ) {
       last.content[0].text += '\n\n' + h.text;
       continue;
     }
     messages.push({
       role: h.role,
-      content: [{ type: 'text', text: h.text }],
+      // Attachments (2026-11-30): a history turn that carried images becomes
+      // the image blocks and then its text — the same shape the opening turn
+      // has. A turn without images builds exactly the message it did before.
+      content:
+        images.length === 0
+          ? [{ type: 'text', text: h.text }]
+          : [
+              ...images.map((i) => ({
+                type: 'image' as const,
+                mime: i.mime,
+                data: i.data,
+              })),
+              { type: 'text' as const, text: h.text },
+            ],
     });
     prevRole = h.role;
   }

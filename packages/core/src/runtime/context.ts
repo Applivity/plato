@@ -136,8 +136,13 @@ function blockToText(b: CanonicalContent): string {
  * ~350,000 tokens and the context ring — which decides when to compact — would
  * be a fiction. Providers bill an image by its pixel dimensions, not its byte
  * size, so a constant is both closer to the truth and stable across formats.
+ *
+ * The history cap measures a conversation BEFORE its messages exist, from the
+ * stored turns, so `chatlog.ts` reads this same constant when it sizes an
+ * attachment. One home, or the ring and the cap would disagree about what an
+ * image costs (attachments, 2026-11-30).
  */
-const IMAGE_TOKENS = 1_600;
+export const IMAGE_TOKENS = 1_600;
 
 function toolResultToText(b: {
   type: 'tool_result';
