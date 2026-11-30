@@ -40,6 +40,9 @@ import {
   CASES,
   DEMO_REPO,
   MODE_PROBE,
+  ATTACH_IMAGE,
+  ATTACH_TEXT,
+  ATTACH_TEXT_WORD,
   OBSERVER_CANCEL_REASON,
   OBSERVER_GUIDANCE,
   OBSERVER_PAUSE_REASON,
@@ -643,6 +646,29 @@ describe('Plato field tests — real VS Code', function () {
           writeFileSync(seeded, content);
           SEEDED_HOME_FILES.add(seeded);
           notes.push(`seeded ${seeded}`);
+        }
+
+        // Case 45 (2026-11-30): attach the two seeded files through the page's
+        // own paste door, before the prompt is sent, so the run carries them
+        // the way a person's turn would. The chips are read back because an
+        // attach that never landed would otherwise be measured as a replay
+        // defect.
+        if (c.n === 45 && i === 0) {
+          try {
+            const chips = await field.attachPaths([
+              join(DEMO_REPO, ATTACH_IMAGE),
+              join(DEMO_REPO, ATTACH_TEXT),
+            ]);
+            if (chips.length !== 2) {
+              notes.push(
+                `ATTACH: ${chips.length} chip(s) after attaching two files (${chips.join(', ') || 'none'})`,
+              );
+            } else {
+              notes.push(`attached: ${chips.join(', ')}`);
+            }
+          } catch (e) {
+            notes.push(`ATTACH: attaching the files failed — ${String((e && e.message) || e)}`);
+          }
         }
 
         // D49bt: the chat log persists across the runs of a case, so the plan
@@ -2000,8 +2026,103 @@ describe('Plato field tests — real VS Code', function () {
             notes.push(`HISTORY: the second History read failed — ${String((e && e.message) || e)}`);
           }
         }
+        // Case 45 (2026-11-30): attachments across turns. Two witnesses that
+        // fail independently — what the MODEL was sent, and what a PERSON can
+        // see. The follow-up is its own message and names neither the text
+        // file's word nor the image, so either one in its request is the
+        // replay and nothing else. Run 1 is the control: it carries both as the
+        // turn's own content, so a failure there means the attach UI broke,
+        // not the replay.
+        if (c.n === 45) {
+          try {
+            const log = await stubLog();
+            const agent = (log.log ?? []).filter((e) => Number(e.toolsOffered ?? 0) > 0);
+            const texts = agent.flatMap((e) => e.userTexts ?? []).join('\n');
+            const images = Math.max(0, ...agent.map((e) => Number(e.imageParts ?? 0)));
+            const asked = texts.includes(ATTACH_TEXT_WORD);
+            if (images < 1) {
+              notes.push(`ATTACH: run ${i + 1}'s request carried no image part`);
+            }
+            if (!asked) {
+              notes.push(`ATTACH: run ${i + 1}'s request did not carry the text file's body (${ATTACH_TEXT_WORD})`);
+            }
+            notes.push(`attach run ${i + 1}: ${images} image part(s), text body ${asked ? 'present' : 'absent'}`);
+            // The live marker is read after the FOLLOW-UP, not after run 1.
+            // The bubble and its marker are still on screen then, so it is the
+            // same fact — and a fatal note on run 1 would end the case before
+            // the follow-up's request was measured. A build without the replay
+            // must show BOTH failures, not be masked by the first one.
+            if (i === 1) {
+              const markers = await field.attachMarkers();
+              const marker = markers.find((m) => m.count === 2);
+              if (!marker) {
+                notes.push(`ATTACH: no bubble marks the two attachments (markers: ${JSON.stringify(markers)})`);
+              } else {
+                notes.push(`attach marker: "${marker.text}" (${marker.count} attachments)`);
+              }
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the stub log or the marker read failed — ${String((e && e.message) || e)}`);
+          }
+        }
+
+        // Case 45, the reload half: the conversation is closed, reopened and
+        // resumed from History, and the marker must still say the bubble
+        // carried two attachments — and hovering it must show both files, with
+        // the image thumbnail and the text body. This is the "user amnesia"
+        // the founder named, met where a person meets it.
+        if (c.n === 45 && i === 1) {
+          try {
+            await field.closeChat();
+            await field.reopenChat();
+            await field.openHistory();
+            let rows = await field.historyRows(1);
+            const arrived = Date.now() + 15000;
+            while (!(rows[0] && rows[0].title.includes('attachturn')) && Date.now() < arrived) {
+              await field.driver.sleep(400);
+              rows = await field.historyRows(1);
+            }
+            if (!rows[0] || !rows[0].title.includes('attachturn')) {
+              notes.push(`ATTACH: the conversation was not in History ("${rows[0] ? rows[0].title : 'none'}")`);
+            } else if (!(await field.resumeHistoryRow(0))) {
+              notes.push('ATTACH: clicking the History row did not resume the conversation');
+            } else {
+              await field.switchToChatFrame();
+              await field.driver.sleep(800);
+              const markers = await field.attachMarkers();
+              const marker = markers.find((m) => m.count === 2);
+              if (!marker) {
+                notes.push(`ATTACH: after the reload no bubble marks the attachments (markers: ${JSON.stringify(markers)})`);
+              } else {
+                const preview = await field.hoverAttachMarker(markers.indexOf(marker));
+                if (!preview || preview.items.length === 0) {
+                  notes.push('ATTACH: hovering the marker opened no preview');
+                } else {
+                  const names = preview.items.map((p) => p.name);
+                  if (!(names.some((n) => n.includes(ATTACH_IMAGE))
+                    && names.some((n) => n.includes(ATTACH_TEXT)))) {
+                    notes.push(`ATTACH: the preview names ${JSON.stringify(names)}, not both files`);
+                  }
+                  const img = preview.items.find((p) => p.image);
+                  const txt = preview.items.find((p) => (p.text || '').includes(ATTACH_TEXT_WORD));
+                  if (!img) notes.push('ATTACH: the preview shows no image');
+                  if (!txt) notes.push(`ATTACH: the preview does not show the text body (${ATTACH_TEXT_WORD})`);
+                  notes.push(`attach preview: ${names.join(', ')}; image=${!!img} text=${!!txt}`);
+                }
+              }
+            }
+          } catch (e) {
+            notes.push(`ATTACH: the reload check failed — ${String((e && e.message) || e)}`);
+          } finally {
+            // The fixtures are the harness's, not the demo repo's: remove them
+            // so no later run meets a file a case left behind.
+            for (const f of [ATTACH_IMAGE, ATTACH_TEXT]) {
+              rmSync(join(DEMO_REPO, f), { force: true });
+            }
+          }
+        }
         const failures = notes.slice(mark).filter((n) =>
-          /^(CARDS|QUESTION|MEMORY|NOTICE|PLAN|PLANNOTE|LOG|DISK|TRANSCRIPT|TICKS|CANCEL|DIAGNOSTICS|STUCK|GUIDANCE|FETCH|OBSERVER|UNDO|SECRET|MODEL|REVEAL|PAUSE|QUEUE|PANEL|CUT|MCP|SCHEMA|IGNORE|MODE|CHAIN|COPY|HISTORY):/.test(n),
+          /^(CARDS|QUESTION|MEMORY|NOTICE|PLAN|PLANNOTE|LOG|DISK|TRANSCRIPT|TICKS|CANCEL|DIAGNOSTICS|STUCK|GUIDANCE|FETCH|OBSERVER|UNDO|SECRET|MODEL|REVEAL|PAUSE|QUEUE|PANEL|CUT|MCP|SCHEMA|IGNORE|MODE|CHAIN|COPY|HISTORY|ATTACH):/.test(n),
         );
         // D49bt: the seeded home config goes as soon as this run is over, so the
         // next case starts from the same empty state this one did.

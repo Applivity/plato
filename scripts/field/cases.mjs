@@ -62,6 +62,20 @@ export const OBSERVER_DUO_YAML = [
 export const MODE_PROBE = 'mode-switch-probe.txt';
 export const VIEW_MODEL = 'app/src/main/java/com/localgsa/hcad/activities/submissions_screen/SubmissionsViewModel.java';
 
+/**
+ * Case 45's attachments (2026-11-30): an image and a text file a person could
+ * send twice in one conversation. The image is a real 1×1 PNG because the host
+ * SNIFFS the bytes — a placeholder string would be refused before the model saw
+ * anything. The text body is short, unique and exact, so the follow-up request
+ * either carries THIS sentence or it does not.
+ */
+export const ATTACH_IMAGE = 'attach-check.png';
+export const ATTACH_TEXT = 'attach-check.txt';
+export const ATTACH_TEXT_BODY = 'The word this text file carries is ATTACHTEXTWORD.';
+export const ATTACH_TEXT_WORD = 'ATTACHTEXTWORD';
+export const ATTACH_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+
 // Real snippets from the demo repo — the writes must actually apply, because
 // tests 5 and 9 assert that the change landed rather than that a card appeared.
 const ISO_DECL = 'public final static String ISO8601 = ';
@@ -1510,6 +1524,43 @@ export const CASES = [
         mode: 'auto',
         prompt: 'second turn about historyrow.',
         steps: [{ text: 'second reply about historyrow.' }],
+        cards: [],
+      },
+    ],
+  },
+  {
+    n: 45,
+    title: 'An attached image and text file reach the next message, and the marker previews them after a reload',
+    // The founder's attachment defect, in the window where a person meets it.
+    // An attachment is sent once and must stay usable for the rest of the
+    // conversation: the follow-up is a NEW message that names neither the
+    // text file's word nor the image, so either one appearing in its request
+    // proves the earlier turn was replayed with what it carried.
+    //
+    // The scripted model cannot read a screenshot, so the ANSWER cannot be the
+    // witness here; the request the model was sent is, and field.test.mjs
+    // reads it from the stub's log. The real-model pass (`PLATO_FIELD_REAL=1`)
+    // is where "the answer reflects both" is judged literally.
+    //
+    // The files are seeded into the demo repo on the first run and attached
+    // through the page's own drop door before the prompt is sent; the chips
+    // must show two attachments or the case says the attach UI broke, not the
+    // replay.
+    runs: [
+      {
+        mode: 'auto',
+        prompt: 'attachturn check — what do these two attachments say?',
+        seed: {
+          [ATTACH_IMAGE]: Buffer.from(ATTACH_PNG_B64, 'base64'),
+          [ATTACH_TEXT]: ATTACH_TEXT_BODY,
+        },
+        steps: [{ text: 'Both attachments are in front of me.' }],
+        cards: [],
+      },
+      {
+        mode: 'auto',
+        prompt: 'In a new message: what word is in the screenshot, and what word is in the text file?',
+        steps: [{ text: 'The screenshot and the text file were both part of this conversation.' }],
         cards: [],
       },
     ],

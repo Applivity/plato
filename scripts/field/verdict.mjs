@@ -1170,6 +1170,29 @@ const RULES = {
       detail: `${a.approvals.length} card(s)`,
     },
   ],
+
+  // 45 — attachments across turns (2026-11-30). The request and the marker
+  // are checked against the stub and the DOM in field.test.mjs; the record's
+  // half is that each run COMPLETED with its answer and nothing was gated.
+  // Attaching a file is not a tool call, and both runs are text-only in
+  // `auto`, so a card here would mean the case stopped measuring attachments.
+  45: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only reply',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
 };
 
 function summarise(events) {

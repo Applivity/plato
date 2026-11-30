@@ -1608,6 +1608,112 @@ export class Field {
   }
 
   /**
+   * Attaches real files through the page's own paste door (2026-11-30).
+   *
+   * The paperclip opens a NATIVE file picker, which ChromeDriver cannot drive.
+   * A synthetic `paste` carrying Files that name their real `path` reaches the
+   * page's `attach-paths` branch, so the host still runs its own caps, secret
+   * deny-list and image sniffing. What this proves is the product's attach path
+   * — not a shortcut around it.
+   *
+   * The drop door was tried first and failed: a synthetic `DataTransfer`'s
+   * `text/uri-list` came back from `getData` as ONE `!`-joined line, so the
+   * page read a single nonexistent path. A `File` with `path` defined is what
+   * the page's own `filePathOf` looks for, and it needs no parsing at all.
+   *
+   * Returns the chip labels once they are drawn, or whatever is there when the
+   * clock runs out; the caller decides what a short list means.
+   */
+  async attachPaths(paths, timeoutMs = 15000) {
+    await this.switchToChatFrame();
+    await this.driver.executeScript(`
+      const dt = new DataTransfer();
+      for (const p of arguments[0]) {
+        const f = new File([new Uint8Array([0])], p.split('/').pop());
+        Object.defineProperty(f, 'path', { value: p });
+        dt.items.add(f);
+      }
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: dt });
+      const box = document.getElementById('q');
+      if (box) box.dispatchEvent(ev);
+    `, paths);
+    const deadline = Date.now() + timeoutMs;
+    let chips = [];
+    while (Date.now() < deadline) {
+      chips = await this.driver.executeScript(`
+        return [...document.querySelectorAll('#attachRow .attach-chip')].map(
+          (c) => ((c.querySelector('.ac-name') || c).textContent || '').trim(),
+        );
+      `);
+      if (chips.length >= paths.length) return chips;
+      await this.driver.sleep(200);
+    }
+    return chips;
+  }
+
+  /**
+   * The attachment markers drawn on user bubbles, oldest first.
+   *
+   * Read from the DOM, not from the stored conversation: the claim is that a
+   * PERSON can see that an attachment was sent — on the live turn and after a
+   * restore alike.
+   */
+  async attachMarkers() {
+    return await this.driver.executeScript(`
+      return [...document.querySelectorAll('.msg.you')].map((m) => {
+        const a = m.querySelector('.msg-attach');
+        return a ? {
+          text: (a.textContent || '').trim(),
+          count: Number(a.getAttribute('data-count')) || 0,
+        } : null;
+      }).filter(Boolean);
+    `);
+  }
+
+  /**
+   * Hovers one marker and reads the preview it opens.
+   *
+   * The preview is drawn at once but its DETAILS come from the host: the name
+   * is on the marker already, while the size, the served thumbnail and the
+   * text body's first lines arrive in the answer. Reading the first paint found
+   * a preview with both names and neither detail — a harness race, not a
+   * product defect — so the read waits until every item carries a size, which
+   * is filled from the same answer as the other two. Returns null when nothing
+   * appeared: a hover that opened nothing is the defect under test, and the
+   * caller says so.
+   */
+  async hoverAttachMarker(index = 0, timeoutMs = 5000) {
+    await this.driver.executeScript(`
+      const m = document.querySelectorAll('.msg.you .msg-attach')[arguments[0]];
+      if (m) {
+        m.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        m.dispatchEvent(new MouseEvent('mouseenter'));
+      }
+    `, index);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const seen = await this.driver.executeScript(`
+        const p = document.querySelector('.attach-preview');
+        if (!p || !p.classList.contains('open')) return null;
+        const items = [...p.querySelectorAll('.ap-item')].map((i) => ({
+          name: (i.querySelector('.ap-name') || {}).textContent || '',
+          size: (i.querySelector('.ap-size') || {}).textContent || '',
+          image: !!i.querySelector('img.ap-img'),
+          text: (i.querySelector('.ap-text') || {}).textContent || '',
+        }));
+        return {
+          items,
+          filled: items.length > 0 && items.every((i) => i.size.length > 0),
+        };
+      `);
+      if (seen && seen.filled) return { items: seen.items };
+      await this.driver.sleep(250);
+    }
+    return null;
+  }
+
+  /**
    * D49bo: waits for `want` NEW runs to finish on their own.
    *
    * The queue advances by itself, so nothing the spec does starts the second
