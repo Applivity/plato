@@ -50,6 +50,11 @@ export interface TaskAttachments {
   documents: DocumentAttachment[];
   /** What the saved conversation keeps of these attachments — never bytes. */
   stored: StoredAttachment[];
+  /**
+   * The bytes this message counts against the total: the included text, and the
+   * raw bytes for images and PDFs — what actually travels.
+   */
+  total: number;
   rejected: {
     path: string;
     kind: 'image' | 'file';
@@ -126,6 +131,19 @@ export function attachedNotice(attachment: StoredAttachment): string {
       ? (attachment.size ?? Buffer.byteLength(attachment.body, 'utf8'))
       : attachment.size;
   return `Attached ${attachment.name} — ${humanBytes(size)}.`;
+}
+
+/** The share of the message total at which one quiet line is worth saying. */
+export const MESSAGE_TOTAL_NOTICE_AT = 0.8;
+
+/**
+ * One quiet line when a message is close to its total — the number alone, in
+ * the style the founder chose for the panel. The rules themselves stay on
+ * refusals; this is a nudge, not a spec sheet.
+ */
+export function messageTotalNotice(used: number): string {
+  const amount = humanBytes(used).replace(/ MB$/, '');
+  return `This message: ${amount} of ${humanBytes(MAX_MESSAGE_ATTACH_BYTES)}.`;
 }
 
 /**
@@ -289,7 +307,7 @@ export async function taskAttachments(
     total += sent;
   }
 
-  return { task: out, images, documents, stored, rejected };
+  return { task: out, images, documents, stored, total, rejected };
 }
 
 /** sha256 of the raw bytes, lowercase hex: the check before a replay. */

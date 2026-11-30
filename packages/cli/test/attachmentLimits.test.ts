@@ -7,6 +7,7 @@ import type { ChatProvider, TurnRequest, TurnResponse } from '@applivity/plato-c
 import { MAX_MESSAGE_ATTACH_FILES, textCutNote } from '@applivity/plato-core';
 import {
   attachedNotice,
+  messageTotalNotice,
   taskAttachments,
   tooManyFilesSentence,
 } from '../src/attachments.js';
@@ -213,42 +214,97 @@ describe('the attachment limits', () => {
     mkdirSync(root);
     const path = join(dir, 'shot.png');
     writeFileSync(path, PNG);
-    const config: PlatoConfig = {
-      connections: [{ id: 'stub', kind: 'openai', baseUrl: 'http://localhost:1/v1' }],
-      model: 'stub:test-model',
-      team: 'solo',
-      mode: 'edit',
-      reasoning: 'off',
-      compactionThreshold: 0.8,
-      respectGitignore: false,
-    };
-    const provider: ChatProvider = {
-      id: 'openai',
-      async completeTurn(_request: TurnRequest): Promise<TurnResponse> {
-        return {
-          content: [{ type: 'text', text: 'Reply.' }],
-          usage: { inputTokens: 10, outputTokens: 5 },
-          stopReason: 'stop',
-        };
-      },
-    };
-    const active = new Session({
-      root,
-      config,
-      env: {
-        PLATO_CONFIG_DIR: join(dir, 'config'),
-        PLATO_DATA_DIR: join(dir, 'data'),
-        PLATO_HOME: join(dir, 'home'),
-        PLATO_DISABLE_KEYRING: '1',
-      },
-      provider,
-      fetchImpl: (async () => {
-        throw new Error('offline');
-      }) as unknown as typeof fetch,
-    });
+    const active = openSession(dir, root);
     await active.submit(`@${path} what is this?`);
     expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
       `Attached shot.png — ${PNG.length} bytes.`,
     );
   });
+
+  it('says how full the message is, once, when it is near the total', async () => {
+    const dir = tempDir('plato-limits-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const first = pdfFile(dir, 'first.pdf', 5 * 1024 * 1024);
+    const second = pdfFile(dir, 'second.pdf', 3_200_000);
+    const active = openSession(dir, root);
+    await active.submit(`@${first} @${second}`);
+    const lines = active
+      .getSnapshot()
+      .rows.map((row) => row.text)
+      .filter((text) => text.startsWith('This message:'));
+    expect(lines).toEqual(['This message: 8.1 of 10 MB.']);
+  });
+
+  it('counts the exact 80% mark as near the total', async () => {
+    const dir = tempDir('plato-limits-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const first = pdfFile(dir, 'first.pdf', 4 * 1024 * 1024);
+    const second = pdfFile(dir, 'second.pdf', 4 * 1024 * 1024);
+    const active = openSession(dir, root);
+    await active.submit(`@${first} @${second}`);
+    expect(
+      active
+        .getSnapshot()
+        .rows.map((row) => row.text)
+        .filter((text) => text.startsWith('This message:')),
+    ).toEqual(['This message: 8 of 10 MB.']);
+  });
+
+  it('says nothing about the total when the message is light', async () => {
+    const dir = tempDir('plato-limits-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const path = pdfFile(dir, 'small.pdf', 4 * 1024 * 1024);
+    const active = openSession(dir, root);
+    await active.submit(`@${path}`);
+    expect(
+      active
+        .getSnapshot()
+        .rows.map((row) => row.text)
+        .some((text) => text.startsWith('This message:')),
+    ).toBe(false);
+  });
+
+  it('names the used and total figures the way the founder asked', () => {
+    expect(messageTotalNotice(8_500_000)).toBe('This message: 8.1 of 10 MB.');
+  });
 });
+
+/** A session with a provider that answers at once, for the notice tests. */
+function openSession(dir: string, root: string): Session {
+  const config: PlatoConfig = {
+    connections: [{ id: 'stub', kind: 'openai', baseUrl: 'http://localhost:1/v1' }],
+    model: 'stub:test-model',
+    team: 'solo',
+    mode: 'edit',
+    reasoning: 'off',
+    compactionThreshold: 0.8,
+    respectGitignore: false,
+  };
+  const provider: ChatProvider = {
+    id: 'openai',
+    async completeTurn(_request: TurnRequest): Promise<TurnResponse> {
+      return {
+        content: [{ type: 'text', text: 'Reply.' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      };
+    },
+  };
+  return new Session({
+    root,
+    config,
+    env: {
+      PLATO_CONFIG_DIR: join(dir, 'config'),
+      PLATO_DATA_DIR: join(dir, 'data'),
+      PLATO_HOME: join(dir, 'home'),
+      PLATO_DISABLE_KEYRING: '1',
+    },
+    provider,
+    fetchImpl: (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch,
+  });
+}

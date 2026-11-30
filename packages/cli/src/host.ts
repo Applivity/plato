@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
 import {
   AgentBus,
+  MAX_MESSAGE_ATTACH_BYTES,
   RunController,
   TranscriptWriter,
   approvalHeading,
@@ -26,7 +27,13 @@ import {
   type WorkerEnv,
   toolWords,
 } from '@applivity/plato-core';
-import { MAX_IMAGE_BYTES, attachedNotice, taskAttachments } from './attachments.js';
+import {
+  MAX_IMAGE_BYTES,
+  MESSAGE_TOTAL_NOTICE_AT,
+  attachedNotice,
+  messageTotalNotice,
+  taskAttachments,
+} from './attachments.js';
 import type { StoredAttachment } from './compaction.js';
 import { type PlatoConfig } from './config.js';
 import {
@@ -509,6 +516,10 @@ export async function executeTask(
   }
   for (const attachment of attached.stored) {
     sink.notice(attachedNotice(attachment));
+  }
+  // Near the total, one quiet line — said once per message, after the files.
+  if (attached.total >= MAX_MESSAGE_ATTACH_BYTES * MESSAGE_TOTAL_NOTICE_AT) {
+    sink.notice(messageTotalNotice(attached.total));
   }
   if (attached.stored.length > 0) {
     sink.attached?.(attached.stored);
