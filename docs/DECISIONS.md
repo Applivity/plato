@@ -9475,3 +9475,55 @@ request in the conversation replays it.**
   and not built: an image attached in an ACP session is not replayed there.
   The round reuses the image block (D49n) and the host's image loading (D49o);
   neither was redesigned.
+
+## Attachment limits have one home, and a refusal is a sentence (2026-12-01)
+
+**D49fx — Every attachment limit lives once in core, the person sees the room
+left, and a file that does not fit is refused in a sentence that says why.**
+
+- **The round.** The attachments round made a file stay with the conversation;
+  this round makes the size of a message explicit and finite. One message may
+  carry **10 MB** of attachment bytes and **20 files**; a PDF may be **8 MB**;
+  a text file may be **1 MB**, of which **400,000 characters** are sent per
+  message. The constants sit in core's `runtime/attachments.ts` beside the
+  image cap, and a host or the CLI that declares one again is wrong. The
+  founder chose **one aggregate cap per message** (option A in the R&D), not a
+  separate cap for each kind.
+- **What the person sees.** The composer carries one quiet limits line and a
+  live total ("4.2 of 10 MB"), hidden until something is attached; every chip
+  shows its real size. A text file cut at the inclusion budget keeps the note
+  that names the cut, and that note repeats on every later turn.
+- **A refusal is a sentence.** It names the file, its size, the limit and the
+  way forward; the machine reason stays beside the sentence for the suite to
+  read, and the page prefers the sentence. In the terminal, a refused mention
+  still counts toward the 20, so the sentence reads "That is 21 files." The
+  check runs when a file is accepted and again at send, on the bytes re-read.
+- **PDFs are a capability, not a special case.** A PDF is accepted from the
+  picker, from a drop, from pasted bytes, or by `@path` in the terminal; it is
+  recognised by its `%PDF-` header, stored as a pointer with a digest,
+  replayed newest-one with the digest checked, and previewed by name and size
+  only. Core sends a native document block — a base64 source on the Anthropic
+  wire, a file part with a data URL and the file name on the OpenAI-compatible
+  wire. `DOCUMENT_TOKENS` is a documented flat **3,000-token guess** per PDF,
+  beside `IMAGE_TOKENS`. A model that cannot read PDFs raises
+  `DocumentsUnsupportedError`, whose message **is** the sentence a person
+  reads: "This model cannot read PDFs. Remove the PDF or switch models." It is
+  raised only when the request carried a PDF and a 400, 415 or 422 names a
+  content part, so an unrelated bad request is not mislabelled.
+- **Replay: five images and one PDF.** The founder asked for more image
+  replay; three was proposed first, and he agreed **five** on the reasoning
+  that the 10 MB message cap already bounds the wire and prompt caching
+  softens the cost. One PDF replays. An older image keeps its placeholder,
+  and a file that is gone or changed keeps its honest note.
+- **Why these numbers, from the providers (checked 2026-11-30 and 2026-12-01).**
+  Anthropic: 10 MB of base64 per image, 8,000 × 8,000 px, 100 or 600 images per
+  request, a 128 MB request, and above 20 images every image is held to
+  3,000 px. OpenAI: a 512 MB payload, 1,500 images, a 30,000-patch rejection.
+  Gemini: 20 MB of inline total and 3,600 images; **Gemini through the
+  compatible endpoint is inferred**, because that path does not publish its own
+  limits. Plato's message cap stays below every one of these, so Plato refuses
+  a message before a provider does.
+- **What is open.** Resize-before-send is the next attachment round — it is the
+  field norm and the cure for a refused 4K screenshot — and the replay count is
+  revisited after it. The flat `IMAGE_TOKENS` estimate undercounts a 4K image
+  by up to three times. ACP images remain their own ticket, not built.
