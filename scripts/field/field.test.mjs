@@ -3580,6 +3580,248 @@ describe('Plato field tests — real VS Code', function () {
   }
 
   /**
+   * Founder-directed (2026-12-01): a send leaves a RECEIPT in the sending
+   * window, in a real VS Code window.
+   *
+   * The relay was proven in two Visual Studio windows and two terminals, and in
+   * the host suites — never here. The person's side of it is the row: before
+   * this, the sending chat said nothing, so delivered, queued and refused all
+   * looked the same.
+   *
+   * Two chat tabs, made the way a person makes them: a run to give each tab a
+   * title, then a rename through the header chip to a fixed name — which also
+   * proves a rename reaches the registry. A lists the sessions (the list is the
+   * registry truth that `Relay B` is addressable), sends to `Relay B`; B's run
+   * answers `Relay A`. Then the rows are read from the REAL DOM:
+   *   - A: `To Relay B` + `delivered`, no session id on its face, the id on the
+   *     row's tooltip;
+   *   - B: `From Relay A` (it arrived) and `Reply to Relay A` (its answer);
+   *   - A: `Reply from Relay B` (the answer arrived);
+   *   - a second run in A: `Not delivered` + the sentence for a title that does
+   *     not exist.
+   *
+   * The stub picks a step by the prompt it belongs to (`match`), because three
+   * runs share one script and one cursor here.
+   */
+  if (only.length === 0 || only.includes(49)) {
+    it('case 49 — a send leaves a legible receipt in the sending window', async () => {
+      const TITLE_A = 'Relay A';
+      const TITLE_B = 'Relay B';
+      const PING = 'RELAY: check the parser';
+      const PONG = 'RELAY: the parser is fine';
+      const MISSING = 'Relay Nobody';
+
+      await setScript([
+        { match: 'RELAY: warm A', text: 'A is ready.' },
+        { match: 'RELAY: warm B', text: 'B is ready.' },
+        { match: 'RELAY: ask B', calls: [{ tool: 'list_sessions', args: {} }] },
+        {
+          match: 'RELAY: ask B',
+          calls: [{ tool: 'send_to_session', args: { to: TITLE_B, text: PING } }],
+        },
+        { match: 'RELAY: ask B', text: 'A: sent it.' },
+        {
+          match: PING,
+          calls: [{ tool: 'send_to_session', args: { to: TITLE_A, text: PONG } }],
+        },
+        { match: PING, text: 'B: replied.' },
+        { match: PONG, text: 'A: heard back.' },
+        {
+          match: 'RELAY: missing',
+          calls: [{ tool: 'send_to_session', args: { to: MISSING, text: 'RELAY: into the void' } }],
+        },
+        { match: 'RELAY: missing', text: 'A: that one failed.' },
+      ]);
+
+      /** The newest real agent turn whose task contains `prompt`. */
+      const turnFor = async (prompt) => {
+        const log = await stubLog();
+        const hits = log.log.filter((e) => {
+          if (Number(e.toolsOffered) <= 0) return false;
+          const texts = (e.userTexts || []).map(String).filter((t) => t.length > 0);
+          return String(texts[texts.length - 1] || '').includes(prompt);
+        });
+        return hits[hits.length - 1];
+      };
+      /** Every tool result the model was shown for turns whose task names `prompt`. */
+      const headsFor = async (prompt) => {
+        const log = await stubLog();
+        return log.log
+          .filter((e) => {
+            if (Number(e.toolsOffered) <= 0) return false;
+            const texts = (e.userTexts || []).map(String).filter((t) => t.length > 0);
+            return String(texts[texts.length - 1] || '').includes(prompt);
+          })
+          .flatMap((e) => (e.toolResults || []).map((r) => String(r.head || '')));
+      };
+      /** A run whose header task contains `needle`, started after `before`. */
+      const waitForRun = async (before, needle, timeoutMs = 120000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          for (const f of field.transcripts().filter((x) => !before.has(x))) {
+            const first = readFileSync(f, 'utf8').split('\n')[0] || '{}';
+            let task = '';
+            try {
+              task = String(JSON.parse(first).task || '');
+            } catch {
+              task = '';
+            }
+            if (task.includes(needle)) return f;
+          }
+          await field.driver.sleep(250);
+        }
+        throw new Error(`RECEIPT: no run appeared for "${needle}"`);
+      };
+      /** The message rows on screen, read from the real DOM (inside the frame). */
+      const rowsNow = async () =>
+        await field.driver.executeScript(`
+          return [...document.querySelectorAll('#log .msg')].map((r) => ({
+            cls: r.className,
+            who: ((r.querySelector('.who') || {}).textContent || '').trim(),
+            state: ((r.querySelector('.relay-state') || {}).textContent || '').trim(),
+            title: r.getAttribute('title') || '',
+            text: (r.textContent || '').trim(),
+          }));
+        `);
+      const shape = (rows) => JSON.stringify(rows.map((r) => [r.cls, r.who, r.state]));
+
+      // Tab A: a run gives it a title, then the chip renames it.
+      await field.newChat();
+      field.cardsSeen = [];
+      field.decisions = [];
+      await field.setMode('auto');
+      const warmA = await field.send('RELAY: warm A');
+      await field.waitRunTerminal(await waitForRun(warmA, 'RELAY: warm A'), 90000);
+      await field.renameChat(TITLE_A);
+
+      // Tab B, the same way.
+      await field.openNewTab();
+      await field.setMode('auto');
+      const warmB = await field.send('RELAY: warm B');
+      await field.waitRunTerminal(await waitForRun(warmB, 'RELAY: warm B'), 90000);
+      await field.renameChat(TITLE_B);
+
+      // Back to A, which asks its model to list the sessions and message B.
+      await field.webview.switchBack();
+      await field.activateTabByLabel(TITLE_A);
+      await field.switchToChatFrame();
+      const before = new Set(field.transcripts());
+      await field.send('RELAY: ask B');
+      const askRun = await waitForRun(before, 'RELAY: ask B');
+      await field.waitRunTerminal(askRun, 120000);
+      const pingRun = await waitForRun(before, PING, 120000);
+      await field.waitRunTerminal(pingRun, 120000);
+      const replyRun = await waitForRun(before, PONG, 120000);
+      await field.waitRunTerminal(replyRun, 120000);
+
+      // The registry truth, from the model's own tools: B is listed under the
+      // name the chip gave it, and the send reported delivered.
+      const heads = await headsFor('RELAY: ask B');
+      if (!heads.some((h) => h.includes(TITLE_B))) {
+        throw new Error(`REGISTRY: list_sessions did not name "${TITLE_B}": ${JSON.stringify(heads)}`);
+      }
+      if (!heads.some((h) => h.includes('delivered to'))) {
+        throw new Error(`RELAY: the send's result did not report delivery: ${JSON.stringify(heads)}`);
+      }
+      const inboundTurn = await turnFor(PING);
+      if (inboundTurn === undefined) {
+        throw new Error('RELAY: the stub has no record of B answering the message');
+      }
+
+      // A's own window: the receipt and the answer that came back.
+      const rowsA = await rowsNow();
+      const sentRow = rowsA.find((r) => r.cls.includes('out') && r.who === `To ${TITLE_B}`);
+      if (sentRow === undefined) {
+        throw new Error(`RECEIPT: A drew no "To ${TITLE_B}" row — rows: ${shape(rowsA)}`);
+      }
+      if (sentRow.state !== 'delivered') {
+        throw new Error(`RECEIPT: the sent row says "${sentRow.state}", not delivered`);
+      }
+      if (!sentRow.text.includes(PING)) {
+        throw new Error(`RECEIPT: the sent row does not carry the message ("${sentRow.text}")`);
+      }
+      if (/[0-9a-f]{8}/.test(sentRow.who)) {
+        throw new Error(`RECEIPT: the session id is on the face of the row ("${sentRow.who}")`);
+      }
+      if (!/^Session [0-9a-f]{8}$/.test(sentRow.title)) {
+        throw new Error(`RECEIPT: the row's tooltip is "${sentRow.title}", not the session id`);
+      }
+      const replyIn = rowsA.find((r) => r.cls.includes('in') && r.who === `Reply from ${TITLE_B}`);
+      if (replyIn === undefined) {
+        throw new Error(`RECEIPT: A drew no "Reply from ${TITLE_B}" row — rows: ${shape(rowsA)}`);
+      }
+
+      // B's own window: the message arrived, and its answer is labelled a reply.
+      await field.webview.switchBack();
+      await field.activateTabByLabel(TITLE_B);
+      await field.switchToChatFrame();
+      const rowsB = await rowsNow();
+      if (rowsB.find((r) => r.cls.includes('in') && r.who === `From ${TITLE_A}`) === undefined) {
+        throw new Error(`RELAY: B drew no "From ${TITLE_A}" row — rows: ${shape(rowsB)}`);
+      }
+      const replyOut = rowsB.find((r) => r.cls.includes('out') && r.who === `Reply to ${TITLE_A}`);
+      if (replyOut === undefined) {
+        throw new Error(`RELAY: B drew no "Reply to ${TITLE_A}" row — rows: ${shape(rowsB)}`);
+      }
+      await field.shot('case-49-relay-b');
+
+      // A second run in A: a title nobody holds. The row says so, in words.
+      await field.webview.switchBack();
+      await field.activateTabByLabel(TITLE_A);
+      await field.switchToChatFrame();
+      const missingBefore = new Set(field.transcripts());
+      await field.send('RELAY: missing');
+      await field.waitRunTerminal(
+        await waitForRun(missingBefore, 'RELAY: missing'),
+        90000,
+      );
+      const rowsA2 = await rowsNow();
+      const failed = rowsA2.find((r) => r.cls.includes('out') && r.who === 'Not delivered');
+      if (failed === undefined) {
+        throw new Error(`RECEIPT: the failed send drew no "Not delivered" row — rows: ${shape(rowsA2)}`);
+      }
+      if (failed.state !== 'failed') {
+        throw new Error(`RECEIPT: the failed row's state is "${failed.state}", not failed`);
+      }
+      if (!failed.text.includes(`no live session matches "${MISSING}"`)) {
+        throw new Error(`RECEIPT: the failed row does not carry the reason ("${failed.text}")`);
+      }
+      if (failed.title !== '') {
+        throw new Error('RECEIPT: a failed send carries a session tooltip it has no session for');
+      }
+      // The chat scrolled to the bottom with the latest run; bring each receipt
+      // into view before the shot, or the screenshot is evidence of the
+      // composer and not of the row it is meant to show.
+      await field.driver.executeScript(`
+        const rows = [...document.querySelectorAll('#log .msg.out')];
+        if (rows[0]) rows[0].scrollIntoView({ block: 'center' });
+      `);
+      await field.driver.sleep(400);
+      await field.shot('case-49-relay-a');
+      await field.driver.executeScript(`
+        const rows = [...document.querySelectorAll('#log .msg.out')];
+        if (rows[rows.length - 1]) rows[rows.length - 1].scrollIntoView({ block: 'center' });
+      `);
+      await field.driver.sleep(400);
+      await field.shot('case-49-relay-a-failed');
+
+      MANIFEST.push({
+        case: 49,
+        run: 1,
+        mode: 'auto',
+        orchestration: 'solo',
+        title: 'A send leaves a receipt in the sending window: To/Reply to, delivered/queued/failed, no id on its face',
+        transcript: askRun,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log(
+        `  case 49: A drew "To ${TITLE_B}" delivered (tooltip ${sentRow.title}) and "Reply from ${TITLE_B}"; B drew both sides; a missing title drew Not delivered`,
+      );
+    });
+  }
+
+  /**
    * D49at: the manifest is written even when a case FAILS — mocha runs `after`
    * either way — so a failing acceptance run still reports which clauses passed
    * and which did not, rather than reporting nothing at all.

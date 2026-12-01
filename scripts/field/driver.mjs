@@ -1166,6 +1166,47 @@ export class Field {
       .trim();
   }
 
+  /**
+   * Renames the conversation through the header chip, the way a person does.
+   *
+   * The chip exists only once the chat has a title (D40b), so a case must run a
+   * turn before it renames; an untitled chat throws with that reason instead of
+   * timing out on a hidden element. The rename reaches BOTH things a second
+   * window addresses this chat by — the tab label and the live registry — so
+   * the label is waited for, and the caller can rely on both. Leaves the driver
+   * inside the chat frame.
+   */
+  async renameChat(title, timeoutMs = 15000) {
+    const chip = await this.driver.executeScript(`
+      const el = document.getElementById('chatTitle');
+      const text = document.getElementById('chatTitleText');
+      return { hidden: el ? el.hidden : true,
+               text: text ? text.textContent.trim() : '' };
+    `);
+    if (chip.hidden) {
+      throw new Error('the title chip is hidden — this chat has no title to rename yet');
+    }
+    await this.clickElement(await this.driver.findElement(By.css('#chatTitle')));
+    // Opening the editor selects the old title, so typing replaces it.
+    const input = await this.driver.findElement(By.id('chatTitleInput'));
+    await input.sendKeys(title, Key.ENTER);
+    await this.driver.sleep(500);
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      await this.webview.switchBack();
+      const label = await this.activeEditorLabel().catch(() => '');
+      if (label.includes(title)) {
+        await this.switchToChatFrame();
+        return chip.text;
+      }
+      await this.driver.sleep(300);
+      await this.switchToChatFrame();
+    }
+    throw new Error(
+      `renaming to "${title}" did not reach the tab label (it read "${chip.text}")`,
+    );
+  }
+
   /** Waits until the active editor is no longer `from`. Top level only. */
   async waitForActiveLabelChange(from, timeoutMs = 5000) {
     const started = Date.now();
