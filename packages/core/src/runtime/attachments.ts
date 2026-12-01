@@ -351,10 +351,10 @@ export type ImageProbe =
  * D49dj: check an image WITHOUT reading it whole.
  *
  * A thumbnail is shown by the webview from a resource URI, so the bytes never
- * need to cross the message channel. Reading a 3 MB screenshot just to sniff
+ * need to cross the message channel. Reading a screenshot whole just to sniff
  * its first bytes would do that work on every render; this reads the header
- * only. The size comes from `stat`, so the cap is still the same 3 MB the
- * picker uses.
+ * only. The size comes from `stat`, so the cap is still the same source cap
+ * the picker uses.
  */
 export async function probeImageFile(
   abs: string,

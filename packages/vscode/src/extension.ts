@@ -3866,7 +3866,7 @@ class ChatHost {
   /**
    * D49dj: answer the page's question about paths it rendered. A thumbnail is
    * offered only for an image INSIDE the workspace — that is what a webview
-   * resource root can serve, and it is what the 3 MB probe guards. Everywhere
+   * resource root can serve, and it is what the image probe guards. Everywhere
    * else the path stays a link, and clicking it still opens the file.
    */
   private async sendPathInfo(paths: string[]): Promise<void> {
