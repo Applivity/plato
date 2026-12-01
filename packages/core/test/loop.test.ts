@@ -2812,6 +2812,18 @@ describe('live sessions in the loop (D49cq)', () => {
     expect([...results].join(' ')).toContain('aaaa1111');
   });
 
+  it('shows each session folder in the list_sessions output', async () => {
+    // Two windows can publish the same name; the folder is the other fact that
+    // tells a person or a model which session is which.
+    const results = new Set<string>();
+    const rec = recorder();
+    const p = caller('list_sessions', {}, 1, (request) =>
+      collect(request, new Set<string>(), results),
+    );
+    await runAgentLoop({ ...BASE, provider: p, sessions: rec.sessions });
+    expect([...results].join('\n')).toContain('folder: /tmp/project');
+  });
+
   it('hides send_to_session when a session-origin run has no sender to reply to', async () => {
     const names = new Set<string>();
     const results = new Set<string>();

@@ -58,6 +58,13 @@ export const HEARTBEAT_MS = 10_000;
 export const STALE_AFTER_MS = 30_000;
 
 /**
+ * Longest name the registry publishes. `describe().name` is ≤ 60 chars in
+ * practice; when a clash forces a uniqueness suffix, the base is trimmed so
+ * the whole name still fits here rather than the suffix being cut.
+ */
+export const MAX_PUBLISHED_NAME_CHARS = 60;
+
+/**
  * What the host knows about itself; called at registration and on every
  * `refresh()`. Close does not call it — the entry is being deleted, not updated.
  */
@@ -560,10 +567,46 @@ export async function createLiveSession(
   const endpoint = endpointFor(platform, dir, id);
   const started = new Date().toISOString();
 
+  /**
+   * The name this session publishes (D49cq, amended): `describe().name` while
+   * no other entry in the live dir has it, otherwise `<name> (<first 4 of this
+   * id>)`, so two windows whose chat is both called "Plato 2" stay
+   * distinguishable and `send` can address either one. The scan READS the
+   * entries and never probes for liveness, so a stale entry may keep its
+   * suffix; that is harmless and cheap. It always starts from `describe().name`
+   * and is recomputed on every write of the entry, so a suffix never stacks.
+   * The host's own display keeps `describe().name`; only the registry entry
+   * and what peers read carry the suffix.
+   */
+  const publishName = (raw: string): string => {
+    const lower = raw.toLowerCase();
+    let taken = false;
+    try {
+      for (const file of readdirSync(dir)) {
+        if (!file.endsWith('.json')) continue;
+        const other = readEntry(join(dir, file));
+        if (other === null || other.id === id) continue;
+        if (other.name.toLowerCase() === lower) {
+          taken = true;
+          break;
+        }
+      }
+    } catch {
+      // An unreadable registry cannot prove a clash. The plain name is the
+      // best answer, and resolvePeer still refuses a genuinely shared one.
+    }
+    if (!taken) return raw;
+    const suffix = ` (${id.slice(0, 4)})`;
+    return `${raw.slice(0, MAX_PUBLISHED_NAME_CHARS - suffix.length).trimEnd()}${suffix}`;
+  };
+
+  /** Replaced with the collision-free name each time the entry is written. */
+  let published = description.name;
+
   const entry = (): Entry => ({
     v: PROTOCOL_VERSION,
     id,
-    name: description.name,
+    name: published,
     summary: description.summary,
     host: options.host,
     pid: process.pid,
@@ -601,7 +644,7 @@ export async function createLiveSession(
           }
           stage = 'message';
           from = frame.from;
-          socket.write(`${JSON.stringify({ type: 'welcome', v: PROTOCOL_VERSION, id, name: description.name })}\n`);
+          socket.write(`${JSON.stringify({ type: 'welcome', v: PROTOCOL_VERSION, id, name: published })}\n`);
           return;
         }
         if (from === null || !isWireMessage(frame)) {
@@ -650,6 +693,7 @@ export async function createLiveSession(
   server.unref();
 
   const path = join(dir, `${id}.json`);
+  published = publishName(description.name);
   try {
     createEntry(dir, entry());
   } catch (error) {
@@ -756,7 +800,9 @@ export async function createLiveSession(
     if (text.trim().length === 0) return { ok: false, reason: 'empty' };
     if (text.length > MAX_MESSAGE_CHARS) return { ok: false, reason: 'too-long' };
 
-    const ownName = description.name.toLowerCase();
+    // The published name is what peers read, so it is what "self" means; the
+    // plain name may now belong to another session that got it first.
+    const ownName = published.toLowerCase();
     if (to.trim().toLowerCase() === id || to.trim().toLowerCase() === ownName) {
       return { ok: false, reason: 'self' };
     }
@@ -772,7 +818,7 @@ export async function createLiveSession(
     const ack = await deliver(
       entryNow,
       text,
-      { id, name: description.name, host: options.host },
+      { id, name: published, host: options.host },
       sendOptions?.reply === true,
     );
     if (ack.status === 'accepted' || ack.status === 'queued') {
@@ -805,6 +851,7 @@ export async function createLiveSession(
     if (closed) return;
     try {
       description = options.describe();
+      published = publishName(description.name);
       writeEntry(dir, entry());
     } catch {
       // A host that cannot describe itself keeps its last published state.

@@ -18,6 +18,7 @@ import {
   INBOUND_MARKER,
   REPLY_MARKER,
   MAX_MESSAGE_CHARS,
+  MAX_PUBLISHED_NAME_CHARS,
   type InboundMessage,
   type LiveSession,
   type ReceiveResult,
@@ -198,12 +199,14 @@ describe('the live registry (D49cq)', () => {
     });
   });
 
-  it('refuses a shared name and accepts the id instead', async () => {
+  it('refuses an ambiguous prefix and accepts the id instead', async () => {
     const home = await tempHome();
     const a = await startLive({ home, name: 'A' });
     const b = await startLive({ home, name: 'Same' });
     const c = await startLive({ home, name: 'Same' });
-    const ambiguous = await a.live.send('Same', 'hello');
+    // The two published names are no longer identical ("Same" and a suffixed
+    // one), so a prefix both still start with is the ambiguous case now.
+    const ambiguous = await a.live.send('Sam', 'hello');
     expect(ambiguous).toMatchObject({ ok: false, reason: 'ambiguous' });
     if (!ambiguous.ok) {
       expect(ambiguous.detail).toContain(b.live.id);
@@ -348,5 +351,98 @@ describe('the live registry (D49cq)', () => {
     socket.write(`${'x'.repeat(20_000)}\n`);
     await closed;
     expect(b.received).toHaveLength(0);
+  });
+});
+
+/**
+ * Founder-reported: the hosts' `fallbackName()` is per-process, so the first
+ * chat in every window is published as the same name ("Plato 2"). Two windows
+ * then made each other ambiguous, and `send` refused every message to both.
+ * The published name is now unique across the live entries.
+ */
+describe('unique published names', () => {
+  it('keeps the plain name when no other live session has it', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    expect(entryOf(home, a.live.id)['name']).toBe('Plato 2');
+  });
+
+  it('publishes a suffixed name for a session that repeats another one', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    const b = await startLive({ home, name: 'Plato 2' });
+    const bName = `Plato 2 (${b.live.id.slice(0, 4)})`;
+    expect(entryOf(home, a.live.id)['name']).toBe('Plato 2');
+    expect(entryOf(home, b.live.id)['name']).toBe(bName);
+    // Peers read the published names; the host's own display keeps describe().
+    expect((await b.live.list()).map((peer) => peer.name)).toEqual(['Plato 2']);
+    expect((await a.live.list()).map((peer) => peer.name)).toEqual([bName]);
+    expect(b.live.name).toBe('Plato 2');
+  });
+
+  it('resolves a suffixed name through send, and the plain name still works', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    const b = await startLive({ home, name: 'Plato 2' });
+    const bName = `Plato 2 (${b.live.id.slice(0, 4)})`;
+    expect(await a.live.send(bName, 'hello')).toMatchObject({ ok: true, status: 'accepted' });
+    expect(b.received.map((message) => message.from.name)).toEqual(['Plato 2']);
+    // The session that kept the plain name is still addressed by it.
+    expect(await b.live.send('Plato 2', 'reply')).toMatchObject({ ok: true });
+    expect(a.received.map((message) => message.from.name)).toEqual([bName]);
+  });
+
+  it('gives a third session with the same name its own distinct suffix', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    const b = await startLive({ home, name: 'Plato 2' });
+    const c = await startLive({ home, name: 'Plato 2' });
+    const names = [a, b, c].map((session) => entryOf(home, session.live.id)['name']);
+    expect(names).toEqual([
+      'Plato 2',
+      `Plato 2 (${b.live.id.slice(0, 4)})`,
+      `Plato 2 (${c.live.id.slice(0, 4)})`,
+    ]);
+  });
+
+  it('recomputes the name on refresh, and never stacks a second suffix', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    expect(entryOf(home, a.live.id)['name']).toBe('Plato 2');
+    // An entry that appeared after registration: two windows that registered
+    // in the same instant, or one this session never saw.
+    writeFileSync(
+      join(home, 'live', 'f00dcafe.json'),
+      JSON.stringify({
+        v: 1,
+        id: 'f00dcafe',
+        name: 'Plato 2',
+        summary: 'other window',
+        host: 'cli',
+        pid: 999999,
+        cwd: '/tmp',
+        started: '2026-01-01T00:00:00.000Z',
+        busy: false,
+        endpoint: join(home, 'live', 'f00dcafe.sock'),
+        token: 'not-a-token',
+        version: '0.0.0',
+      }),
+      { mode: 0o600 },
+    );
+    const suffixed = `Plato 2 (${a.live.id.slice(0, 4)})`;
+    a.live.refresh();
+    expect(entryOf(home, a.live.id)['name']).toBe(suffixed);
+    a.live.refresh();
+    expect(entryOf(home, a.live.id)['name']).toBe(suffixed);
+  });
+
+  it('trims a long base rather than cutting the suffix', async () => {
+    const home = await tempHome();
+    const base = 'B'.repeat(80);
+    await startLive({ home, name: base });
+    const b = await startLive({ home, name: base });
+    const name = entryOf(home, b.live.id)['name'] as string;
+    expect(name).toBe(`${'B'.repeat(53)} (${b.live.id.slice(0, 4)})`);
+    expect(name).toHaveLength(MAX_PUBLISHED_NAME_CHARS);
   });
 });

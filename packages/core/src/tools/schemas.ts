@@ -43,7 +43,7 @@ function listSessionsTool(): CanonicalTool {
   return {
     name: 'list_sessions',
     description:
-      'List the other Plato sessions running on this machine — terminal, VS Code windows, and Visual Studio windows. Each entry has an id, a name, the host, whether it is busy, and a short summary of what it is working on. Use it when another session may already hold what this task needs, then send that session one message with send_to_session.',
+      'List the other Plato sessions running on this machine — terminal, VS Code windows, and Visual Studio windows. Each entry has an id, a name, the host, whether it is busy, the folder it works in, and a short summary of what it is working on. Use it when another session may already hold what this task needs, then send that session one message with send_to_session.',
     parameters: { type: 'object', properties: {} },
   };
 }

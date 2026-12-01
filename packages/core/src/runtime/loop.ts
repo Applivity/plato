@@ -1659,7 +1659,7 @@ async function runLoop(
                   (peer, index) =>
                     `${index + 1}. ${peer.id}  ${peer.name}  ${peer.host}  ${
                       peer.busy ? 'busy' : 'idle'
-                    }\n   ${peer.summary}`,
+                    }\n   ${peer.summary}\n   folder: ${peer.cwd}`,
                 )
                 .join('\n'),
             };
