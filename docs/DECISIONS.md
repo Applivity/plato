@@ -9660,8 +9660,12 @@ makes the next occurrence visible instead of silent.
   final registry shows two distinct sessions. In the terminal on the Mac, with
   the founder's real model and two real sessions, both directions of the
   exchange pass, `/title` survives a resume, and the two refusal sentences read
-  as written. Suites: core 1,134 passed with 1 skipped; CLI 448; VS Code 11
-  files; Visual Studio 24 files.
+  as written. In a real VS Code window, field case 49 is the permanent witness:
+  two tabs renamed to `Relay A` and `Relay B` exchange a message and a reply,
+  and a send to a missing name draws its refusal. It is red on 0.31.12, where
+  the sent row did not exist, and green on the packaged 0.31.15, and the field
+  suite is now 47 cases in 64 runs. Suites: core 1,134 passed with 1 skipped;
+  CLI 448; VS Code 11 files; Visual Studio 24 files.
 - **The commits.** Core `c9b87922` and `a9605d0e`; VS Code `242c3398`
   (0.31.14) and `e08f1257` (0.31.15); CLI `6b694368` (0.5.10), `a3f445ae`
   (0.5.11) and `a69f16e0` (0.5.12); Visual Studio `1e6d20b0` (the three-window
