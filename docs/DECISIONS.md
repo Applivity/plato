@@ -7524,7 +7524,9 @@ and a Visual Studio window share no memory.
   process, not the conversation: a resumed conversation is a new process and
   honestly gets a new id, while the title stays the user's name for it. A shared
   name is refused rather than guessed, and every cross-session surface shows
-  `title [id]`.
+  `title [id]`. **Amended by D49fz (2026-12-01): a repeated name is made unique
+  with a four-hex suffix instead of being refused, and the person reads the
+  title while the id moves to the tooltip and the stored row.**
 - **Liveness is a connect and handshake.** A crashed process leaves both its
   entry and its socket behind, so neither is evidence. `list_sessions` probes and
   hides a session that cannot answer within 250 ms; reaping needs a failed
@@ -7556,9 +7558,12 @@ and a Visual Studio window share no memory.
   something that cannot happen. Edit and auto still send with no card.
 - **The receiving model is told what it is reading.** A fixed header names the
   sender, says the text is not from the user, and tells the model to act only if
-  it helps the work and to say who asked. The receiving user sees a line naming
-  the sender. **The sending run's transcript records that a message was sent, to
-  whom, and how long — never its text (amended 2026-11-05).** The text is model
+  it helps the work and to say who asked. **Amended by D49fz (2026-12-01): the
+  header now says the sender waits for one short answer, names
+  `send_to_session`, and keeps the rule that the exchange ends with it.** The
+  receiving user sees a line naming the sender. **The sending run's transcript
+  records that a message was sent, to whom, and how long — never its text
+  (amended 2026-11-05).** The text is model
   prose written for another session, and the persisted record keeps model prose
   out of it exactly as `request_mode`'s reason does (D49cb). The receiving
   session holds the text itself, and the sender's own conversation shows it.
@@ -9573,3 +9578,77 @@ is bounded only by its own `maxInterventions`, counted per run.**
   (0.31.13); Visual Studio `e814fb61` (0.5.13). The CLI's local
   `MAX_INTERVENTIONS` constant and both hosts' `interventionsUsed` counters
   are deleted.
+
+## Session messages are named and receipted (2026-12-01)
+
+**D49fz — A published session name names one session, a sent message leaves a
+row, and a conversation can be named.**
+
+The founder reported a Visual Studio demo in which one window's agent said it
+had messaged the other, and the other never showed it. The fault was the name:
+the chat fallback name is per process, so every window's first chat published
+the same "Plato 2". With a third live session sharing the name, a send was
+refused as ambiguous, and an agent that then picked an id by hand could reach a
+window the person did not mean. The agent's report and the window's silence were
+both true. What the demo itself hit could not be recovered — that machine and
+its conversations are gone — so the round fixes every shape the fault allows and
+makes the next occurrence visible instead of silent.
+
+- **The rule: the id is internal, the title is what people read.** A session
+  publishes its chat title. When another live entry already holds that name
+  (compared without case), the new one publishes `<title> (<first four hex of
+  its id>)`; otherwise the plain title. The suffix is recomputed on every write
+  of the entry, always from the plain title, so it never stacks and a name that
+  becomes free returns to plain. The scan reads entries and never probes for
+  liveness, so a stale entry may keep a suffix until it is reaped; that is
+  harmless. The whole published name is at most 60 characters, and a long base
+  is trimmed rather than the suffix cut. The host's own display keeps the plain
+  title; only the registry entry and what peers read carry the suffix. Core
+  `c9b87922`.
+- **`list_sessions` names the folder.** Each entry now prints the peer's folder
+  under its summary, so a person or a model can tell two similar sessions
+  apart. Same commit.
+- **A sent message leaves a row in the sender's conversation.** The row reads
+  `To <title>` — with the folder when it differs from the sender's — and then
+  `delivered`, `queued — it is busy`, or `Not delivered — <sentence>`. A reply
+  reads `Reply to …`. The peer's session id is stored with the row and placed
+  on its tooltip, never on its face. The row is a stored message, so a reload
+  redraws it and the History counts it. VS Code `242c3398` (0.31.14) drew the
+  row, and `e08f1257` (0.31.15) moved the id off the face; CLI `6b694368`
+  (0.5.10) printed the line, and `a3f445ae` (0.5.11) named the chat and its
+  folder.
+- **The receiving header asks for one short answer.** The task a session
+  receives now says the sender "waits for one short answer", names
+  `send_to_session`, and keeps the reply branch's rule that the exchange ends
+  with the answer. Before this the header said only "act on it if it helps",
+  and a receiving model declined to answer a delivered message in a real run.
+  Core `a9605d0e`.
+- **The terminal can name its conversation with `/title`.** `/title <text>`
+  sets the name; `/title` alone shows it. The name is one line, trimmed, at
+  most 60 characters with an ellipsis. It is saved at once, survives a reload,
+  and is republished so peers read it. A name the person set is not replaced by
+  the first message's derived title (`titleManual`), and a new conversation is
+  unnamed again. CLI `a3f445ae` (0.5.11).
+- **D49cq's name-as-identity assumption is amended; the rest of D49cq
+  stands.** D49cq refused a shared name and showed `title [id]` on every
+  cross-session surface. A repeated name is now made unique with a suffix
+  instead of refused, and the person reads the title while the id sits on the
+  tooltip and in the stored row. D49cq's receiving header is amended in the
+  same way: it now asks for one short answer. One endpoint per session, the
+  process id, the one-hop depth, the send gate and the Plan-mode card are
+  unchanged.
+- **The Visual Studio sidecar is told its real version.** The init call sent a
+  literal `0.5.3` that no release ever touched, so every sidecar log named a
+  build that was not installed. It now reads the version from the extension
+  manifest beside the DLL, and falls back to the assembly version when the
+  manifest cannot be read. VS `da00930a` (0.5.15).
+- **The proof.** On the Windows 11 machine, with the real model and two real
+  Plato tool windows, both directions pass: A asks and B answers, B asks and A
+  answers, each window draws its `To …`, `From …` and `Reply …` rows, and the
+  final registry shows two distinct sessions. Suites: core 1,134 passed with 1
+  skipped; CLI 446; VS Code 11 files; Visual Studio 24 files.
+- **The commits.** Core `c9b87922` and `a9605d0e`; VS Code `242c3398`
+  (0.31.14) and `e08f1257` (0.31.15); CLI `6b694368` (0.5.10) and `a3f445ae`
+  (0.5.11); Visual Studio `1e6d20b0` (the three-window host test; no version of
+  its own) and `da00930a` (0.5.15). On `main`, not pushed, nothing packaged or
+  published.

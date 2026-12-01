@@ -45,11 +45,13 @@ it like any tab. It is called **Plato** until its first conversation is titled.
 ## Chats can message each other
 
 A chat can send a message to another open chat — by name, or by finding it from
-what it is working on. The chat that receives it shows who asked: it starts work
-if it is idle, and waits its turn if a run is already going. A chat that was
-started by such a message cannot pass one on, so two agents cannot talk in a
-loop. In Plan mode, sending asks you first, on a card that names the target and
-shows the text.
+what it is working on. Two chats with the same title are told apart by a short
+suffix on the name. The chat that sent draws a row naming the chat it reached
+and saying whether the message was delivered, queued behind a run, or refused.
+The chat that receives it shows who asked: it starts work if it is idle, and
+waits its turn if a run is already going. A chat that was started by such a
+message cannot pass one on, so two agents cannot talk in a loop. In Plan mode,
+sending asks you first, on a card that names the target and shows the text.
 
 ## Install
 

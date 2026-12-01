@@ -81,6 +81,8 @@ runtime use local stdio only: there is no HTTP server and no network port.
 - Saves one transcript per task in `~/.plato/runs/`. Old transcripts are
   compressed after 15 days and can be deleted from History.
 - Attaches images to a message.
+- Sends a message from one window to another; the sending window shows the chat
+  it reached and whether the message arrived.
 
 Prompts go to the model provider you configure. A local model is possible; it
 is not the default.

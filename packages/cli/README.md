@@ -181,7 +181,7 @@ In the interactive terminal:
 | `Ctrl+C` | stop the run; at the prompt, press twice to exit |
 | `↑` / `↓` | prompt history |
 
-Slash commands: `/mode`, `/model`, `/team`, `/gitignore`, `/compact`,
+Slash commands: `/mode`, `/model`, `/team`, `/gitignore`, `/compact`, `/title`,
 `/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`, `/help`,
 `/exit`.
 
@@ -389,10 +389,16 @@ show them and let you answer them.
 
 Sessions running on this machine can see each other and exchange one message.
 Ask Plato to list them — each entry names the session, the host it runs in,
-whether it is busy, and what it is working on — then ask it to send one a
-message. The receiving session shows who asked and starts work if it is idle. A
+whether it is busy, the folder it works in, and what it is working on — then ask
+it to send one a message. A sent message leaves a line in the sender's
+conversation naming the chat it went to and whether it was delivered, queued or
+refused. The receiving session shows who asked and starts work if it is idle. A
 session that was started by an incoming message cannot send one onward, and a
 Plan-mode session asks before it sends.
+
+A conversation's name is its title, which `/title` sets. If two conversations
+have the same title, the list adds four characters of the session id to tell
+them apart.
 
 ## Commands
 
