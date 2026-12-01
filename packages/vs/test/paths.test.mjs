@@ -44,7 +44,9 @@ mkdirSync(join(ROOT, 'shots'), { recursive: true });
 writeFileSync(join(ROOT, 'shots', 'My Screenshot.png'), PNG);
 writeFileSync(join(ROOT, 'notes.txt'), 'a note\n', 'utf8');
 writeFileSync(join(ROOT, '.env'), 'SECRET=1\n', 'utf8');
-writeFileSync(join(ROOT, 'huge.png'), Buffer.concat([PNG, Buffer.alloc(3 * 1024 * 1024)]));
+// The image cap is 20 MB since the image round (2026-12-01): a file over it is
+// still refused by size, and the refusal names that size.
+writeFileSync(join(ROOT, 'huge.png'), Buffer.concat([PNG, Buffer.alloc(21 * 1024 * 1024)]));
 
 /* ---- the pasted folder: one old file to sweep, one fresh file to keep ----- */
 mkdirSync(PASTED, { recursive: true });
@@ -193,7 +195,11 @@ try {
   assert.equal(ok.size, PNG.length, 'its raw size is reported');
   const why = (p) => (attached.rejected.find((r) => r.path === p) || {}).error;
   assert.match(why('.env') || '', /secret deny-list/, 'a secret is refused by name');
-  assert.match(why('huge.png') || '', /over the 3 MB limit/, 'an oversized image says its size');
+  assert.equal(
+    why('huge.png'),
+    'this image is 21 MB; the limit for one image is 20 MB',
+    'an oversized image is refused in core’s sentence, with its size and the limit',
+  );
   assert.match(
     why('shots/gone.png') || '',
     /ENOENT/,

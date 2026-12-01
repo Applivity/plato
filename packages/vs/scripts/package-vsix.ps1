@@ -48,8 +48,18 @@ if ($LASTEXITCODE -ne 0) { throw "gen-defaults failed" }
 & $Node (Join-Path $VsRoot "esbuild.mjs")
 if ($LASTEXITCODE -ne 0) { throw "esbuild failed" }
 
-Write-Host "== stage plato-host.cjs =="
+Write-Host "== stage plato-host.cjs and the codec wasm files =="
 Copy-Item (Join-Path $VsRoot "dist\plato-host.cjs") (Join-Path $Sidecar "plato-host.cjs") -Force
+# The sidecar bundle cannot resolve the codec packages from a VSIX, so the
+# seven wasm files travel beside it (image round, 2026-12-01). The staged
+# folder is `sidecar\dist\wasm`, which is what host/entry.ts names at start.
+$WasmStage = Join-Path $Sidecar "dist\wasm"
+if (Test-Path $WasmStage) { Remove-Item $WasmStage -Recurse -Force }
+New-Item $WasmStage -ItemType Directory -Force | Out-Null
+Copy-Item (Join-Path $VsRoot "dist\wasm\*") $WasmStage -Force
+if ((Get-ChildItem $WasmStage -Filter *.wasm).Count -ne 7) {
+    throw "expected 7 codec wasm files in $WasmStage"
+}
 
 Write-Host "== build the VSIX =="
 # /restore matters: without it an incremental tree keeps the package versions
