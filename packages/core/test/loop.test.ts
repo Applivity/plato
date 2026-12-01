@@ -3228,7 +3228,12 @@ describe('read_image reaches the model, never the record (D49cd)', () => {
     expect(kinds).toContain('tool_result');
     expect(kinds).toContain('image');
     const image = userTurn!.content.find((b) => b.type === 'image');
-    expect(image).toMatchObject({ type: 'image', mime: 'image/png', data: B64 });
+    expect(image).toMatchObject({ type: 'image', mime: 'image/png' });
+    // 2026-12-01: read_image normalises and carries the sent dimensions. A
+    // clean 1x1 PNG needs no transform, so its bytes pass through exactly;
+    // stripping and resizing are pinned in imageNormalise.test.ts.
+    expect(image).toMatchObject({ width: 1, height: 1 });
+    expect(image && 'data' in image ? image.data : '').toBe(B64);
 
     // The hard rule: nothing written to the record may carry the bytes. Asserted
     // on the captured event stream, not by reading the code.

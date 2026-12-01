@@ -10,7 +10,7 @@
  * `media_type` that disagrees with the content, and a lying extension is the
  * easiest possible way to send one.
  */
-import { open, readdir, readFile, stat, unlink } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveInRoot } from '../security/paths.js';
 import { isSecretPath } from '../security/secrets.js';
@@ -66,14 +66,46 @@ export function sniffImageMime(buf: Buffer): ImageMime | null {
   return null;
 }
 
-/** Extensions we will even attempt to load as an image. */
+/**
+ * Extensions we will even attempt to load as an image.
+ *
+ * `heic`/`heif` are here so a terminal mention or a picker ROUTES the file to
+ * the image path, where it is refused with a sentence that names the format.
+ * Without them the bytes would go down the text path and the person would read
+ * mojibake instead of "save it as JPEG".
+ */
 export const IMAGE_EXTENSIONS: readonly string[] = [
   'png',
   'jpg',
   'jpeg',
   'webp',
   'gif',
+  'heic',
+  'heif',
 ];
+
+/** The HEIC/HEIF brands an iPhone or a camera writes in the ftyp box. */
+const HEIC_BRANDS = new Set([
+  'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1',
+]);
+
+/**
+ * Whether these bytes are a HEIC/HEIF image (2026-12-01).
+ *
+ * One home: the attach loader uses it to refuse with a useful sentence BEFORE
+ * the generic sniff, and the normaliser uses it for the same reason. The bytes
+ * decide — a JPEG named `.heic` is a JPEG.
+ */
+export function looksLikeHeic(bytes: Buffer): boolean {
+  if (bytes.length < 12) return false;
+  if (bytes.subarray(4, 8).toString('latin1') !== 'ftyp') return false;
+  return HEIC_BRANDS.has(bytes.subarray(8, 12).toString('latin1'));
+}
+
+/** The one sentence a HEIC gets, wherever it is refused. */
+export function heicNotReadableReason(): string {
+  return 'this is a HEIC photo, which Plato cannot read; save it as JPEG and attach that';
+}
 
 /**
  * The NAME says "try as an image"; the bytes decide whether it is one.
@@ -90,10 +122,39 @@ export function looksLikeImage(rel: string): boolean {
 }
 
 /**
- * The raw-byte cap for one image, shared by the attach picker and `read_image`
- * so the tool cannot admit what the picker refuses (or the reverse).
+ * The SOURCE-byte cap for one image, shared by the attach picker and
+ * `read_image` so the tool cannot admit what the picker refuses (or the
+ * reverse).
+ *
+ * 2026-12-01 (image round): 20 MB, and deliberately not a user-facing wire
+ * limit any more. Every image is normalised before it is sent (long edge
+ * 2,000 px, metadata stripped), so the cap that governs a request is
+ * `MAX_MESSAGE_ATTACH_BYTES`, measured on the NORMALISED bytes. The old 3 MB
+ * number refused ordinary phone photos and protected nothing.
  */
-export const DEFAULT_MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+export const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Refuse an image BEFORE decoding it when its header says it holds more
+ * source pixels than this (2026-12-01).
+ *
+ * The hazard is memory, not the wire: the decoder and the resize step hold
+ * several RGBA copies at once. Measured on an 8 GB M1 with the chosen codecs:
+ * 12 MP peaks near 677 MB, 25 MP near 773 MB, 48 MP near 1.13 GB and 6.3 s.
+ * 25,000,000 admits every ordinary camera photo up to 24 MP (6000 x 4000)
+ * and refuses a 48 MP scan or composite before any pixels are allocated.
+ */
+export const MAX_IMAGE_PIXELS = 25_000_000;
+
+/** The long edge every stored attachment is normalised to (2026-12-01). */
+export const IMAGE_LONG_EDGE = 2000;
+
+/**
+ * Attachments older than this are swept from the store (2026-12-01). The old
+ * pasted-image sweep kept a week; the store also holds attached files, which
+ * a conversation may replay for much longer, so the age is 90 days.
+ */
+export const ATTACHMENT_STORE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
  * The raw-byte cap for one PDF (2026-11-30). PDFs are sent natively, and the
@@ -108,6 +169,11 @@ export const MAX_PDF_BYTES = 8 * 1024 * 1024;
  * files each just under their own limit still make one request no endpoint
  * will take. The host and the CLI read this constant, and nothing re-declares
  * the number.
+ *
+ * 2026-12-01 (image round): for images this total is measured on the
+ * NORMALISED bytes, not the source files. A 12 MB photo that normalises to
+ * 400 KB costs 400 KB of the message, because that is what the provider is
+ * sent and what the user's limit is about.
  */
 export const MAX_MESSAGE_ATTACH_BYTES = 10 * 1024 * 1024;
 
@@ -219,9 +285,14 @@ export async function loadImageFile(abs: string, maxBytes: number): Promise<Imag
   if (buf.length > maxBytes) {
     return { ok: false, reason: tooBig(buf.length, maxBytes) };
   }
+  // 2026-12-01: before the generic sniff, so a HEIC gets the sentence that
+  // names the format and the fix rather than "not a PNG, JPEG, WebP or GIF".
+  if (looksLikeHeic(buf)) {
+    return { ok: false, reason: heicNotReadableReason() };
+  }
   const mime = sniffImageMime(buf);
   if (mime === null) {
-    return { ok: false, reason: notAnImage() };
+    return { ok: false, reason: notAnImageReason() };
   }
   const cut = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'));
   const name = cut >= 0 ? abs.slice(cut + 1) : abs;
@@ -263,7 +334,11 @@ function tooBig(bytes: number, maxBytes: number): string {
   return `${humanBytes(bytes)} is over the ${humanBytes(maxBytes)} limit`;
 }
 
-function notAnImage(): string {
+/**
+ * The refusal for bytes that are not one of the four supported formats. One
+ * home: the picker path, the probe and the normaliser all say the same words.
+ */
+export function notAnImageReason(): string {
   return 'not a PNG, JPEG, WebP or GIF — the bytes are not an image, whatever the name says';
 }
 
@@ -310,40 +385,12 @@ export async function probeImageFile(
     return { ok: false, reason: readErrorReason(e) };
   }
   const mime = sniffImageMime(head);
-  if (mime === null) return { ok: false, reason: notAnImage() };
+  if (mime === null) return { ok: false, reason: notAnImageReason() };
   return { ok: true, mime, bytes: size };
 }
 
-/**
- * D49dj: remove pasted images that have outlived their week.
- *
- * A pasted image is copied into Plato's own storage because the platform gives
- * the chat bytes and no path. The copy is an attachment for as long as its
- * conversation needs it; after seven days it is only disk. Returns the names
- * removed, for the caller to log or ignore.
+/*
+ * The pasted-image sweep moved to `attachmentStore.ts` in the image round
+ * (2026-12-01): the store holds every normalised attachment, not only pasted
+ * bytes, and one sweep over it replaces the old pasted-only one.
  */
-export async function sweepPastedFiles(
-  dir: string,
-  maxAgeMs: number,
-  now: number = Date.now(),
-): Promise<string[]> {
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return []; // no folder yet: nothing has been pasted
-  }
-  const gone: string[] = [];
-  for (const name of names) {
-    const abs = join(dir, name);
-    try {
-      const st = await stat(abs);
-      if (!st.isFile() || now - st.mtimeMs <= maxAgeMs) continue;
-      await unlink(abs);
-      gone.push(name);
-    } catch {
-      // Gone already, or not ours to remove: either way, leave it.
-    }
-  }
-  return gone;
-}

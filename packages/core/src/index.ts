@@ -18,6 +18,8 @@ export * from './runtime/modes.js';
 export * from './runtime/loop.js';
 export * from './runtime/workerRole.js';
 export * from './runtime/attachments.js';
+export * from './runtime/imageNormalise.js';
+export * from './runtime/attachmentStore.js';
 export * from './runtime/commands.js';
 export * from './runtime/bus.js';
 export * from './runtime/queue.js';

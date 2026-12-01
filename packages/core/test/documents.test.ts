@@ -246,9 +246,11 @@ describe('the error mapping itself (2026-11-30)', () => {
   });
 });
 
-describe('the limits have one home (2026-11-30)', () => {
-  it('exports the three numbers, unchanged from the brief', () => {
-    expect(DEFAULT_MAX_IMAGE_BYTES).toBe(3 * 1024 * 1024);
+describe('the limits have one home (2026-11-30, amended 2026-12-01)', () => {
+  it('exports the three numbers; the image number is now the SOURCE cap', () => {
+    // The image round made 20 MB the source cap: images are normalised before
+    // they are sent, so this number no longer limits the wire.
+    expect(DEFAULT_MAX_IMAGE_BYTES).toBe(20 * 1024 * 1024);
     expect(MAX_PDF_BYTES).toBe(8 * 1024 * 1024);
     expect(MAX_MESSAGE_ATTACH_BYTES).toBe(10 * 1024 * 1024);
   });

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeTool } from '../src/tools/execute.js';
+import { imagePixelSize } from '../src/runtime/imageNormalise.js';
 import { ShellManager } from '../src/tools/background.js';
 import { LONG_RUNNING, nodeCommand } from './portable.js';
 
@@ -163,6 +164,16 @@ describe('read_image (D49cd)', () => {
     expect(r.output).toContain('Showing pic.png');
     expect(r.output).toContain('image/png');
     expect(r.image?.mime).toBe('image/png');
+    // 2026-12-01: read_image normalises like an attachment, so the returned
+    // bytes are the re-encoded copy, not the file's bytes.
+    expect(imagePixelSize(Buffer.from(r.image?.data ?? '', 'base64'))).toEqual({
+      width: 1,
+      height: 1,
+    });
+    expect(r.output).toContain('1 x 1');
+    // 2026-12-01: a clean PNG that needs no transform keeps its bytes exactly
+    // (container-level stripping, no re-encode). The stripping and resize
+    // behaviour is pinned in imageNormalise.test.ts.
     expect(r.image?.data).toBe(PNG_1PX.toString('base64'));
     // The bytes travel as a block, never inside the model's text.
     expect(r.output).not.toContain('iVBOR');

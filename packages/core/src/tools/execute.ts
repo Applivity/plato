@@ -24,7 +24,7 @@ import {
   unmaskableRefusal,
   unknownPlaceholderRefusal,
 } from '../runtime/secretCopy.js';
-import { DEFAULT_MAX_IMAGE_BYTES, sniffImageMime } from '../runtime/attachments.js';
+import { normaliseImage } from '../runtime/imageNormalise.js';
 import type { ImageMime } from '../providers/types.js';
 import { isGitignored, listWorkspace, type WorkspaceListing } from './files.js';
 import { shellInvocation } from './shellPlatform.js';
@@ -53,7 +53,7 @@ export interface ToolOutcome {
    * string only, so an image travels beside the result and the loop places it
    * in the same user turn. It never goes on the bus — see providers/types.ts.
    */
-  image?: { mime: ImageMime; data: string };
+  image?: { mime: ImageMime; data: string; width?: number; height?: number };
 }
 
 export type ToolArgs = Record<string, unknown>;
@@ -337,6 +337,11 @@ function humanBytes(n: number): string {
  *
  * The bytes decide the type; the name does not. A text file or a corrupt image
  * is refused by name, not sent as mojibake.
+ *
+ * 2026-12-01 (image round): the bytes are normalised exactly as an attachment
+ * is — the same 2,000 px long edge, the same orientation and metadata rules —
+ * BEFORE they are returned. The result text reports the size actually sent,
+ * not the size on disk, so the model can reason about the picture it received.
  */
 async function readImageTool(
   root: string,
@@ -356,22 +361,20 @@ async function readImageTool(
   } catch {
     return fail(`cannot read: ${rel}`);
   }
-  const mime = sniffImageMime(buf);
-  if (mime === null) {
-    return fail(`refused: ${rel} is not an image (PNG, JPEG, GIF and WebP are supported)`);
-  }
-  if (buf.length > DEFAULT_MAX_IMAGE_BYTES) {
-    return fail(
-      `refused: ${rel} is ${humanBytes(buf.length)}; the image cap is ` +
-        `${humanBytes(DEFAULT_MAX_IMAGE_BYTES)}`,
-    );
-  }
+  const normal = await normaliseImage(buf);
+  if (!normal.ok) return fail(`refused: ${rel}: ${normal.reason}`);
+  const image = normal.image;
   return {
     ok: true,
     output:
-      `Showing ${rel} (${mime}, ${humanBytes(buf.length)}). ` +
-      'The image is included with this result.',
-    image: { mime, data: buf.toString('base64') },
+      `Showing ${rel} (${image.mime}, ${image.width} x ${image.height}, ` +
+      `${humanBytes(image.bytes.length)}). The image is included with this result.`,
+    image: {
+      mime: image.mime,
+      data: image.bytes.toString('base64'),
+      width: image.width,
+      height: image.height,
+    },
   };
 }
 

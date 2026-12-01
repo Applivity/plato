@@ -495,7 +495,7 @@ export interface LoopOptions {
    * into `task` — the task is emitted on `run-started` and written verbatim to
    * the transcript, so base64 in it would land in every run's JSONL.
    */
-  images?: { mime: ImageMime; data: string }[];
+  images?: { mime: ImageMime; data: string; width?: number; height?: number }[];
   /**
    * 2026-11-30: PDFs to send with the opening user turn, beside the images.
    * The same rule as `images` — never folded into `task`, because the task is
@@ -877,6 +877,11 @@ async function runLoop(
                 type: 'image' as const,
                 mime: i.mime,
                 data: i.data,
+                // 2026-12-01: the sent size, when the host knows it, so the
+                // estimator bills the provider's patch formula.
+                ...(i.width !== undefined && i.height !== undefined
+                  ? { width: i.width, height: i.height }
+                  : {}),
               })),
               ...documents.map((d) => ({
                 type: 'document' as const,
@@ -901,6 +906,9 @@ async function runLoop(
         type: 'image' as const,
         mime: i.mime,
         data: i.data,
+        ...(i.width !== undefined && i.height !== undefined
+          ? { width: i.width, height: i.height }
+          : {}),
       })),
       ...(opts.documents ?? []).map((d) => ({
         type: 'document' as const,
@@ -1923,7 +1931,14 @@ async function runLoop(
         isError: !outcome.ok,
       });
       if (outcome.image !== undefined) {
-        toolImages.push({ type: 'image', mime: outcome.image.mime, data: outcome.image.data });
+        toolImages.push({
+          type: 'image',
+          mime: outcome.image.mime,
+          data: outcome.image.data,
+          ...(outcome.image.width !== undefined && outcome.image.height !== undefined
+            ? { width: outcome.image.width, height: outcome.image.height }
+            : {}),
+        });
       }
       judge(name, args, content, outcome.ok ? 'ok' : 'failed');
     }

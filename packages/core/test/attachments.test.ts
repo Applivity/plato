@@ -3,14 +3,16 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_MAX_IMAGE_BYTES,
+  heicNotReadableReason,
   humanBytes,
   loadImageAttachment,
   loadImageFile,
   looksLikeImage,
   probeImageFile,
   sniffImageMime,
-  sweepPastedFiles,
 } from '../src/runtime/attachments.js';
+import { sweepAttachmentStore } from '../src/runtime/attachmentStore.js';
 
 /**
  * D49n. The type is decided by the BYTES, never the extension: the provider
@@ -326,8 +328,8 @@ describe('probeImageFile (D49dj)', () => {
   });
 });
 
-describe('sweepPastedFiles (D49dj)', () => {
-  it('removes what is older than a week and keeps what is not', async () => {
+describe('sweepAttachmentStore (2026-12-01)', () => {
+  it('removes what is older than the given age and keeps what is not', async () => {
     const dir = extraTemp();
     const old = join(dir, 'old.png');
     const fresh = join(dir, 'fresh.png');
@@ -336,12 +338,43 @@ describe('sweepPastedFiles (D49dj)', () => {
     const week = 7 * 24 * 60 * 60 * 1000;
     const now = Date.now();
     utimesSync(old, new Date(now - week - 1000), new Date(now - week - 1000));
-    const gone = await sweepPastedFiles(dir, week, now);
+    const gone = await sweepAttachmentStore(dir, week, now);
     expect(gone).toEqual(['old.png']);
     expect(existsSync(fresh)).toBe(true);
   });
 
   it('is silent when nothing has ever been pasted', async () => {
-    expect(await sweepPastedFiles(join(extraTemp(), 'missing'), 1000)).toEqual([]);
+    expect(await sweepAttachmentStore(join(extraTemp(), 'missing'), 1000)).toEqual([]);
+  });
+});
+
+describe('HEIC routing (2026-12-01)', () => {
+  // A real HEIC header: ISO-BMFF ftyp box with the heic brand.
+  const HEIC = Buffer.concat([
+    Buffer.from([0, 0, 0, 0x18]),
+    Buffer.from('ftypheic', 'latin1'),
+    Buffer.alloc(16),
+  ]);
+
+  it('treats .heic and .heif as image names, so a mention reaches the image path', () => {
+    expect(looksLikeImage('photo.heic')).toBe(true);
+    expect(looksLikeImage('photo.HEIF')).toBe(true);
+  });
+
+  it('refuses a HEIC mention with the sentence that names the fix', async () => {
+    const root = extraTemp();
+    writeFileSync(join(root, 'photo.heic'), HEIC);
+    const r = await loadImageAttachment('photo.heic', root, DEFAULT_MAX_IMAGE_BYTES);
+    expect(r).toEqual({ ok: false, reason: heicNotReadableReason() });
+    if (!r.ok) expect(r.reason).toContain('save it as JPEG');
+  });
+
+  it('still reads a JPEG named .heic, because the bytes decide', async () => {
+    const dir = extraTemp();
+    const file = join(dir, 'photo.heic');
+    writeFileSync(file, JPEG);
+    const r = await loadImageFile(file, DEFAULT_MAX_IMAGE_BYTES);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.image.mime).toBe('image/jpeg');
   });
 });

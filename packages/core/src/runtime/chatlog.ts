@@ -43,6 +43,7 @@ import {
   DOCUMENT_TOKENS,
   IMAGE_TOKENS,
   estimateTokens,
+  imageTokens,
   shouldAutoCompact,
 } from './context.js';
 
@@ -97,7 +98,9 @@ export interface LogRow {
    * attachment. Absent or empty means the turn has no images, and every reader
    * that predates this field behaves exactly as it did.
    */
-  readonly images?: { mime: ImageMime; data: string }[] | undefined;
+  readonly images?:
+    | { mime: ImageMime; data: string; width?: number; height?: number }[]
+    | undefined;
   /**
    * 2026-11-30: PDFs to replay with this message row on a LATER run. The same
    * request-time-only rule as `images`: the host loads the bytes and attaches
@@ -116,7 +119,7 @@ export interface RequestTurn {
    * engine carries what it is given and never decides which images exist. When
    * absent the loop builds exactly today's text-only message.
    */
-  images?: { mime: ImageMime; data: string }[];
+  images?: { mime: ImageMime; data: string; width?: number; height?: number }[];
   /**
    * 2026-11-30: PDFs the host loaded for this turn. Carried, never chosen —
    * the engine does not know about files, rules or replay counts.
@@ -320,14 +323,20 @@ function sentTokens(row: LogRow): number {
     return (row.digest ?? '').length > 0 ? estimateTokens('- ' + toolLine(row)) : 0;
   }
   if (!isMessageRow(row)) return 0;
-  // Attachments: an image rides its turn and costs the same flat estimate the
-  // context ring uses, so a crowded plan drops an attached turn no differently
-  // from a long one. A PDF costs its own documented guess (2026-11-30).
-  const images = (row.images ?? []).length;
+  // Attachments: an image rides its turn and costs what the context ring says
+  // it costs, so a crowded plan drops an attached turn no differently from a
+  // long one. Dimensions are used when the row has them (2026-12-01); a row
+  // stored before that keeps the old flat fallback. A PDF costs its own
+  // documented guess (2026-11-30).
+  const images = row.images ?? [];
   const documents = (row.documents ?? []).length;
   return (
     estimateTokens(row.text ?? '') +
-    images * IMAGE_TOKENS +
+    images.reduce(
+      (n, i) =>
+        n + (i.width !== undefined && i.height !== undefined ? imageTokens(i.width, i.height) : IMAGE_TOKENS),
+      0,
+    ) +
     documents * DOCUMENT_TOKENS
   );
 }
@@ -506,7 +515,12 @@ export function historyTokens(rows: readonly LogRow[]): number {
   for (const turn of requestFromLog(rows)) {
     n +=
       estimateTokens(turn.text) +
-      (turn.images?.length ?? 0) * IMAGE_TOKENS +
+      (turn.images ?? []).reduce(
+        (sum, i) =>
+          sum +
+          (i.width !== undefined && i.height !== undefined ? imageTokens(i.width, i.height) : IMAGE_TOKENS),
+        0,
+      ) +
       (turn.documents?.length ?? 0) * DOCUMENT_TOKENS;
   }
   return n;

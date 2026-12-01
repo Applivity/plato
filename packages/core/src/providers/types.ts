@@ -42,6 +42,14 @@ export type CanonicalContent =
       type: 'image';
       mime: ImageMime;
       data: string;
+      /**
+       * 2026-12-01 (image round): the sent image's pixel size, when known.
+       * The context estimator bills an image by `ceil(w/28) * ceil(h/28)`
+       * visual tokens (capped at 4,800), so these are the numbers it needs.
+       * Absent means the old flat fallback; adapters ignore them.
+       */
+      width?: number;
+      height?: number;
     }
   | {
       /**

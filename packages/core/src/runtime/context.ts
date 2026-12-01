@@ -134,17 +134,33 @@ function blockToText(b: CanonicalContent): string {
 }
 
 /**
- * D49n: a flat per-image token estimate, deliberately conservative.
+ * The token cost of an image with known dimensions (2026-12-01).
+ *
+ * Claude processes an image in 28x28-pixel patches: `ceil(w/28) * ceil(h/28)`
+ * visual tokens, capped at the high-resolution tier's 4,800. This is the
+ * provider's own formula, not a guess — a 200x200 icon really is 64 tokens.
+ * The old flat 1,600 both over-counted an icon by 25x and under-counted a
+ * 2,000x1,500 screenshot (3,888).
+ *
+ * The cap here only has to keep the context ring and the fold honest; the
+ * provider does the real resizing. Rows without dimensions still use the flat
+ * fallback below.
+ */
+export function imageTokens(width: number, height: number): number {
+  return Math.min(4800, Math.ceil(width / 28) * Math.ceil(height / 28));
+}
+
+/**
+ * D49n: the fallback for an image whose dimensions are unknown.
  *
  * NEVER `estimateTokens` (chars/4) over base64: a 1 MB screenshot would "cost"
  * ~350,000 tokens and the context ring — which decides when to compact — would
- * be a fiction. Providers bill an image by its pixel dimensions, not its byte
- * size, so a constant is both closer to the truth and stable across formats.
+ * be a fiction. Providers bill an image by its pixel dimensions, so a constant
+ * is both closer to the truth than bytes and stable across formats.
  *
  * The history cap measures a conversation BEFORE its messages exist, from the
  * stored turns, so `chatlog.ts` reads this same constant when it sizes an
- * attachment. One home, or the ring and the cap would disagree about what an
- * image costs (attachments, 2026-11-30).
+ * attachment that carries no size. With dimensions, both use `imageTokens`.
  */
 export const IMAGE_TOKENS = 1_600;
 
@@ -210,7 +226,10 @@ export function promptBreakdown(
         // An image rides a USER turn. Without this branch it fell into the
         // tool_result path and was counted as a tool result — and, worse, was
         // rendered as `[tool_result undefined undefined]` (D49n).
-        user += IMAGE_TOKENS;
+        user +=
+          b.width !== undefined && b.height !== undefined
+            ? imageTokens(b.width, b.height)
+            : IMAGE_TOKENS;
       } else if (b.type === 'document') {
         // 2026-11-30: a PDF also rides a user turn, at its own flat guess.
         user += DOCUMENT_TOKENS;
