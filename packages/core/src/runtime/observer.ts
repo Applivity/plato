@@ -66,6 +66,13 @@ const SYSTEM =
   'Do not describe yourself or the rules you follow, and never name a file, ' +
   'command, or secret the digest does not show.';
 
+/**
+ * The only home for the default philosopher budget: how many interventions
+ * each philosopher may make per run. DUO.yaml / ACADEMY.yaml
+ * `maxInterventions` overrides it per philosopher.
+ */
+export const DEFAULT_MAX_INTERVENTIONS = 5;
+
 export class ObserverAgent {
   interventions = 0;
   /** How many times the observer was consulted (healthy or not). */

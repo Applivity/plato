@@ -12,6 +12,7 @@
  */
 import type { TeamConfig, TeamMember } from './config.js';
 import type { DuoConfig } from './duo.js';
+import { DEFAULT_MAX_INTERVENTIONS } from '../runtime/observer.js';
 
 /** Double/single-quote a scalar when a plain YAML value would be misread. */
 export function yamlScalar(s: string): string {
@@ -121,7 +122,7 @@ export function emitDuoConfig(cfg: DuoConfig): string {
   out.push(
     `  pause: ${ph.pause ?? false ? 'true' : 'false'}`,
     `  cancel: ${ph.cancel ?? false ? 'true' : 'false'}`,
-    `  maxInterventions: ${ph.maxInterventions ?? 5}`,
+    `  maxInterventions: ${ph.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS}`,
   );
   out.push('');
   return out.join('\n');

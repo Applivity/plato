@@ -18,6 +18,7 @@ import type { TeamMember } from './config.js';
 import { ROLE_MAX_CHARS } from './config.js';
 import { PHILOSOPHER_COLORS, findColor } from './colors.js';
 import { PERSONAS, findPersona } from './personas.js';
+import { DEFAULT_MAX_INTERVENTIONS } from '../runtime/observer.js';
 
 export interface DuoPhilosopher {
   /** One of the PERSONAS ids — the philosopher's identity anchor. */
@@ -213,7 +214,7 @@ export function defaultAcademyMembers(workerModel: string): TeamMember[] {
       guidance: true,
       pause: false,
       cancel: false,
-      maxInterventions: 5,
+      maxInterventions: DEFAULT_MAX_INTERVENTIONS,
       color: PHILOSOPHER_COLORS[i]?.id,
     };
   });
@@ -245,7 +246,7 @@ export function duoObserverSpec(
     guidance: true, // D30b: guidance tier always on in duo
     pause: ph.pause ?? false,
     cancel: ph.cancel ?? false,
-    maxInterventions: ph.maxInterventions ?? 5,
+    maxInterventions: ph.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS,
     color: findColor(ph.color)?.id ?? PHILOSOPHER_COLORS[0]!.id,
   };
 }

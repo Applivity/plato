@@ -8,6 +8,7 @@ import {
 } from '../src/teams/duo.js';
 import { emitDuoConfig } from '../src/teams/emit.js';
 import { findPersona } from '../src/teams/personas.js';
+import { DEFAULT_MAX_INTERVENTIONS } from '../src/runtime/observer.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -152,6 +153,13 @@ describe('duoObserverSpec', () => {
       cancel: false,
       maxInterventions: 5,
     });
+  });
+
+  it('default philosopher takes the one default budget', () => {
+    expect(DEFAULT_MAX_INTERVENTIONS).toBe(5);
+    expect(duoObserverSpec(defaultDuoPhilosopher(), 'x:y').maxInterventions).toBe(
+      DEFAULT_MAX_INTERVENTIONS,
+    );
   });
 
   it('explicit name/role/model override the persona', () => {
