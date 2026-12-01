@@ -11,8 +11,9 @@
  *     spoken at the park rather than when the answer lands;
  *   - Academy posts the council's team card (the observer strip) with every
  *     member's name, kind, model and powers;
- *   - guidance, pause and cancel share ONE cap of five per run, counted across
- *     members; a sixth intervention is never consulted.
+ *   - each philosopher's own maxInterventions is the only intervention bound
+ *     (2026-12-01, supersedes the shared cap of five per run); with eight
+ *     granted, all eight consultations are applied.
  *
  * The team-card assertion is a regression test for a shared defect this
  * checkpoint found: the host posted the payload under `text` while the page
@@ -291,9 +292,8 @@ try {
   writeFileSync(join(ROOT, 'note.txt'), 'a stable note\n', 'utf8');
   // Both team files exist before the first run, so a missing-file default can
   // never be mistaken for the file's own values. The philosopher is granted
-  // EIGHT interventions so the run-wide cap of five is the only thing that can
-  // produce five in the cap run below — a per-member limit of five would make
-  // that assertion pass without the run-wide rule existing.
+  // EIGHT interventions; since 2026-12-01 that per-philosopher budget is the
+  // only bound, so the cap run below applies all eight of its consultations.
   writeDuo(['  pause: true', '  cancel: true', '  maxInterventions: 8']);
   writeAcademy();
 
@@ -520,10 +520,12 @@ try {
   assert.match(String(academyDone.text?.obs), /^observer \d+ checks · 0 interventions$/);
 
   /* ================================================================== */
-  /* 7. The five-intervention cap, counted across the run               */
+  /* 7. Each philosopher's own budget is the only cap                    */
   /* ================================================================== */
   await choose(host, 'duo');
-  // Eight tool turns offer seven consultations; only five may intervene.
+  // Eight tool turns offer eight consultations. The shared five-per-run cap is
+  // gone (2026-12-01); the only bound is the philosopher's own maxInterventions,
+  // and this fixture grants eight, so every consultation is applied.
   const capSteps = [];
   for (let i = 0; i < 8; i += 1) capSteps.push(read());
   capSteps.push({ text: 'Cap run done.' });
@@ -537,16 +539,25 @@ try {
   mark = posts.length;
   const capDone = await runToEnd(host, 'Read note.txt and keep steering.', mark);
   const steer = notices(mark, '[Aristotle] guidance:');
-  assert.equal(steer.length, 5, 'exactly five interventions are applied');
+  assert.equal(steer.length, 8, 'all eight of the granted interventions are applied');
   assert.deepEqual(
     steer.map((m) => String(m.text).replace('[Aristotle] guidance: ', '')),
-    ['Steer 1.', 'Steer 2.', 'Steer 3.', 'Steer 4.', 'Steer 5.'],
-    'the first five are applied, in order',
+    [
+      'Steer 1.',
+      'Steer 2.',
+      'Steer 3.',
+      'Steer 4.',
+      'Steer 5.',
+      'Steer 6.',
+      'Steer 7.',
+      'Steer 8.',
+    ],
+    'every intervention is applied, in order — no hidden run-wide cap',
   );
   assert.match(
     String(capDone.text?.obs),
-    /^observer 5 checks · 5 interventions$/,
-    'a sixth intervention is never consulted',
+    /^observer 8 checks · 8 interventions$/,
+    'the philosopher consulted eight times and each answer was applied',
   );
 
   /* ================================================================== */
