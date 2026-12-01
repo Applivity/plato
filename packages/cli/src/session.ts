@@ -902,10 +902,13 @@ export class Session {
       outcome.ok && outcome.to.cwd.length > 0 && outcome.to.cwd !== this.base.root
         ? ` (${outcome.to.cwd})`
         : '';
+    const state = outcome.ok
+      ? outcome.status === 'queued'
+        ? ' · queued — it is busy'
+        : ' · delivered'
+      : '';
     const line = outcome.ok
-      ? `${reply ? 'Reply to' : 'To'} ${outcome.to.name}${folder}${
-          outcome.status === 'queued' ? ' · queued — it is busy' : ''
-        }\n${text}`
+      ? `${reply ? 'Reply to' : 'To'} ${outcome.to.name}${folder}${state}\n${text}`
       : `Not delivered — ${sendRefusal(to, reply, outcome)}`;
     this.append('outbound', line);
     // Stored beside the conversation: a resumed session shows what was sent,

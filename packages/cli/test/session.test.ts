@@ -1813,7 +1813,7 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the run to end');
 
     const row = s.getSnapshot().rows.find((entry) => entry.kind === 'outbound');
-    expect(row?.text).toBe('To Builder\nreport your cwd');
+    expect(row?.text).toBe('To Builder · delivered\nreport your cwd');
 
     // The row is part of the saved conversation, and a resumed session reads
     // it back: the reader is strict, so the stored shape must be accepted.
@@ -1826,7 +1826,7 @@ describe('live sessions in the CLI (D49cq)', () => {
           entry.k === 'msg' &&
           entry.cls === 'out' &&
           entry.to === 'peer1234' &&
-          entry.text === 'To Builder\nreport your cwd',
+          entry.text === 'To Builder · delivered\nreport your cwd',
       ),
     ).toBe(true);
     const resumed = new Session({
@@ -1889,7 +1889,7 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the reply run to end');
 
     expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
-      'Reply to Builder\nthe answer',
+      'Reply to Builder · delivered\nthe answer',
     );
   });
 
@@ -1907,7 +1907,7 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the run to end');
 
     expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
-      'To Builder (/elsewhere/project)\nreport your cwd',
+      'To Builder (/elsewhere/project) · delivered\nreport your cwd',
     );
   });
 
