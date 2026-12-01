@@ -9671,3 +9671,128 @@ makes the next occurrence visible instead of silent.
   (0.5.11) and `a69f16e0` (0.5.12); Visual Studio `1e6d20b0` (the three-window
   host test; no version of its own) and `da00930a` (0.5.15). On `main`, not
   pushed, nothing packaged or published.
+
+## Every image is normalised and kept before it is sent (2026-12-01)
+
+**D49ga — Every image is normalised before it leaves, the normalised copy is
+what is stored and replayed, and an image too large to decode is refused from
+its header before any pixels are read.**
+
+- **The rule.** Before an image is sent, its long edge is capped at **2,000
+  px** and is never enlarged, and a JPEG's EXIF orientation is applied. A
+  file that needs no transform — no resize and no EXIF rotation — is **not**
+  re-encoded: the metadata is removed at the container level and the
+  compressed data is copied, so a clean file is byte-identical. For a PNG the
+  stripped chunks are `eXIf`, `tEXt`, `zTXt`, `iTXt` and `tIME`; for a JPEG
+  the stripped segments are APP1, APP2, APP13 and COM; a WebP that carries an
+  EXIF or XMP chunk is re-encoded, because its metadata cannot be stripped
+  from the compressed data. A resize or an EXIF rotation also re-encodes —
+  JPEG at quality **82**, WebP at **80**, PNG as PNG, and a resized opaque PNG
+  as RGB when that is at least 2% smaller. A **GIF passes
+  through byte for byte**: no re-encode, no resize, no metadata strip. The
+  numbers that settled the rule: a real 1920x1080 screenshot is
+  363,729 → 363,135 bytes, where re-encoding produced 596,259 bytes (+64%); a
+  1,600 px low-quality JPEG is 119,499 → 115,545 bytes; a 6.1 MB photo
+  becomes 236 KB at 2,000 px; a resized 4K PNG is 380,988 bytes as RGB
+  against 427,006 bytes as RGBA; and an animated GIF is byte-identical. One
+  source image may be **20 MB** (it was 3 MB); one message still holds
+  **10 MB**, now counted on the normalised bytes, and **20 files**. The 20 MB
+  figure is a source cap only: what the provider receives, and what the
+  person's limit counts, is the normalised copy. The numbers were settled for
+  the round.
+- **A pass-through is still decoded once.** The container rewrite can be
+  structurally valid while the image stream is corrupt, so every no-transform
+  result is decoded once and the pixels are thrown away; a corrupt PNG or WebP
+  is refused with "could not decode this PNG/WebP; the file may be damaged"
+  instead of failing the whole provider turn. The cost measured on the
+  reference machine is 21.6 ms for a 1,920x1,080 PNG and 8.2 ms for a 1,600 px
+  JPEG. A pass-through only happens at or under 2,000 px, so this stays inside
+  the pixel guard by construction.
+- **Why the copy is stored.** A replay used to re-read the source file and
+  refuse it if it had changed. A source that moved or was deleted therefore
+  lost the image, and a pasted screenshot died on the old seven-day pasted
+  sweep. The normalised bytes now go to Plato's own store — `<plato
+  home>/attachments/<project-key>/<sha256>.<ext>` — and every send and every
+  replay reads that copy. The row keeps the source path for display, the
+  source digest for diagnosis, the normalised pixel size and byte count, and
+  the stored copy's name; it never keeps the bytes. The name is the digest of
+  the stored bytes, so one image is stored once however many messages carry
+  it. Files are **0600** and the project folder **0700** — attachments are
+  personal. The store is read only by a canonical `<64 hex>.<ext>` name and
+  only for a regular file, so a tampered row cannot read elsewhere or follow a
+  link, and the editors check the stored copy's digest when they replay it. A
+  row saved before the store still replays from its source with the digest
+  check, unchanged.
+- **The pixel guard runs before any decode.** A source over **25 megapixels**
+  is refused from its header, because the decoder and the resize step hold
+  several RGBA copies at once — 25 MP peaks near 773 MB and 48 MP near 1.1 GB
+  with these codecs. The refusal says the size, the limit and the fix: "this
+  image is <w> x <h> (<n> megapixels); Plato normalises up to 25.0 megapixels
+  — scale it to about 5,000 pixels on the long edge and try again". The
+  number admits every ordinary camera photo up to 24 MP (6000 x 4000) and
+  refuses a 48 MP scan before any pixels are allocated.
+- **A HEIC photo gets a sentence, not a decode failure.** HEIC and HEIF are
+  recognised from the `ftyp` brand in the bytes, never from the extension, so
+  a JPEG named `.heic` still attaches. The bytes also decide the type
+  everywhere else: a file offered as an image must be one by its bytes, and a
+  corrupt one is refused instead of attached as text. The sentence
+  is "this is a HEIC photo, which Plato cannot read; save it as JPEG and
+  attach that", and it is reachable from the picker, from a paste and from a
+  terminal mention.
+- **The estimate follows the provider's own formula.** An image costs
+  `ceil(w/28) * ceil(h/28)` visual tokens, capped at **4,800**, using the size
+  actually sent. A 200x200 icon is 64 tokens and a 2,000x1,500 screenshot is
+  3,888; the old flat 1,600 over-counted the icon by 25 times and
+  under-counted the screenshot. The context ring and the fold read the same
+  function. A row that carries no size — one stored before this round —
+  keeps the flat fallback, so an old conversation is sized as it always was.
+- **`read_image` reports what it sent.** The tool runs the same normaliser,
+  and its result names the file, the type, the pixel size and the normalised
+  byte count, so the model reasons about the picture it received rather than
+  the one on disk.
+- **The codecs are vendored, and no dependency is added.** Six packages —
+  `@jsquash/jpeg` 1.6.0, `@jsquash/png` 3.1.1, `@jsquash/webp` 1.5.0,
+  `@jsquash/resize` 2.1.1, `pngjs` 7.0.0 and `wasm-feature-detect` 1.10.1 —
+  are vendored, unmodified, under `packages/core/vendor/image-codecs/`, and
+  reached through the `imports` alias `#image-codecs/*` in core's
+  `package.json`: one field, no dependency and no lockfile entry. 73 files,
+  covered by `FILES.sha256`; `PROVENANCE.md` records each version, its
+  published integrity and its licence. The licences are Apache-2.0, MIT and
+  the codec libraries' BSD-style texts, with no copyleft, and the texts are
+  carried in the repository's three copies of `THIRD-PARTY-NOTICES.md` — the
+  root, `packages/cli` and `packages/vscode`. This is the founder's
+  dependency posture: the dependency set stays small, and a pinned, vendored
+  wasm beats a live npm dependency.
+- **Every bundled host ships the seven wasm files beside its bundle.** A
+  packaged host has no repository to resolve them from, so the CLI's
+  `dist/wasm`, the VS Code extension's `dist/wasm` and the Visual Studio
+  sidecar's `sidecar/dist/wasm` hold the seven flat names core's codec module
+  expects, and each host calls `setImageWasmDir` before the first image. The
+  codec glue calls `fetch()` on a `file:` URL when it initialises, which fails
+  on Node 18 and later, so each wasm is compiled from disk and passed in; the
+  WebP SIMD choice uses the same inlined probe the selected module must match.
+  The VS Code bundle is CommonJS, so its build defines `import.meta.url`; the
+  modules are preloaded, so the value is never used.
+- **The limits this round accepts.** EXIF orientation is applied by the JPEG
+  decoder only: a PNG or WebP is decoded without applying an orientation tag,
+  so a photo saved in one of those formats may still be sent sideways. A
+  16-bit PNG is decoded to 8-bit RGBA, so a high-bit-depth image loses
+  precision — but only one that is re-encoded (resized or rotated); an
+  untouched one keeps its bytes. A JPEG with a corrupt scan cannot be refused
+  by decoding: libjpeg conceals scan errors, so a truncated scan still decodes
+  (it warns "Premature end of JPEG file" and returns pixels) and the original
+  scan is sent. PNG and WebP throw, so their corruption is caught. A GIF is not
+  normalised — it is checked by its header only — so it keeps its metadata, its
+  file size and its animation, and a corrupt GIF is not caught. The 90-day
+  sweep covers the whole
+  store: `sweepAttachmentRoot` walks every project's folder, the terminal runs
+  it once per process in the background, and an editor runs it at activation.
+  Housekeeping is fire-and-forget, so it never delays a prompt, and a missing
+  folder is silent.
+- **What is not in this round.** ACP images remain their own open ticket and
+  are not built: an image attached in an ACP session is not replayed there.
+  The round reuses the image block (D49n), the attachment replay rules (D49fw)
+  and the limits' single home (D49fx); none of those was redesigned. It closes
+  D49fx's open item: resize-before-send is built, and the flat estimate no
+  longer undercounts a 4K image; five images still replay, and ACP images stay
+  open.

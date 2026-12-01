@@ -80,7 +80,10 @@ runtime use local stdio only: there is no HTTP server and no network port.
 - Runs MCP servers during a run, after a 20-second handshake.
 - Saves one transcript per task in `~/.plato/runs/`. Old transcripts are
   compressed after 15 days and can be deleted from History.
-- Attaches images to a message.
+- Attaches images to a message. An image is scaled down to 2,000 pixels on its
+  long edge at most, and its metadata is removed, before it is sent; a GIF is
+  sent unchanged, and a HEIC photo is refused with a sentence that says to save
+  it as JPEG.
 - Sends a message from one window to another; the sending window shows the chat
   it reached and whether the message arrived.
 

@@ -277,8 +277,13 @@ setting is off by default because it summarises below your threshold.
 Type `@` before a path to attach it. A path inside the project works as before.
 An absolute or UNC path also works, which is how you point at a screenshot on
 the Desktop or a file on a share: an image is sent as bytes, and a text file is
-sent as text. The limits are the same as the desktop chat — 3 MB for one image,
-200 KB for one text file — and a protected file is refused by name.
+sent as text. The limits are the same as the desktop chat. An image may be up to
+20 MB. Before sending it, Plato scales it down to at most 2,000 pixels on its
+long edge and removes its metadata; a GIF is sent unchanged. It keeps that copy
+for every later turn. A
+text file may be up to 1 MB, of which Plato sends 400,000 characters. One
+message holds 10 MB and 20 files. A HEIC photo is refused with a sentence that
+says to save it as JPEG. A protected file is refused by name.
 
 A read that a TOOL asks for, outside the project, asks you first: allow once,
 allow this folder for this session, or deny. A denial is a result the model
