@@ -288,6 +288,17 @@ const server = createServer(async (req, res) => {
       const match = /^data:([^;]+);base64,/.exec(url);
       return match ? match[1] : 'unknown';
     });
+  // 2026-12-01 (image round): the BYTE SIZE of each image part, decoded from
+  // its base64. The attach result proves the picker; this proves the pixels the
+  // model was actually sent, which is how a case witnesses normalisation.
+  const imageBytes = imageUrls.map((url) => {
+    const at = url.indexOf('base64,');
+    if (at < 0) return url.length;
+    // Padding is not payload: stripping '=' is what makes this the exact byte
+    // count. Keeping it over-counts a 17900-byte image by one.
+    const b64 = url.slice(at + 7).replace(/=+$/, '');
+    return Math.floor((b64.length * 3) / 4);
+  });
   // 2026-11-30: a PDF rides an OpenAI-compatible wire as a `file` content part.
   // The log records how many arrived and their filenames, so a test can witness
   // that a later message REPLAYED one — the same role `imageParts` plays.
@@ -319,6 +330,7 @@ const server = createServer(async (req, res) => {
     userTexts,
     imageParts: imageUrls.length,
     imageMimes,
+    imageBytes,
     // 2026-11-30: PDF content parts, by filename.
     documentParts: fileNames.length,
     documentNames: fileNames,

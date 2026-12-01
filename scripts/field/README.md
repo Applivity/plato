@@ -23,10 +23,11 @@ idle click starts nothing; a switch made mid-run applies at the next tool call),
 **and 36 with the model's mode request** (the model asks on a card the user answers,
 and the same run continues in the approved mode), **and 37–41 with tabs, session
 messaging, the title-bar mark, the chat header's mark and the activity-bar
-chat**, **and 49 with the send receipt in a real VS Code window** — see the
-table below.
-**The scripted suite is 47 cases in 64 runs:** the 41 table cases in `cases.mjs`
-(whose runs add to 58) plus the six single-run tests 37–41 and 49. **Case 43 is
+chat**, **and 49 with the send receipt in a real VS Code window**, **and 50 with
+the normalised image** (a 4000×3000 screenshot is sent at 2000×1500 on the first
+message and replayed at that size on a later one) — see the table below.
+**The scripted suite is 48 cases in 65 runs:** the 41 table cases in `cases.mjs`
+(whose runs add to 58) plus the seven single-run tests 37–41, 49 and 50. **Case 43 is
 numbered last and runs before case 29**, because case 29 closes the chat panel
 and nothing after it can reach into the window. **Two further cases (30, 31)
 cover the queue
@@ -52,6 +53,9 @@ node scripts/field/acceptance.mjs              # judge the last run only
 ```
 node scripts/field/run-field.mjs              # all of them
 FIELD_CASES=1,5 node scripts/field/run-field.mjs   # just those
+# Red-first against an ALREADY packaged build (no compile, bundle or package):
+PLATO_FIELD_VSIX=packages/vscode/plato-0.31.15.vsix FIELD_CASES=50 \
+  node scripts/field/run-field.mjs
 node scripts/field/verdict.mjs --list         # what runs exist to judge
 node scripts/field/verdict.mjs --case 5 --last 1   # judge a run from its transcript
 ```

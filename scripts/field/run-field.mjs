@@ -24,6 +24,13 @@
  * Usage:
  *   node scripts/field/run-field.mjs
  *   FIELD_CASES=1,2 node scripts/field/run-field.mjs
+ *   PLATO_FIELD_VSIX=packages/vscode/plato-0.31.15.vsix FIELD_CASES=50 \
+ *     node scripts/field/run-field.mjs     # RED-FIRST: an ALREADY PACKAGED build
+ *
+ * PLATO_FIELD_VSIX skips step 3 (compile, bundle, package) and installs exactly
+ * that file. It exists for falsification: run a new case against the previous
+ * build and watch it fail for its own reason, then run it green against the
+ * fresh build. Without the override a stale build cannot be tested at all.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -147,32 +154,45 @@ if (branch.startsWith('plato-field-test')) {
 // and passed instead, because the edit had never been compiled. Only a
 // falsification that declines to fail gives that away; a normal green run would
 // have looked exactly like success.
-say('compiling core');
-mkdirSync(resolve(ROOT, 'tmp', 'field'), { recursive: true });
-const compiled = sh('pnpm', ['exec', 'tsc', '-b'], { cwd: ROOT, stdio: 'inherit' });
-if (compiled.status !== 0) {
-  console.error('tsc failed — the bundle would carry a stale core');
-  process.exit(2);
+const PRESET_VSIX = process.env['PLATO_FIELD_VSIX'];
+let packaged;
+if (PRESET_VSIX !== undefined && PRESET_VSIX.length > 0) {
+  // Falsification path: the caller names an already packaged build. Nothing is
+  // compiled, bundled or packaged, so the case runs against exactly that file.
+  packaged = { path: resolve(ROOT, PRESET_VSIX) };
+  if (!existsSync(packaged.path)) {
+    console.error(`PLATO_FIELD_VSIX does not exist: ${packaged.path}`);
+    process.exit(2);
+  }
+  say(`using the preset VSIX ${packaged.path} (no build, no package)`);
+} else {
+  say('compiling core');
+  mkdirSync(resolve(ROOT, 'tmp', 'field'), { recursive: true });
+  const compiled = sh('pnpm', ['exec', 'tsc', '-b'], { cwd: ROOT, stdio: 'inherit' });
+  if (compiled.status !== 0) {
+    console.error('tsc failed — the bundle would carry a stale core');
+    process.exit(2);
+  }
+  say('bundling and packaging the extension');
+  const bundle = sh('pnpm', ['--filter', 'plato', 'run', 'bundle'], { cwd: ROOT, stdio: 'inherit' });
+  if (bundle.status !== 0) {
+    console.error('bundle failed');
+    process.exit(2);
+  }
+  const pack = sh('pnpm', ['--filter', 'plato', 'run', 'package'], { cwd: ROOT, stdio: 'inherit' });
+  // The package script uses vsce's default name (`plato-<version>.vsix`), so
+  // take whichever .vsix it just wrote rather than assuming a version number.
+  const VSIX_DIR = resolve(ROOT, 'packages', 'vscode');
+  packaged = readdirSync(VSIX_DIR)
+    .filter((n) => n.endsWith('.vsix'))
+    .map((n) => ({ path: resolve(VSIX_DIR, n), mtime: statSync(resolve(VSIX_DIR, n)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)[0];
+  if (pack.status !== 0 || packaged === undefined) {
+    console.error('packaging failed');
+    process.exit(2);
+  }
+  say(`packaged ${packaged.path}`);
 }
-say('bundling and packaging the extension');
-const bundle = sh('pnpm', ['--filter', 'plato', 'run', 'bundle'], { cwd: ROOT, stdio: 'inherit' });
-if (bundle.status !== 0) {
-  console.error('bundle failed');
-  process.exit(2);
-}
-const pack = sh('pnpm', ['--filter', 'plato', 'run', 'package'], { cwd: ROOT, stdio: 'inherit' });
-// The package script uses vsce's default name (`plato-<version>.vsix`), so
-// take whichever .vsix it just wrote rather than assuming a version number.
-const VSIX_DIR = resolve(ROOT, 'packages', 'vscode');
-const packaged = readdirSync(VSIX_DIR)
-  .filter((n) => n.endsWith('.vsix'))
-  .map((n) => ({ path: resolve(VSIX_DIR, n), mtime: statSync(resolve(VSIX_DIR, n)).mtimeMs }))
-  .sort((a, b) => b.mtime - a.mtime)[0];
-if (pack.status !== 0 || packaged === undefined) {
-  console.error('packaging failed');
-  process.exit(2);
-}
-say(`packaged ${packaged.path}`);
 
 // 4 — the scripted model, in scripted mode only. The real-model pass has no
 // stub: the point of that pass is that a real model answers.

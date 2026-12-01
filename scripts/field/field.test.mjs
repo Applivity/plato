@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 
 import { By, Key } from 'selenium-webdriver';
 import {
@@ -56,6 +57,9 @@ import {
   OBSERVER_PAUSE_REASON,
 } from './cases.mjs';
 import { Field } from './driver.mjs';
+// The image round's own engine, from the built core: the case compares what the
+// window and the wire carry against what core says the normalised image is.
+import { normaliseImage } from '../../packages/core/dist/src/runtime/imageNormalise.js';
 import { runsDirFor, verdict } from './verdict.mjs';
 
 const STUB = `http://127.0.0.1:${process.env['PLATO_STUB_PORT'] ?? 4599}`;
@@ -87,6 +91,71 @@ async function waitForUndoSettled(field, timeoutMs) {
     await field.driver.sleep(200);
   }
   return false;
+}
+
+/**
+ * A real PNG, generated in the test (no binary is committed). Case 50's fixture
+ * is 4000x3000 with a smooth gradient, which is both a normal photo-like
+ * screenshot and small enough that the PREVIOUS build's 3 MB cap accepts it —
+ * that is what makes the old build fail on NORMALISATION, not on a refusal.
+ */
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const byte of buf) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+  return Buffer.concat([head, data, crc]);
+}
+
+function pngOf(width, height) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const stride = width * 4 + 1;
+  const rows = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const base = y * stride;
+    rows[base] = 0; // filter: none
+    for (let x = 0; x < width; x += 1) {
+      const o = base + 1 + x * 4;
+      rows[o] = Math.floor((x * 255) / width);
+      rows[o + 1] = Math.floor((y * 255) / height);
+      rows[o + 2] = 128;
+      rows[o + 3] = 255;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(rows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** The webview's own byte formatting, so a mismatch is the product's, not the test's. */
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
 /**
@@ -3818,6 +3887,156 @@ describe('Plato field tests — real VS Code', function () {
       console.log(
         `  case 49: A drew "To ${TITLE_B}" delivered (tooltip ${sentRow.title}) and "Reply from ${TITLE_B}"; B drew both sides; a missing title drew Not delivered`,
       );
+    });
+  }
+
+
+  /**
+   * 2026-12-01 (image round): a 4000x3000 screenshot is NORMALISED before it is
+   * sent — 2000x1500, metadata stripped. Three witnesses, because they can
+   * disagree:
+   *
+   *  - the ROW: the message's hover preview names the NORMALISED size, and the
+   *    same preview after a close/reopen/History-resume names it again (the
+   *    saved conversation, not a value only the live run holds);
+   *  - the WIRE: the stub's request record carries one image part on run 1 AND
+   *    on a second message with nothing attached, and its decoded byte count is
+   *    the normalised size — not the file on disk;
+   *  - the ENGINE: core's own normaliseImage on the same fixture is the number
+   *    both of the above must equal.
+   *
+   * Red on the previous packaged build (0.31.15): it sent the source bytes, so
+   * both the preview and the request name a different size.
+   */
+  if (only.length === 0 || only.includes(50)) {
+    it('case 50 — a photo is sent at its normalised size, and replayed at it', async () => {
+      const FILE = 'normalise-check.png';
+      const P1 = 'NORMROUND: what size is this picture?';
+      const P2 = 'NORMROUND: second message — is it still here?';
+      const source = pngOf(4000, 3000);
+      writeFileSync(join(DEMO_REPO, FILE), source);
+      const expected = await normaliseImage(source);
+      if (!expected.ok) throw new Error(`HARNESS: core refused its own fixture (${expected.reason})`);
+      const SENT = expected.image.bytes.length;
+      const SIZE = fmtBytes(SENT);
+      if (expected.image.width !== 2000 || expected.image.height !== 1500) {
+        throw new Error(`HARNESS: core normalised the fixture to ${expected.image.width}x${expected.image.height}, not 2000x1500`);
+      }
+
+      const turnsFor = async (prompt) => {
+        const log = await stubLog();
+        return (log.log ?? []).filter((e) => {
+          if (Number(e.toolsOffered) <= 0) return false;
+          const texts = (e.userTexts || []).map(String).filter((t) => t.length > 0);
+          return texts.some((t) => t.includes(prompt));
+        });
+      };
+      const previewOf = async () => {
+        const markers = await field.attachMarkers();
+        const marker = markers.find((m) => m.count === 1);
+        if (marker === undefined) {
+          throw new Error(`ROW: no bubble marks the image (markers: ${JSON.stringify(markers)})`);
+        }
+        const preview = await field.hoverAttachMarker(markers.indexOf(marker));
+        return preview === null ? null : preview.items[0];
+      };
+
+      await setScript([
+        { match: P1, text: 'The picture is in front of me.' },
+        { match: P2, text: 'The picture is still part of the conversation.' },
+      ]);
+      await field.newChat();
+      field.cardsSeen = [];
+      field.decisions = [];
+      await field.setMode('auto');
+      try {
+        const chips = await field.attachPaths([join(DEMO_REPO, FILE)]);
+        if (chips.length !== 1) {
+          throw new Error(`ATTACH: ${chips.length} chip(s) after attaching the screenshot (${chips.join(', ') || 'none'})`);
+        }
+
+        // Run 1: the image is sent now.
+        const before1 = new Set(field.transcripts());
+        await field.send(P1);
+        const events1 = await field.waitRunEnd(before1, { tag: 'case 50 run 1' });
+        if (!events1.some((e) => e.type === 'run-completed' && e.reason === 'complete')) {
+          throw new Error(`RUN: run 1 ended ${JSON.stringify(events1.filter((e) => e.type && String(e.type).startsWith('run-'))) }`);
+        }
+        const turns1 = await turnsFor(P1);
+        const turn1 = turns1[turns1.length - 1];
+        if (turn1 === undefined) throw new Error('WIRE: the stub logged no request for the first message');
+        const bytes1 = (turn1.imageBytes ?? []).map(Number);
+        if ((turn1.imageParts ?? 0) < 1 || bytes1.length < 1) {
+          throw new Error(`WIRE: run 1's request carried ${turn1.imageParts ?? 0} image part(s)`);
+        }
+        if (!bytes1.every((b) => b === SENT)) {
+          throw new Error(`WIRE: run 1 sent image bytes ${JSON.stringify(bytes1)}, not the normalised ${SENT}`);
+        }
+        const live = await previewOf();
+        if (live === null) throw new Error('ROW: hovering the marker opened no preview');
+        if (live.size !== SIZE) {
+          throw new Error(`ROW: the preview names "${live.size}", not the normalised "${SIZE}" (${SENT} bytes)`);
+        }
+
+        // Run 2: nothing new is attached. The image must still ride the request,
+        // at the same normalised size.
+        const before2 = new Set(field.transcripts());
+        await field.send(P2);
+        await field.waitRunEnd(before2, { tag: 'case 50 run 2' });
+        const turns2 = await turnsFor(P2);
+        const turn2 = turns2[turns2.length - 1];
+        if (turn2 === undefined) throw new Error('WIRE: the stub logged no request for the second message');
+        const bytes2 = (turn2.imageBytes ?? []).map(Number);
+        if ((turn2.imageParts ?? 0) < 1 || bytes2.length < 1) {
+          throw new Error(`WIRE: the second request carried ${turn2.imageParts ?? 0} image part(s) — the image was not replayed`);
+        }
+        if (!bytes2.every((b) => b === SENT)) {
+          throw new Error(`WIRE: the second request sent image bytes ${JSON.stringify(bytes2)}, not the normalised ${SENT}`);
+        }
+
+        // The saved conversation: close, reopen, resume from History, and the
+        // preview still names the normalised size — read from the stored row.
+        await field.closeChat();
+        await field.reopenChat();
+        await field.openHistory();
+        let rows = await field.historyRows(1);
+        const arrived = Date.now() + 15000;
+        while (!(rows[0] && rows[0].title.includes('NORMROUND')) && Date.now() < arrived) {
+          await field.driver.sleep(400);
+          rows = await field.historyRows(1);
+        }
+        if (!rows[0] || !rows[0].title.includes('NORMROUND')) {
+          throw new Error(`STORE: the conversation was not in History ("${rows[0] ? rows[0].title : 'none'}")`);
+        }
+        if (!(await field.resumeHistoryRow(0))) {
+          throw new Error('STORE: clicking the History row did not resume the conversation');
+        }
+        await field.switchToChatFrame();
+        await field.driver.sleep(800);
+        const saved = await previewOf();
+        if (saved === null) throw new Error('STORE: the resumed conversation drew no preview');
+        if (saved.size !== SIZE) {
+          throw new Error(`STORE: the saved preview names "${saved.size}", not the normalised "${SIZE}"`);
+        }
+        await field.shot('case-50-normalised');
+
+        MANIFEST.push({
+          case: 50,
+          run: 1,
+          mode: 'auto',
+          orchestration: 'solo',
+          title: 'An attached 4000x3000 screenshot is sent at 2000x1500, and a later message replays the normalised copy',
+          transcript: field.lastTranscript,
+          transcriptOk: true,
+          screenFailures: [],
+        });
+        console.log(
+          `  case 50: preview "${live.size}" live and "${saved.size}" after resume; ` +
+          `requests sent ${JSON.stringify(bytes1)} then ${JSON.stringify(bytes2)} bytes, normalised is ${SENT}`,
+        );
+      } finally {
+        rmSync(join(DEMO_REPO, FILE), { force: true });
+      }
     });
   }
 
