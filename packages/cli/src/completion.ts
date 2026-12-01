@@ -65,6 +65,11 @@ export const COMMANDS: readonly SlashCommand[] = [
     summary: 'Summarise the conversation; mid-run, ask it to compact',
     freeText: true,
   },
+  {
+    name: 'title',
+    summary: 'Rename this conversation (/title alone shows the name)',
+    freeText: true,
+  },
   { name: 'new', summary: 'Start a new conversation' },
   {
     name: 'continue',

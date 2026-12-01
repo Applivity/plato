@@ -85,6 +85,12 @@ export type ChatRow = LogRow & {
    */
   cls?: 'you' | 'bot' | 'in' | 'out';
   /**
+   * The peer a sent row reached, as its registry id. It never prints — the row
+   * names the session by its title — but a reading can still tell two
+   * same-named sessions apart with it.
+   */
+  to?: string;
+  /**
    * The attachments this message carried. Request-time image bytes live in the
    * inherited `images` field on a copy of the row; `attachments` is the stored
    * account and is all a session file ever holds.

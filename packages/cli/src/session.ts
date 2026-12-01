@@ -334,6 +334,12 @@ const KEY_WIDTH = 10;
 /** How long the first Esc of a paused run waits for its partner. */
 const ESC_STOP_MS = 1500;
 /**
+ * The longest name a conversation can carry (`/title`). It matches the length
+ * the live registry publishes in core (`MAX_PUBLISHED_NAME_CHARS`), and the
+ * same trim the derived name uses: 57 characters and an ellipsis.
+ */
+const TITLE_MAX = 60;
+/**
  * Commands that may act while a run is live. A WHITELIST, not a blacklist: a
  * command added later is refused by default. The old queue-then-run path hid
  * this class of problem by deferring everything, which made `/undo` safe by
@@ -531,6 +537,12 @@ export class Session {
   log: ChatRow[];
   sessionId: string;
   private createdAt: string;
+  /**
+   * A name the person gave this conversation with `/title`. While it is set,
+   * `titleFor` must not replace it: the first message derives a name only for
+   * a conversation nobody has named (2026-12-01).
+   */
+  private manualTitle: string | undefined;
   /** One fold at a time; an idle clock and a run end must not race. */
   private folding = false;
   /** Resolved once per model; a fold and a request must agree on the window. */
@@ -563,7 +575,7 @@ export class Session {
 
   /** The conversation's own name, as the session list and registry show it. */
   get title(): string {
-    return titleFor(this.history);
+    return this.manualTitle ?? titleFor(this.history);
   }
 
   /** The workspace the composer completes files from. */
@@ -592,6 +604,8 @@ export class Session {
     const fresh = createSession(this.model, this.mode, team);
     this.sessionId = stored?.id ?? fresh.id;
     this.createdAt = stored?.createdAt ?? fresh.createdAt;
+    this.manualTitle =
+      stored?.titleManual === true && stored.title.length > 0 ? stored.title : undefined;
     const rows = rowsFromLog(this.log);
     this.nextRow = rows.length + 1;
     this.state = {
@@ -814,7 +828,7 @@ export class Session {
 
   /** What the registry publishes about this session (D49cq). */
   describe(): SessionDescription {
-    const title = titleFor(this.history);
+    const title = this.title;
     const task = this.lastTask.replace(/\s+/g, ' ').trim();
     const state = `${this.mode}${this.state.running ? ', busy' : ''}`;
     const summary = task.length === 0 ? `No task yet (${state})` : `${task} (${state})`;
@@ -853,8 +867,11 @@ export class Session {
   /**
    * The row a send leaves in the conversation. The person who never sees the
    * model's tool output still needs to know that a message left, where it went,
-   * and whether it arrived — and older rows must survive the scroll. The tool's
-   * own sentence stays in the tool output; this row is the plain account.
+   * and whether it arrived — and older rows must survive the scroll. The row
+   * names the session by its title, the way a person does; the peer's folder
+   * appears only when it is not this session's, and the id is stored beside
+   * the text rather than printed. The tool's own sentence stays in the tool
+   * output; this row is the plain account.
    */
   private recordSend(
     to: string,
@@ -862,16 +879,26 @@ export class Session {
     reply: boolean,
     outcome: SendOutcome,
   ): void {
+    const folder =
+      outcome.ok && outcome.to.cwd.length > 0 && outcome.to.cwd !== this.base.root
+        ? ` (${outcome.to.cwd})`
+        : '';
     const line = outcome.ok
-      ? `${reply ? 'Reply to' : 'To'} ${outcome.to.name} (${outcome.to.id})${
+      ? `${reply ? 'Reply to' : 'To'} ${outcome.to.name}${folder}${
           outcome.status === 'queued' ? ' · queued — it is busy' : ''
         }\n${text}`
       : `Not delivered — ${sendRefusal(to, reply, outcome)}`;
     this.append('outbound', line);
     // Stored beside the conversation: a resumed session shows what was sent,
     // and the model's request never carries it (`historyFromRows` reads only
-    // the user's and the assistant's rows).
-    this.log.push({ k: 'msg', cls: 'out', text: line });
+    // the user's and the assistant's rows). The peer's id rides along so a
+    // reading can still tell two same-named sessions apart.
+    this.log.push({
+      k: 'msg',
+      cls: 'out',
+      text: line,
+      ...(outcome.ok ? { to: outcome.to.id } : {}),
+    });
   }
 
   /**
@@ -1380,7 +1407,10 @@ export class Session {
     try {
       persistSession(this.base.root, this.base.env, {
         id: this.sessionId,
-        title: '',
+        // A manual name is passed through and flagged; `saveSession` then
+        // leaves it alone instead of deriving one from the first message.
+        title: this.manualTitle ?? '',
+        ...(this.manualTitle === undefined ? {} : { titleManual: true }),
         createdAt: this.createdAt,
         updatedAt: new Date().toISOString(),
         model: this.model,
@@ -1646,6 +1676,8 @@ export class Session {
       id: this.nextRow++,
     }));
     this.sessionId = stored.id;
+    this.manualTitle =
+      stored.titleManual === true && stored.title.length > 0 ? stored.title : undefined;
     this.createdAt = stored.createdAt;
     this.model = model;
     this.mode = stored.mode;
@@ -1754,6 +1786,23 @@ export class Session {
         }
         return 'handled';
       }
+      case '/title': {
+        // One line, trimmed: a name is a label, not a message.
+        const next = argument.replace(/\s+/g, ' ').trim();
+        if (next.length === 0) {
+          const current = this.title.length === 0 ? '(untitled)' : this.title;
+          this.append('notice', `Title: ${current}.`);
+          return 'handled';
+        }
+        const title = next.length > TITLE_MAX ? `${next.slice(0, TITLE_MAX - 3)}…` : next;
+        this.manualTitle = title;
+        // Saved at once: a name must survive a reload even if no run follows.
+        this.save();
+        // Peers read `describe().name`, so the live entry is rewritten now.
+        this.live?.refresh();
+        this.append('notice', `Title: ${title}.`);
+        return 'handled';
+      }
       case '/team': {
         if (argument !== 'solo' && argument !== 'duo' && argument !== 'academy') {
           this.append('error', 'Usage: /team solo|duo|academy');
@@ -1801,6 +1850,8 @@ export class Session {
         const fresh = createSession(this.model, this.mode, this.config.team);
         this.sessionId = fresh.id;
         this.createdAt = fresh.createdAt;
+        // A new conversation is unnamed again: its first message derives one.
+        this.manualTitle = undefined;
         this.update({ rows: [], streaming: '', card: null });
         this.append('notice', 'New conversation.');
         // Not saved here: an empty conversation must not become a saved row.

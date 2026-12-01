@@ -17,6 +17,11 @@ import { platoHome, projectKey, type Env } from './paths.js';
 export interface StoredSession {
   id: string;
   title: string;
+  /**
+   * True when the person named this conversation (`/title`). `titleFor` then
+   * must not replace it on a save or a load (2026-12-01).
+   */
+  titleManual?: boolean;
   createdAt: string;
   updatedAt: string;
   model: string;
@@ -90,7 +95,10 @@ export function saveSession(
   const dir = sessionsDir(root, env);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   session.updatedAt = now.toISOString();
-  session.title = titleFor(session.history);
+  // A name the person gave wins over the one derived from the first message.
+  if (session.titleManual !== true) {
+    session.title = titleFor(session.history);
+  }
   const path = join(dir, `${session.id}.json`);
   const temporary = `${path}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
@@ -188,6 +196,7 @@ function parseLog(value: unknown): ChatRow[] | undefined {
       ...(typeof r['phase'] === 'string' ? { phase: r['phase'] } : {}),
       ...(typeof r['ok'] === 'boolean' ? { ok: r['ok'] } : {}),
       ...(typeof r['who'] === 'string' ? { who: r['who'] } : {}),
+      ...(typeof r['to'] === 'string' ? { to: r['to'] } : {}),
       ...(typeof r['from'] === 'string' ? { from: r['from'] } : {}),
       ...(r['reply'] === true ? { reply: true } : {}),
       ...(attachments === undefined ? {} : { attachments }),
@@ -221,6 +230,7 @@ function parseSession(text: string): StoredSession | null {  try {
     return {
       id: record['id'],
       title: typeof record['title'] === 'string' ? record['title'] : '',
+      ...(record['titleManual'] === true ? { titleManual: true } : {}),
       createdAt: typeof record['createdAt'] === 'string' ? record['createdAt'] : '',
       updatedAt: typeof record['updatedAt'] === 'string' ? record['updatedAt'] : '',
       model: typeof record['model'] === 'string' ? record['model'] : '',

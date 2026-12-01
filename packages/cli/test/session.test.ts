@@ -1768,17 +1768,20 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the run to end');
 
     const row = s.getSnapshot().rows.find((entry) => entry.kind === 'outbound');
-    expect(row?.text).toBe('To Builder (peer1234)\nreport your cwd');
+    expect(row?.text).toBe('To Builder\nreport your cwd');
 
     // The row is part of the saved conversation, and a resumed session reads
     // it back: the reader is strict, so the stored shape must be accepted.
+    // The id does not print, but it IS stored, so two same-named sessions can
+    // still be told apart by a reading.
     const saved = latestSession(root, env);
     expect(
       saved?.log?.some(
         (entry) =>
           entry.k === 'msg' &&
           entry.cls === 'out' &&
-          entry.text === 'To Builder (peer1234)\nreport your cwd',
+          entry.to === 'peer1234' &&
+          entry.text === 'To Builder\nreport your cwd',
       ),
     ).toBe(true);
     const resumed = new Session({
@@ -1805,7 +1808,7 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the run to end');
 
     expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
-      'To Builder (peer1234) · queued — it is busy\nreport your cwd',
+      'To Builder · queued — it is busy\nreport your cwd',
     );
   });
 
@@ -1841,7 +1844,25 @@ describe('live sessions in the CLI (D49cq)', () => {
     await waitUntil(() => !s.getSnapshot().running, 'the reply run to end');
 
     expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
-      'Reply to Builder (peer1234)\nthe answer',
+      'Reply to Builder\nthe answer',
+    );
+  });
+
+  it('names the peer’s folder only when it is not this one', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const elsewhere = { ...peer, cwd: '/elsewhere/project' };
+    const s = session(
+      root,
+      env,
+      scripted([sendStep('report your cwd'), { text: 'Sent.' }]),
+    );
+    s.setLive(fakeLive(async () => ({ ok: true, to: elsewhere, status: 'accepted' })));
+    await s.submit('tell Builder where we are');
+    await waitUntil(() => !s.getSnapshot().running, 'the run to end');
+
+    expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
+      'To Builder (/elsewhere/project)\nreport your cwd',
     );
   });
 
@@ -1890,6 +1911,106 @@ describe('live sessions in the CLI (D49cq)', () => {
     expect(s.describe().summary).toContain('fix the auth test');
     expect(s.describe().summary).toContain('edit');
     expect(s.describe().busy).toBe(false);
+  });
+});
+
+/**
+ * 2026-12-01: the terminal can name its conversation, the way the editors'
+ * title chip does. A manual name belongs to the person, so the derived-from-
+ * first-message rule must not replace it on any later load or save.
+ */
+describe('naming the session', () => {
+  /** A transport that only counts refreshes: that is the peer-visible part. */
+  function liveWithRefresh(): { live: LiveSession; refreshes: () => number } {
+    let count = 0;
+    const live: LiveSession = {
+      id: 'me1234',
+      name: 'Plato CLI',
+      list: async () => [],
+      send: async () => ({ ok: false, reason: 'unknown' }),
+      refresh: () => {
+        count += 1;
+      },
+      close: async () => {},
+    };
+    return { live, refreshes: () => count };
+  }
+
+  it('sets a manual title, republishes it, and keeps it in the saved file', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Done.' }]));
+    const { live, refreshes } = liveWithRefresh();
+    active.setLive(live);
+
+    expect(await active.handleCommand('/title  Fix the   checkout bug ')).toBe('handled');
+
+    expect(active.getSnapshot().rows.at(-1)?.text).toBe('Title: Fix the checkout bug.');
+    // What peers read is the session's described name.
+    expect(active.describe().name).toBe('Fix the checkout bug');
+    expect(refreshes()).toBe(1);
+    const saved = latestSession(root, env);
+    expect(saved?.title).toBe('Fix the checkout bug');
+    expect(saved?.titleManual).toBe(true);
+  });
+
+  it('survives the recomputation on load and on every later save', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const first = session(root, env, scripted([{ text: 'Done.' }]));
+    await first.handleCommand('/title The auth fix');
+
+    // Left alone, the name would become the first message's words.
+    const resumed = new Session({
+      root,
+      config: config('edit'),
+      env,
+      stored: latestSession(root, env) as StoredSession,
+      provider: scripted([{ text: 'Done.' }]),
+      fetchImpl: offline,
+    });
+    expect(resumed.describe().name).toBe('The auth fix');
+
+    await resumed.submit('a message with other words');
+    expect(resumed.describe().name).toBe('The auth fix');
+    expect(latestSession(root, env)?.title).toBe('The auth fix');
+  });
+
+  it('prints the current name when no new one is given', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Done.' }]));
+    await active.handleCommand('/title Two words');
+
+    expect(await active.handleCommand('/title')).toBe('handled');
+    expect(active.getSnapshot().rows.at(-1)?.text).toBe('Title: Two words.');
+  });
+
+  it('prints a placeholder when the conversation has no name yet', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Done.' }]));
+
+    await active.handleCommand('/title');
+    expect(active.getSnapshot().rows.at(-1)?.text).toBe('Title: (untitled).');
+  });
+
+  it('caps a long title at the published length', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Done.' }]));
+
+    await active.handleCommand(`/title ${'x'.repeat(80)}`);
+    expect(active.describe().name).toBe(`${'x'.repeat(57)}…`);
+  });
+
+  it('lists /title in /help', async () => {
+    const root = tempDir('plato-cli-title-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Done.' }]));
+
+    await active.handleCommand('/help');
+    expect(active.getSnapshot().rows.at(-1)?.text).toContain('/title');
   });
 });
 
