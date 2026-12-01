@@ -37,14 +37,39 @@ function digestOf(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function imageAttachment(path: string, bytes = PNG): StoredAttachment {
+/** Where these tests keep their normalised copies. */
+function storeFor(home: string): { home: string; projectKey: string } {
+  return { home, projectKey: 'test-project' };
+}
+
+/** Put these bytes in the attachment store and return a row that points at them. */
+function storedImage(home: string, name: string, bytes: Buffer = PNG): StoredAttachment {
+  const dir = join(home, 'attachments', 'test-project');
+  mkdirSync(dir, { recursive: true });
+  const storedName = `${digestOf(bytes)}.png`;
+  writeFileSync(join(dir, storedName), bytes);
   return {
     kind: 'image',
-    path,
-    name: path.slice(path.lastIndexOf('/') + 1),
-    size: bytes.length,
+    storedName,
+    sourcePath: join(home, 'source', name),
+    sourceSha256: digestOf(bytes),
+    name,
     mime: 'image/png',
-    digest: digestOf(bytes),
+    width: 1,
+    height: 1,
+    bytes: bytes.length,
+  };
+}
+
+/** A row saved before the attachment store (2026-12-01): replayed from its source. */
+function legacyImage(path: string, bytes: Buffer = PNG): StoredAttachment {
+  return {
+    kind: 'image',
+    sourcePath: path,
+    sourceSha256: digestOf(bytes),
+    name: path.slice(path.lastIndexOf('/') + 1),
+    mime: 'image/png',
+    bytes: bytes.length,
   };
 }
 
@@ -68,7 +93,7 @@ describe('replaying what earlier turns carried', () => {
     const rows = [
       userRow('look at this', [{ kind: 'text', name: 'notes.txt', body: 'alpha\nbeta' }]),
     ];
-    const out = await replayAttachments(rows, root);
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(out[0]?.text).toBe(
       'look at this\n\n[attachment: notes.txt]\n```\nalpha\nbeta\n```',
     );
@@ -80,37 +105,64 @@ describe('replaying what earlier turns carried', () => {
     const rows: ChatRow[] = [];
     const count = REPLAY_IMAGE_LIMIT + 1;
     for (let index = 1; index <= count; index += 1) {
-      const path = join(root, `image-${index}.png`);
-      writeFileSync(path, PNG);
-      rows.push(userRow(`image ${index}`, [imageAttachment(path)]));
+      rows.push(userRow(`image ${index}`, [storedImage(root, `image-${index}.png`)]));
     }
-    const out = await replayAttachments(rows, root);
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(REPLAY_IMAGE_LIMIT).toBe(5);
     // The oldest is a note now; it keeps its text and carries no bytes.
     expect(out[0]?.images).toBeUndefined();
     expect(out[0]?.text).toBe('image 1\n\n[image: image-1.png — not included]');
     for (const row of out.slice(1)) {
-      expect(row.images).toEqual([{ mime: 'image/png', data: PNG.toString('base64') }]);
+      expect(row.images).toEqual([
+        { mime: 'image/png', data: PNG.toString('base64'), width: 1, height: 1 },
+      ]);
       // The newer rows keep their text and take no placeholder.
       expect(row.text).not.toContain('[image:');
     }
   });
 
-  it('says a file is gone instead of replaying it silently', async () => {
+  it('replays the stored copy after the source file is gone', async () => {
+    const root = tempDir('plato-replay-root-');
+    const row = userRow('see this', [storedImage(root, 'shot.png')]);
+    const out = await replayAttachments([row], root, storeFor(root));
+    expect(out[0]?.images).toEqual([
+      { mime: 'image/png', data: PNG.toString('base64'), width: 1, height: 1 },
+    ]);
+  });
+
+  it('says a stored image is gone when the store no longer has it', async () => {
+    const root = tempDir('plato-replay-root-');
+    const missing: StoredAttachment = {
+      kind: 'image',
+      storedName: `${'a'.repeat(64)}.png`,
+      sourcePath: join(root, 'shot.png'),
+      sourceSha256: digestOf(PNG),
+      name: 'shot.png',
+      mime: 'image/png',
+      width: 1,
+      height: 1,
+      bytes: PNG.length,
+    };
+    const out = await replayAttachments([userRow('see this', [missing])], root, storeFor(root));
+    expect(out[0]?.images).toBeUndefined();
+    expect(out[0]?.text).toContain('[image: shot.png — no longer available]');
+  });
+
+  it('says a pre-store image is gone instead of replaying it silently', async () => {
     const root = tempDir('plato-replay-root-');
     const gone = join(root, 'swept.png');
-    const rows = [userRow('see this', [imageAttachment(gone)])];
-    const out = await replayAttachments(rows, root);
+    const rows = [userRow('see this', [legacyImage(gone)])];
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(out[0]?.images).toBeUndefined();
     expect(out[0]?.text).toContain('[image: swept.png — no longer available]');
   });
 
-  it('says a file changed instead of passing stale bytes off as the image', async () => {
+  it('says a pre-store image changed instead of passing stale bytes off as the image', async () => {
     const root = tempDir('plato-replay-root-');
     const path = join(root, 'shot.png');
     writeFileSync(path, PNG);
-    const stored = imageAttachment(path, Buffer.from(PNG).reverse());
-    const out = await replayAttachments([userRow('see this', [stored])], root);
+    const stored = legacyImage(path, Buffer.from(PNG).reverse());
+    const out = await replayAttachments([userRow('see this', [stored])], root, storeFor(root));
     expect(out[0]?.images).toBeUndefined();
     expect(out[0]?.text).toContain('[image: shot.png — changed since it was sent]');
   });
@@ -122,7 +174,7 @@ describe('replaying what earlier turns carried', () => {
     writeFileSync(older, PDF);
     writeFileSync(newer, PDF);
     const rows = [userRow('first', [pdfAttachment(older)]), userRow('second', [pdfAttachment(newer)])];
-    const out = await replayAttachments(rows, root);
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(out[0]?.documents).toBeUndefined();
     expect(out[0]?.text).toBe('first\n\n[PDF: old.pdf — not included]');
     expect(out[1]?.documents).toEqual([
@@ -133,7 +185,7 @@ describe('replaying what earlier turns carried', () => {
   it('says a PDF is gone instead of replaying it silently', async () => {
     const root = tempDir('plato-replay-root-');
     const rows = [userRow('see this', [pdfAttachment(join(root, 'swept.pdf'))])];
-    const out = await replayAttachments(rows, root);
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(out[0]?.documents).toBeUndefined();
     expect(out[0]?.text).toContain('[PDF: swept.pdf — no longer available]');
   });
@@ -142,7 +194,7 @@ describe('replaying what earlier turns carried', () => {
     const root = tempDir('plato-replay-root-');
     const path = join(root, 'spec.pdf');
     writeFileSync(path, Buffer.from('%PDF-1.4\nsomething else'));
-    const out = await replayAttachments([userRow('see this', [pdfAttachment(path)])], root);
+    const out = await replayAttachments([userRow('see this', [pdfAttachment(path)])], root, storeFor(root));
     expect(out[0]?.documents).toBeUndefined();
     expect(out[0]?.text).toContain('[PDF: spec.pdf — changed since it was sent]');
   });
@@ -161,7 +213,7 @@ describe('replaying what earlier turns carried', () => {
         },
       ]),
     ];
-    const out = await replayAttachments(rows, root);
+    const out = await replayAttachments(rows, root, storeFor(root));
     expect(out[0]?.text).toContain(textCutNote(path));
     expect(out[0]?.text).toContain('x'.repeat(400_000));
   });
@@ -169,7 +221,7 @@ describe('replaying what earlier turns carried', () => {
   it('leaves a row with no attachments exactly as it was', async () => {
     const root = tempDir('plato-replay-root-');
     const row = userRow('plain');
-    const out = await replayAttachments([row], root);
+    const out = await replayAttachments([row], root, storeFor(root));
     expect(out[0]).toBe(row);
   });
 });
@@ -260,10 +312,25 @@ describe('attachments across turns in a session', () => {
     await active.submit(`@${path} what is this?`);
     await active.submit('and what else?');
 
-    // The saved turn keeps a pointer and the digest, never the bytes.
+    // The saved turn keeps the stored copy's name and the source's digest,
+    // never the bytes.
     const saved = latestSession(root, env);
     const turn = saved?.log?.find((row) => row.k === 'msg' && row.cls === 'you');
-    expect(turn?.attachments).toEqual([imageAttachment(path)]);
+    expect(turn?.attachments).toMatchObject([
+      {
+        kind: 'image',
+        sourcePath: path,
+        sourceSha256: digestOf(PNG),
+        name: 'shot.png',
+        mime: 'image/png',
+        width: 1,
+        height: 1,
+      },
+    ]);
+    const storedRow = turn?.attachments?.[0];
+    expect(storedRow?.kind === 'image' ? storedRow.storedName : undefined).toMatch(
+      /^[0-9a-f]{64}\.png$/,
+    );
     const file = readFileSync(join(sessionsDir(root, env), `${saved?.id}.json`), 'utf8');
     expect(file).not.toContain(PNG.toString('base64').slice(0, 24));
 
@@ -289,6 +356,36 @@ describe('attachments across turns in a session', () => {
     expect(imagesIn(provider.requests[1]!)).toBe(1);
     expect(textsIn(provider.requests[1]!, 'what is this?')).toBe(1);
     expect(textsIn(provider.requests[1]!, 'and what else?')).toBe(1);
+  });
+
+  it('replays an image from the store after the source file is deleted', async () => {
+    const dir = tempDir('plato-replay-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const env = environment(dir);
+    const path = join(dir, 'shot.png');
+    writeFileSync(path, PNG);
+    const provider = capturing();
+    const active = new Session({
+      root,
+      config,
+      env,
+      provider,
+      fetchImpl: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+
+    await active.submit(`@${path} what is this?`);
+    rmSync(path);
+    await active.submit('and now?');
+
+    const imagesIn = (request: TurnRequest): number =>
+      request.messages.reduce(
+        (n, message) => n + message.content.filter((block) => block.type === 'image').length,
+        0,
+      );
+    expect(imagesIn(provider.requests[1]!)).toBe(1);
   });
 
   it('sends the PDF once on its own turn and again on the next', async () => {

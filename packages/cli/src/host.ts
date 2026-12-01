@@ -32,7 +32,9 @@ import {
   MESSAGE_TOTAL_NOTICE_AT,
   attachedNotice,
   messageTotalNotice,
+  sweepAttachmentStoreOnce,
   taskAttachments,
+  type AttachmentStoreRef,
 } from './attachments.js';
 import type { StoredAttachment } from './compaction.js';
 import { type PlatoConfig } from './config.js';
@@ -234,7 +236,12 @@ export function workerEnvironment(
 export { MAX_IMAGE_BYTES };
 
 export interface ImageMentions {
-  images: { mime: import('@applivity/plato-core').ImageMime; data: string }[];
+  images: {
+    mime: import('@applivity/plato-core').ImageMime;
+    data: string;
+    width: number;
+    height: number;
+  }[];
   rejected: { path: string; reason: string }[];
 }
 
@@ -243,8 +250,12 @@ export interface ImageMentions {
  * `taskAttachments` so an existing caller sees the same two lists; a mention
  * that is not image-shaped is left as text.
  */
-export async function imageMentions(task: string, root: string): Promise<ImageMentions> {
-  const attached = await taskAttachments(task, root);
+export async function imageMentions(
+  task: string,
+  root: string,
+  store: AttachmentStoreRef,
+): Promise<ImageMentions> {
+  const attached = await taskAttachments(task, root, store);
   return {
     images: attached.images,
     rejected: attached.rejected.map(({ path, reason }) => ({ path, reason })),
@@ -505,7 +516,13 @@ export async function executeTask(
     },
   );
 
-  const attached = await taskAttachments(options.task, options.root);
+  const store: AttachmentStoreRef = {
+    home: platoHome(options.env),
+    projectKey: projectKey(options.root),
+  };
+  // Housekeeping starts here and finishes on its own; the run never waits.
+  void sweepAttachmentStoreOnce(store.home);
+  const attached = await taskAttachments(options.task, options.root, store);
   for (const skip of attached.rejected) {
     // A cause with a plain-sentence form is shown exactly as written; the rest
     // keep the older line so nothing that worked before reads differently.

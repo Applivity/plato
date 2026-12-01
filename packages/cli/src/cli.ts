@@ -1,8 +1,10 @@
 import { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setImageWasmDir } from '@applivity/plato-core';
 import { runAcp } from './acp/agent.js';
 import { replayAttachments } from './attachments.js';
+import { platoHome, projectKey } from './paths.js';
 import { runAuth, type AuthContext } from './auth.js';
 import { requestHistory, resolveContextWindow } from './compaction.js';
 import { ConfigError, loadConfig } from './config.js';
@@ -27,6 +29,17 @@ import type { CliInput, Streams } from './io.js';
  */
 import { VERSION } from './version.js';
 export { VERSION };
+
+/**
+ * The shipped bundle carries the seven codec wasm files beside itself in
+ * `dist/wasm` (2026-12-01, image round). The build defines the relative path,
+ * so the bundle and the copy step cannot drift. A source or test run has no
+ * such directory and keeps core's repository fallback.
+ */
+declare const __PLATO_WASM_DIR__: string | undefined;
+if (typeof __PLATO_WASM_DIR__ === 'string') {
+  setImageWasmDir(fileURLToPath(new URL(__PLATO_WASM_DIR__, import.meta.url)));
+}
 
 const HELP = `Plato — an AI coding agent for the terminal
 
@@ -192,7 +205,10 @@ async function runPrint(
       : requestHistory(
           // Earlier turns carry what they carried: text bodies verbatim, the
           // newest three images as bytes (2026-11-30).
-          await replayAttachments(session.log, root),
+          await replayAttachments(session.log, root, {
+            home: platoHome(env),
+            projectKey: projectKey(root),
+          }),
           await resolveContextWindow({
             config,
             model: model ?? config.model,

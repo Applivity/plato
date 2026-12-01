@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   MAX_MESSAGE_ATTACH_BYTES,
@@ -13,7 +12,11 @@ import {
   loadImageAttachment,
   loadImageFile,
   looksLikeImage,
+  normaliseImage,
   readErrorReason,
+  readStoredImage,
+  storeNormalisedImage,
+  sweepAttachmentRoot,
   textCutNote,
   type DocumentAttachment,
   type ImageMime,
@@ -42,17 +45,49 @@ import type { ChatRow, StoredAttachment } from './compaction.js';
  */
 export const MAX_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES;
 
+/**
+ * Where this project's attachment store lives (2026-12-01): the normalised
+ * bytes of every image this conversation carries. The hosts build it from
+ * `PLATO_HOME` and the project root; core owns the folder layout.
+ */
+export interface AttachmentStoreRef {
+  home: string;
+  projectKey: string;
+}
+
+/** Homes already swept in this process: the store is swept once, not per run. */
+const sweptHomes = new Set<string>();
+
+/**
+ * Sweep every project's attachment store once per home, in the background
+ * (2026-12-01). A terminal may run in many projects, so the sweep covers the
+ * whole root; it is fire-and-forget because folder housekeeping must never
+ * delay a prompt, and a failure stays silent for the same reason. Tests await
+ * the returned promise.
+ */
+export function sweepAttachmentStoreOnce(home: string): Promise<void> {
+  if (sweptHomes.has(home)) return Promise.resolve();
+  sweptHomes.add(home);
+  return sweepAttachmentRoot(home).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 export interface TaskAttachments {
   /** The task the model reads: the typed text plus any outside text files. */
   task: string;
-  images: { mime: ImageMime; data: string }[];
+  /**
+   * The normalised image bytes, with the size the context estimator bills by.
+   */
+  images: { mime: ImageMime; data: string; width: number; height: number }[];
   /** PDFs for this run's opening turn, in the core wire shape. */
   documents: DocumentAttachment[];
   /** What the saved conversation keeps of these attachments — never bytes. */
   stored: StoredAttachment[];
   /**
-   * The bytes this message counts against the total: the included text, and the
-   * raw bytes for images and PDFs — what actually travels.
+   * The bytes this message counts against the total: the included text, the
+   * NORMALISED bytes for images, and the raw bytes for PDFs — what travels.
    */
   total: number;
   rejected: {
@@ -109,27 +144,18 @@ export function tooManyFilesSentence(files: number): string {
   );
 }
 
-/** `shot.png is 4 MB. One image can be at most 3 MB.` Only for a size cause. */
-async function imageSizeSentence(raw: string, root: string): Promise<string | undefined> {
-  const path = isAbsoluteMention(raw) ? raw : join(root, raw);
-  try {
-    const info = await stat(path);
-    if (!info.isFile() || info.size <= MAX_IMAGE_BYTES) return undefined;
-    return (
-      `${baseName(raw)} is ${humanBytes(info.size)}. ` +
-      `One image can be at most ${humanBytes(MAX_IMAGE_BYTES)}.`
-    );
-  } catch {
-    return undefined;
-  }
-}
-
-/** What the host says when a file was accepted: its name and its real size. */
+/**
+ * What the host says when a file was accepted: its name and the size the
+ * message carries. An image is scaled before it is sent, so its number is the
+ * normalised byte count, not the source file's.
+ */
 export function attachedNotice(attachment: StoredAttachment): string {
   const size =
     attachment.kind === 'text'
       ? (attachment.size ?? Buffer.byteLength(attachment.body, 'utf8'))
-      : attachment.size;
+      : attachment.kind === 'image'
+        ? attachment.bytes
+        : attachment.size;
   return `Attached ${attachment.name} — ${humanBytes(size)}.`;
 }
 
@@ -153,6 +179,7 @@ export function messageTotalNotice(used: number): string {
 export async function taskAttachments(
   task: string,
   root: string,
+  store: AttachmentStoreRef,
 ): Promise<TaskAttachments> {
   const images: TaskAttachments['images'] = [];
   const documents: TaskAttachments['documents'] = [];
@@ -193,35 +220,60 @@ export async function taskAttachments(
       const loaded = absolute
         ? await loadImageFile(raw, MAX_IMAGE_BYTES)
         : await loadImageAttachment(raw, root, MAX_IMAGE_BYTES);
-      if (loaded.ok) {
-        const over = overTotalSentence(total, loaded.image.bytes);
-        if (over !== undefined) {
-          rejected.push({ path: raw, kind: 'image', reason: 'over the message total', sentence: over });
-          continue;
-        }
-        images.push({ mime: loaded.image.mime, data: loaded.image.data });
-        stored.push({
-          kind: 'image',
-          path: raw,
-          name: loaded.image.name,
-          size: loaded.image.bytes,
-          mime: loaded.image.mime,
-          digest: digestOf(loaded.image.data),
-        });
-        total += loaded.image.bytes;
-      } else {
-        // The loader checked the size before the bytes, so a size cause is the
-        // only one that gets the sentence; every other cause keeps its words.
-        const sentence = loaded.reason.includes('is over the')
-          ? await imageSizeSentence(raw, root)
-          : undefined;
+      if (!loaded.ok) {
+        rejected.push({ path: raw, kind: 'image', reason: loaded.reason });
+        continue;
+      }
+      // Every image is normalised before it is sent (2026-12-01): the long edge
+      // is capped, EXIF is applied and metadata is stripped. The bytes that
+      // travel are the bytes that are stored and counted.
+      const source = Buffer.from(loaded.image.data, 'base64');
+      const normal = await normaliseImage(source);
+      if (!normal.ok) {
+        rejected.push({ path: raw, kind: 'image', reason: normal.reason });
+        continue;
+      }
+      const sent = normal.image.bytes.length;
+      const over = overTotalSentence(total, sent);
+      if (over !== undefined) {
+        rejected.push({ path: raw, kind: 'image', reason: 'over the message total', sentence: over });
+        continue;
+      }
+      let storedName: string;
+      try {
+        storedName = (
+          await storeNormalisedImage({
+            home: store.home,
+            projectKey: store.projectKey,
+            image: normal.image,
+          })
+        ).name;
+      } catch {
         rejected.push({
           path: raw,
           kind: 'image',
-          reason: loaded.reason,
-          ...(sentence === undefined ? {} : { sentence }),
+          reason: 'could not keep a copy of this image',
         });
+        continue;
       }
+      images.push({
+        mime: normal.image.mime,
+        data: normal.image.bytes.toString('base64'),
+        width: normal.image.width,
+        height: normal.image.height,
+      });
+      stored.push({
+        kind: 'image',
+        storedName,
+        sourcePath: raw,
+        sourceSha256: createHash('sha256').update(source).digest('hex'),
+        name: loaded.image.name,
+        mime: normal.image.mime,
+        width: normal.image.width,
+        height: normal.image.height,
+        bytes: sent,
+      });
+      total += sent;
       continue;
     }
 
@@ -346,6 +398,7 @@ function pdfNote(name: string, why: ImageNoteWhy): string {
 export async function replayAttachments(
   rows: readonly ChatRow[],
   root: string,
+  store: AttachmentStoreRef,
 ): Promise<ChatRow[]> {
   type ImageRef = Extract<StoredAttachment, { kind: 'image' }>;
   type PdfRef = Extract<StoredAttachment, { kind: 'pdf' }>;
@@ -360,7 +413,10 @@ export async function replayAttachments(
   });
   const newestImages = new Set(images.slice(-REPLAY_IMAGE_LIMIT).map((entry) => entry.attachment));
   const newestPdfs = new Set(pdfs.slice(-REPLAY_PDF_LIMIT).map((entry) => entry.attachment));
-  const carriedImages = new Map<number, { mime: ImageMime; data: string }[]>();
+  const carriedImages = new Map<
+    number,
+    { mime: ImageMime; data: string; width?: number; height?: number }[]
+  >();
   const carriedPdfs = new Map<number, DocumentAttachment[]>();
   const notes = new Map<number, string[]>();
   const note = (row: number, text: string): void => {
@@ -372,9 +428,36 @@ export async function replayAttachments(
       note(row, imageNote(attachment.name, 'not included'));
       continue;
     }
-    const loaded = isAbsoluteMention(attachment.path)
-      ? await loadImageFile(attachment.path, MAX_IMAGE_BYTES)
-      : await loadImageAttachment(attachment.path, root, MAX_IMAGE_BYTES);
+    // The sent copy first (2026-12-01): the store holds the normalised bytes,
+    // so a source that moved, changed or was deleted cannot alter the replay.
+    if (attachment.storedName !== undefined) {
+      let bytes: Buffer;
+      try {
+        bytes = await readStoredImage({
+          home: store.home,
+          projectKey: store.projectKey,
+          name: attachment.storedName,
+        });
+      } catch {
+        note(row, imageNote(attachment.name, 'no longer available'));
+        continue;
+      }
+      carriedImages.set(row, [
+        ...(carriedImages.get(row) ?? []),
+        {
+          mime: attachment.mime,
+          data: bytes.toString('base64'),
+          ...(attachment.width === undefined ? {} : { width: attachment.width }),
+          ...(attachment.height === undefined ? {} : { height: attachment.height }),
+        },
+      ]);
+      continue;
+    }
+    // A row saved before the store: re-read the source and check its digest,
+    // exactly as before. It cannot promise the normalised bytes of 2026-12-01.
+    const loaded = isAbsoluteMention(attachment.sourcePath)
+      ? await loadImageFile(attachment.sourcePath, MAX_IMAGE_BYTES)
+      : await loadImageAttachment(attachment.sourcePath, root, MAX_IMAGE_BYTES);
     if (!loaded.ok) {
       note(
         row,
@@ -387,7 +470,7 @@ export async function replayAttachments(
       );
       continue;
     }
-    if (digestOf(loaded.image.data) !== attachment.digest) {
+    if (digestOf(loaded.image.data) !== attachment.sourceSha256) {
       note(row, imageNote(attachment.name, 'changed since it was sent'));
       continue;
     }

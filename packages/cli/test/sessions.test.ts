@@ -95,11 +95,14 @@ describe('session store', () => {
         attachments: [
           {
             kind: 'image',
-            path: '/tmp/shot.png',
+            storedName: `${'ab'.repeat(32)}.png`,
+            sourcePath: '/tmp/shot.png',
+            sourceSha256: 'ab'.repeat(32),
             name: 'shot.png',
-            size: 68,
             mime: 'image/png',
-            digest: 'ab'.repeat(32),
+            width: 1,
+            height: 1,
+            bytes: 68,
           },
           { kind: 'pdf', path: '/tmp/spec.pdf', name: 'spec.pdf', size: 1024, digest: 'cd'.repeat(32) },
           { kind: 'text', name: 'notes.txt', body: 'alpha' },
@@ -126,6 +129,16 @@ describe('session store', () => {
         attachments: [
           { kind: 'image', path: 'x', name: 'x', size: 1, mime: 'text/plain', digest: 'd' },
           { kind: 'image', path: 'y', name: 'y', size: 1, mime: 'image/png' },
+          // A row saved before the attachment store (2026-12-01): the older
+          // keys are read into the same shape, with no stored copy.
+          {
+            kind: 'image',
+            path: '/tmp/old.png',
+            name: 'old.png',
+            size: 42,
+            mime: 'image/png',
+            digest: 'ef'.repeat(32),
+          },
           { kind: 'pdf', path: 'p', name: 'p', size: 'big', digest: 'd' },
           { kind: 'text', name: 5, body: 'b' },
           { kind: 'text', name: 'ok.txt', body: 'fine' },
@@ -135,6 +148,14 @@ describe('session store', () => {
     ];
     saveSession(root, env, session);
     expect(loadSession(root, env, session.id)?.log?.[0]?.attachments).toEqual([
+      {
+        kind: 'image',
+        sourcePath: '/tmp/old.png',
+        sourceSha256: 'ef'.repeat(32),
+        name: 'old.png',
+        mime: 'image/png',
+        bytes: 42,
+      },
       { kind: 'text', name: 'ok.txt', body: 'fine' },
     ]);
   });

@@ -16,6 +16,7 @@ import {
 import { saveConfig } from './config.js';
 import { createStreamSink, executeTask, summary, undoDir, type RunSink } from './host.js';
 import { replayAttachments } from './attachments.js';
+import { platoHome, projectKey } from './paths.js';
 import { SESSION_HELP, type SessionOptions } from './session.js';
 import { listSessions } from './sessions.js';
 import { withCloseRejection, type Prompter } from './prompt.js';
@@ -190,7 +191,10 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     // opening turn. The same row in the history would send the turn twice.
     // Replay puts back what earlier turns carried: text bodies verbatim, the
     // newest three images as bytes.
-    const before = await replayAttachments([...log], options.root);
+    const before = await replayAttachments([...log], options.root, {
+      home: platoHome(options.env),
+      projectKey: projectKey(options.root),
+    });
     const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
     log.push(userRow);
     currentRow = userRow;

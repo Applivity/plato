@@ -26,6 +26,12 @@ const PNG = Buffer.from(
   'base64',
 );
 
+// A real 1x1 JPEG: a HEIC-named file must be judged by these bytes.
+const JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAYGBgYGBgYHBwYJCgkKCQ0MCwsMDRQODw4PDhQfExYTExYTHxshGxkbIRsxJiIiJjE4Ly0vOEQ9PURWUVZwcJYBBgYGBgYGBgcHBgkKCQoJDQwLCwwNFA4PDg8OFB8TFhMTFhMfGyEbGRshGzEmIiImMTgvLS84RD09RFZRVnBwlv/CABEIAAEAAQMBIQACEQEDEQH/xAAoAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgf/2gAMAwEAAhADEAAAAIobtf8A/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPwB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwB//9k=',
+  'base64',
+);
+
 function config(): PlatoConfig {
   return {
     connections: [{ id: 'stub', kind: 'openai', baseUrl: 'http://localhost:1/v1' }],
@@ -46,6 +52,11 @@ function env(home: string): Record<string, string> {
     PLATO_DISABLE_KEYRING: '1',
     PLATO_KEY_STUB: 'sk-test',
   };
+}
+
+/** Where a direct `imageMentions` call keeps its normalised copies. */
+function storeFor(root: string): { home: string; projectKey: string } {
+  return { home: join(root, 'home'), projectKey: 'test-project' };
 }
 
 const sink: RunSink = {
@@ -69,9 +80,12 @@ describe('image mentions', () => {
     const result = await imageMentions(
       'look at @shot.png and @fake.png and @notes.md',
       root,
+      storeFor(root),
     );
     expect(result.images).toHaveLength(1);
     expect(result.images[0]?.mime).toBe('image/png');
+    expect(result.images[0]?.width).toBe(1);
+    expect(result.images[0]?.height).toBe(1);
     expect(result.rejected).toEqual([
       { path: 'fake.png', reason: 'not a PNG, JPEG, WebP or GIF — the bytes are not an image, whatever the name says' },
     ]);
@@ -113,10 +127,20 @@ describe('image mentions', () => {
     expect(opening).toContain('image/png');
   });
 
+  it('attaches a JPEG named .heic, because the bytes decide', async () => {
+    const root = tempDir('plato-images-root-');
+    writeFileSync(join(root, 'photo.heic'), JPEG);
+    const result = await imageMentions('@photo.heic', root, storeFor(root));
+    expect(result.rejected).toEqual([]);
+    expect(result.images).toHaveLength(1);
+    expect(result.images[0]?.mime).toBe('image/jpeg');
+    expect(result.images[0]?.width).toBe(1);
+  });
+
   it('ignores a mention that is not image-shaped', async () => {
     const root = tempDir('plato-images-root-');
     writeFileSync(join(root, 'notes.md'), '# hi');
-    const result = await imageMentions('read @notes.md', root);
+    const result = await imageMentions('read @notes.md', root, storeFor(root));
     expect(result.images).toEqual([]);
     expect(result.rejected).toEqual([]);
   });

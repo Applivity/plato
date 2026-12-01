@@ -36,22 +36,35 @@ import type { Env } from './paths.js';
  */
 /**
  * What a user's message carried, as the saved conversation keeps it
- * (2026-11-30). Text is the exact body that was sent; an image is a POINTER —
- * path, name, size, type and digest of the bytes — never the bytes themselves.
- * The digest is what a later run checks before replaying: a changed file must
- * not be passed off as the one the user attached.
+ * (2026-11-30). Text is the exact body that was sent; an image is a POINTER,
+ * never the bytes themselves.
+ *
+ * 2026-12-01 (image round): an image is normalised before it is sent, and the
+ * normalised bytes are kept in the attachment store. The row names that copy
+ * (`storedName`) so a later run replays exactly what was sent, after the source
+ * has moved, changed or been deleted. The source path and its digest stay for
+ * display and for a row saved before the store existed; such a row carries no
+ * `storedName` and is replayed from its source, as it was before.
  */
 export type StoredAttachment =
   | {
       kind: 'image';
+      /**
+       * The copy in the attachment store: `<sha256>.<ext>`, the name
+       * `readStoredImage` takes. Absent on a row saved before the store.
+       */
+      storedName?: string;
       /** As typed or picked: workspace-relative, or absolute. */
-      path: string;
+      sourcePath: string;
+      /** sha256 of the SOURCE bytes, lowercase hex. */
+      sourceSha256: string;
       name: string;
-      /** Raw byte count, the number the cap and the display use. */
-      size: number;
       mime: ImageMime;
-      /** sha256 of the raw bytes, lowercase hex. */
-      digest: string;
+      /** The sent image's size after normalisation; absent on a pre-store row. */
+      width?: number;
+      height?: number;
+      /** The bytes the request carries, after normalisation. */
+      bytes: number;
     }
   | {
       kind: 'pdf';

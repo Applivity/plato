@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatProvider, Mode, TurnRequest, TurnResponse } from '@applivity/plato-core';
+import { normaliseImage } from '@applivity/plato-core';
 import type { PlatoConfig } from '../src/config.js';
 import {
   createStreamSink,
@@ -280,11 +281,18 @@ describe('one-shot host', () => {
     expect(result.code).toBe(0);
     // The image rides the user turn that carries the tool result, as a content
     // part of its own. Without the core dispatch this assertion fails: the tool
-    // is unknown, the result is an error, and no image part exists.
-    const base64 = png.toString('base64');
+    // is unknown, the result is an error, and no image part exists. The bytes
+    // sent are the normalised ones (2026-12-01), never the source file's.
+    const normal = await normaliseImage(png);
+    expect(normal.ok).toBe(true);
+    if (!normal.ok) return;
+    const base64 = normal.image.bytes.toString('base64');
     const sent = JSON.stringify(requests.at(-1));
     expect(sent).toContain('"type":"image"');
     expect(sent).toContain(base64);
+    // A clean image within 2,000 px keeps its compressed bytes: the round's
+    // no-transform rule, checked here on the tool-read path (2026-12-01).
+    expect(base64).toBe(png.toString('base64'));
 
     // The terminal names the file when the call starts, confirms it without
     // repeating the target, and never echoes the bytes.
@@ -908,10 +916,15 @@ describe('attachments from anywhere', () => {
     });
 
     expect(result.code).toBe(0);
+    // An attached image is normalised before it is sent (2026-12-01).
+    const normal = await normaliseImage(png);
+    expect(normal.ok).toBe(true);
+    if (!normal.ok) return;
+    const base64 = normal.image.bytes.toString('base64');
     const sent = JSON.stringify(requests.at(-1));
     expect(sent).toContain('"type":"image"');
-    expect(sent).toContain(png.toString('base64'));
-    expect(result.out).not.toContain(png.toString('base64'));
+    expect(sent).toContain(base64);
+    expect(result.out).not.toContain(base64);
   });
 
   it('asks before an outside read in the one-shot host, and denies by default', async () => {

@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatProvider, TurnRequest, TurnResponse } from '@applivity/plato-core';
-import { MAX_MESSAGE_ATTACH_FILES, textCutNote } from '@applivity/plato-core';
+import {
+  MAX_MESSAGE_ATTACH_FILES,
+  humanBytes,
+  normaliseImage,
+  textCutNote,
+} from '@applivity/plato-core';
 import {
   attachedNotice,
   messageTotalNotice,
@@ -42,6 +47,16 @@ function pngFiles(dir: string, count: number): string[] {
   });
 }
 
+/** Where a direct `taskAttachments` call keeps its normalised copies. */
+function storeFor(root: string): { home: string; projectKey: string } {
+  return { home: join(root, 'home'), projectKey: 'test-project' };
+}
+
+/** A real PNG padded to a source size; decoders ignore bytes after IEND. */
+function paddedPng(bytes: number): Buffer {
+  return Buffer.concat([PNG, Buffer.alloc(bytes - PNG.length)]);
+}
+
 /** A file whose bytes start with the PDF header and fill the rest. */
 function pdfFile(dir: string, name: string, bytes: number): string {
   const path = join(dir, name);
@@ -57,6 +72,7 @@ describe('the attachment limits', () => {
     const attached = await taskAttachments(
       files.map((path) => `@${path}`).join(' '),
       root,
+      storeFor(root),
     );
     expect(attached.stored).toHaveLength(MAX_MESSAGE_ATTACH_FILES);
     expect(attached.rejected).toHaveLength(1);
@@ -72,29 +88,68 @@ describe('the attachment limits', () => {
     const attached = await taskAttachments(
       files.map((path) => `@${path}`).join(' '),
       root,
+      storeFor(root),
     );
     expect(attached.stored).toHaveLength(MAX_MESSAGE_ATTACH_FILES);
     expect(attached.rejected).toEqual([]);
   });
 
-  it('names the file and its size when an image is over the cap', async () => {
+  it('accepts a 4 MB image that the old 3 MB cap refused', async () => {
     const root = tempDir('plato-limits-root-');
     const path = join(root, 'shot.png');
-    // The loader checks the size before the bytes, so the content need not be
-    // a PNG for this cause.
-    writeFileSync(path, Buffer.alloc(4 * 1024 * 1024));
-    const attached = await taskAttachments(`@${path}`, root);
-    expect(attached.stored).toEqual([]);
-    expect(attached.rejected[0]?.sentence).toBe(
-      'shot.png is 4 MB. One image can be at most 3 MB.',
+    const source = paddedPng(4 * 1024 * 1024);
+    writeFileSync(path, source);
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
+    expect(attached.rejected).toEqual([]);
+    expect(attached.stored).toHaveLength(1);
+    const stored = attached.stored[0];
+    expect(stored).toMatchObject({
+      kind: 'image',
+      name: 'shot.png',
+      mime: 'image/png',
+      width: 1,
+      height: 1,
+    });
+    if (stored?.kind !== 'image') return;
+    expect(stored.bytes).toBeLessThan(1024);
+    expect(stored.storedName).toMatch(/^[0-9a-f]{64}\.png$/);
+    expect(stored.sourceSha256).toBe(createHash('sha256').update(source).digest('hex'));
+    const copy = readFileSync(
+      join(root, 'home', 'attachments', 'test-project', stored.storedName!),
     );
+    expect(copy.equals(Buffer.from(attached.images[0]!.data, 'base64'))).toBe(true);
+  });
+
+  it('counts an image by its normalised bytes against the message total', async () => {
+    const root = tempDir('plato-limits-root-');
+    const path = join(root, 'photo.png');
+    writeFileSync(path, paddedPng(12 * 1024 * 1024));
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
+    expect(attached.rejected).toEqual([]);
+    expect(attached.stored).toHaveLength(1);
+    // The 12 MB source is under one message; only the scaled bytes count.
+    expect(attached.total).toBeLessThan(1024);
+  });
+
+  it('shows the normaliser sentence when an image holds too many pixels', async () => {
+    const root = tempDir('plato-limits-root-');
+    const path = join(root, 'scan.png');
+    // A real PNG header for 8000 x 6000 with no pixels: the guard refuses on
+    // the header alone, before a decode.
+    const header = Buffer.from(PNG.subarray(0, 33));
+    header.writeUInt32BE(8000, 16);
+    header.writeUInt32BE(6000, 20);
+    writeFileSync(path, header);
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
+    expect(attached.stored).toEqual([]);
+    expect(attached.rejected[0]?.reason).toContain('8000 x 6000');
   });
 
   it('refuses a file that takes the message over the total', async () => {
     const root = tempDir('plato-limits-root-');
     const first = pdfFile(root, 'first.pdf', 6 * 1024 * 1024);
     const second = pdfFile(root, 'second.pdf', 6 * 1024 * 1024);
-    const attached = await taskAttachments(`@${first} @${second}`, root);
+    const attached = await taskAttachments(`@${first} @${second}`, root, storeFor(root));
     expect(attached.stored).toHaveLength(1);
     expect(attached.documents).toHaveLength(1);
     expect(attached.rejected[0]?.sentence).toBe(
@@ -106,7 +161,7 @@ describe('the attachment limits', () => {
     const root = tempDir('plato-limits-root-');
     const first = pdfFile(root, 'first.pdf', 5 * 1024 * 1024);
     const second = pdfFile(root, 'second.pdf', 5 * 1024 * 1024);
-    const attached = await taskAttachments(`@${first} @${second}`, root);
+    const attached = await taskAttachments(`@${first} @${second}`, root, storeFor(root));
     expect(attached.rejected).toEqual([]);
     expect(attached.stored).toHaveLength(2);
     expect(attached.documents).toHaveLength(2);
@@ -115,7 +170,7 @@ describe('the attachment limits', () => {
   it('accepts a PDF by its bytes and stores a pointer, not the bytes', async () => {
     const root = tempDir('plato-limits-root-');
     const path = pdfFile(root, 'spec.pdf', 1024);
-    const attached = await taskAttachments(`@${path} read this`, root);
+    const attached = await taskAttachments(`@${path} read this`, root, storeFor(root));
     expect(attached.rejected).toEqual([]);
     expect(attached.documents).toEqual([
       { mime: 'application/pdf', data: readFileSync(path).toString('base64'), name: 'spec.pdf' },
@@ -137,7 +192,7 @@ describe('the attachment limits', () => {
     writeFileSync(pdfNamedTxt, '%PDF-1.4\nbody');
     const textNamedPdf = join(root, 'notes.pdf');
     writeFileSync(textNamedPdf, 'plain words');
-    const attached = await taskAttachments(`@${pdfNamedTxt} @${textNamedPdf}`, root);
+    const attached = await taskAttachments(`@${pdfNamedTxt} @${textNamedPdf}`, root, storeFor(root));
     expect(attached.stored[0]?.kind).toBe('pdf');
     expect(attached.stored[1]?.kind).toBe('text');
   });
@@ -145,7 +200,7 @@ describe('the attachment limits', () => {
   it('names the file and its size when a PDF is over the cap', async () => {
     const root = tempDir('plato-limits-root-');
     const path = pdfFile(root, 'spec.pdf', 9 * 1024 * 1024);
-    const attached = await taskAttachments(`@${path}`, root);
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
     expect(attached.stored).toEqual([]);
     expect(attached.rejected[0]?.sentence).toBe(
       'spec.pdf is 9 MB. One PDF can be at most 8 MB.',
@@ -156,7 +211,7 @@ describe('the attachment limits', () => {
     const root = tempDir('plato-limits-root-');
     const path = join(root, 'huge.txt');
     writeFileSync(path, 'x'.repeat(1_500_000));
-    const attached = await taskAttachments(`@${path}`, root);
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
     expect(attached.stored).toEqual([]);
     expect(attached.rejected[0]?.sentence).toBe(
       'huge.txt is 1.4 MB. One text file can be at most 1 MB.',
@@ -169,7 +224,7 @@ describe('the attachment limits', () => {
     const second = join(root, 'second.txt');
     writeFileSync(first, 'a'.repeat(300_000));
     writeFileSync(second, 'b'.repeat(300_000));
-    const attached = await taskAttachments(`@${first} @${second}`, root);
+    const attached = await taskAttachments(`@${first} @${second}`, root, storeFor(root));
     expect(attached.rejected).toEqual([]);
     expect(attached.stored[0]).toMatchObject({ kind: 'text', size: 300_000 });
     expect(attached.stored[1]).toMatchObject({ kind: 'text', size: 300_000, path: second });
@@ -196,11 +251,14 @@ describe('the attachment limits', () => {
     expect(
       attachedNotice({
         kind: 'image',
-        path: '/tmp/shot.png',
+        storedName: `${'a'.repeat(64)}.png`,
+        sourcePath: '/tmp/shot.png',
+        sourceSha256: 'ab',
         name: 'shot.png',
-        size: 68,
         mime: 'image/png',
-        digest: 'ab',
+        width: 1,
+        height: 1,
+        bytes: 68,
       }),
     ).toBe('Attached shot.png — 68 bytes.');
     expect(attachedNotice({ kind: 'text', name: 'notes.txt', body: 'alpha' })).toBe(
@@ -216,9 +274,58 @@ describe('the attachment limits', () => {
     writeFileSync(path, PNG);
     const active = openSession(dir, root);
     await active.submit(`@${path} what is this?`);
+    // The notice names the size the message carries: the normalised bytes, not
+    // the source file's.
+    const normal = await normaliseImage(PNG);
+    expect(normal.ok).toBe(true);
+    if (!normal.ok) return;
     expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
-      `Attached shot.png — ${PNG.length} bytes.`,
+      `Attached shot.png — ${humanBytes(normal.image.bytes.length)}.`,
     );
+  });
+
+  it('prints the HEIC sentence and attaches nothing', async () => {
+    const dir = tempDir('plato-limits-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const path = join(dir, 'photo.heic');
+    // A HEIC header: the type the commonest phone photo actually has.
+    writeFileSync(
+      path,
+      Buffer.concat([
+        Buffer.from([0, 0, 0, 0x18]),
+        Buffer.from('ftypheic', 'latin1'),
+        Buffer.alloc(16),
+      ]),
+    );
+    const active = openSession(dir, root);
+    await active.submit(`@${path}`);
+    const texts = active.getSnapshot().rows.map((row) => row.text);
+    expect(texts).toContain(
+      `Image @${path} not attached — this is a HEIC photo, which Plato cannot read; save it as JPEG and attach that`,
+    );
+    expect(texts.some((text) => text.startsWith('Attached '))).toBe(false);
+  });
+
+  it('shows the normaliser sentence when an image is refused', async () => {
+    const dir = tempDir('plato-limits-session-');
+    const root = join(dir, 'root');
+    mkdirSync(root);
+    const path = join(dir, 'scan.png');
+    // A 48 MP header with no pixels: refused before any decode.
+    const header = Buffer.from(PNG.subarray(0, 33));
+    header.writeUInt32BE(8000, 16);
+    header.writeUInt32BE(6000, 20);
+    writeFileSync(path, header);
+    const active = openSession(dir, root);
+    await active.submit(`@${path}`);
+    const texts = active.getSnapshot().rows.map((row) => row.text);
+    expect(
+      texts.some(
+        (text) =>
+          text.startsWith(`Image @${path} not attached —`) && text.includes('8000 x 6000'),
+      ),
+    ).toBe(true);
   });
 
   it('says how full the message is, once, when it is near the total', async () => {

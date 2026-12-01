@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { INBOUND_MARKER, REPLY_MARKER, type ImageMime, type Mode } from '@applivity/plato-core';
+import { INBOUND_MARKER, REPLY_MARKER, type Mode } from '@applivity/plato-core';
 import type { ChatRow, StoredAttachment } from './compaction.js';
 import type { Team } from './config.js';
 import { platoHome, projectKey, type Env } from './paths.js';
@@ -107,8 +107,10 @@ export function saveSession(
 
 /**
  * The attachments a saved message recorded. Read strictly: an image is a
- * pointer (path, name, size, type, digest) and a text attachment is its exact
- * body; anything that does not fit that shape is dropped, not trusted.
+ * pointer (its stored copy's name, the source path and digest, type, size) and
+ * a text attachment is its exact body; anything that does not fit that shape is
+ * dropped, not trusted. A row saved before the attachment store keeps the older
+ * keys (`path`, `size`, `digest`) and is read into the same shape.
  */
 function parseAttachments(value: unknown): StoredAttachment[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -149,22 +151,29 @@ function parseAttachments(value: unknown): StoredAttachment[] | undefined {
     const mime = a['mime'];
     const known =
       mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif';
+    if (!known || typeof a['name'] !== 'string') continue;
+    const bytes = typeof a['bytes'] === 'number' ? a['bytes'] : a['size'];
+    const sourcePath = typeof a['sourcePath'] === 'string' ? a['sourcePath'] : a['path'];
+    const sourceSha256 =
+      typeof a['sourceSha256'] === 'string' ? a['sourceSha256'] : a['digest'];
     if (
-      known &&
-      typeof a['path'] === 'string' &&
-      typeof a['name'] === 'string' &&
-      typeof a['size'] === 'number' &&
-      typeof a['digest'] === 'string'
+      typeof bytes !== 'number' ||
+      typeof sourcePath !== 'string' ||
+      typeof sourceSha256 !== 'string'
     ) {
-      out.push({
-        kind: 'image',
-        path: a['path'],
-        name: a['name'],
-        size: a['size'],
-        mime: mime as ImageMime,
-        digest: a['digest'],
-      });
+      continue;
     }
+    out.push({
+      kind: 'image',
+      ...(typeof a['storedName'] === 'string' ? { storedName: a['storedName'] } : {}),
+      sourcePath,
+      sourceSha256,
+      name: a['name'],
+      mime,
+      ...(typeof a['width'] === 'number' ? { width: a['width'] } : {}),
+      ...(typeof a['height'] === 'number' ? { height: a['height'] } : {}),
+      bytes,
+    });
   }
   return out.length === 0 ? undefined : out;
 }

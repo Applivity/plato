@@ -73,7 +73,7 @@ import {
   type RunSink,
 } from './host.js';
 import type { ObserverEvent, ObserverSpec } from './team.js';
-import type { Env } from './paths.js';
+import { platoHome, projectKey, type Env } from './paths.js';
 
 /**
  * The interactive session: the pure view state the terminal renders, plus the
@@ -1012,7 +1012,10 @@ export class Session {
     // and must not ride the request twice — with attachments, twice would mean
     // two copies of the same image bytes. Replay puts back what each earlier
     // turn carried: text bodies verbatim, the newest three images as bytes.
-    const before = await replayAttachments([...this.log], this.base.root);
+    const before = await replayAttachments([...this.log], this.base.root, {
+      home: platoHome(this.base.env),
+      projectKey: projectKey(this.base.root),
+    });
     // D49cq: an inbound run already has its `↳ from …` row. The provenance
     // wrapper is what the MODEL reads; printing it again as a user turn would
     // show the receiving user words they never typed.
