@@ -31,6 +31,8 @@ import { fileURLToPath } from 'node:url';
 
 import esbuild from 'esbuild';
 
+import { copyWasm } from '../scripts/wasm-files.mjs';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(HERE, '..', '..', '..');
 const HOST_ENTRY = join(REPO, 'packages', 'vs', 'host', 'entry.ts');
@@ -135,6 +137,14 @@ await esbuild.build({
   format: 'cjs',
   outfile: bundle,
   logLevel: 'silent',
+  define: {
+    // The output is CommonJS, so `import.meta` does not exist. Core's codec
+    // module calls `createRequire(import.meta.url)` at load time; without the
+    // define esbuild substitutes an empty object and the bundle throws on its
+    // first import. Packaged hosts set a wasm directory before any image, so
+    // the fallback this replacement enables is never used.
+    'import.meta.url': '"file:///"',
+  },
   plugins: [
     {
       name: 'vscode-shim',
@@ -144,6 +154,10 @@ await esbuild.build({
     },
   ],
 });
+// Image round (2026-12-01): the codec wasm files, beside this bundle, which is
+// where the host looks when its extension directory has no `dist/wasm` (the
+// shim's extensionPath is the temp workspace).
+await copyWasm(join(BUILD, 'wasm'));
 const { start } = createRequire(import.meta.url)(bundle);
 
 /** Everything the host posted, in order, and when each reached the chat. */

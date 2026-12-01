@@ -141,7 +141,8 @@ try {
   /* 1. The row records what it carried; the follow-up replays it.    */
   /* ================================================================ */
   const h1 = await startHost();
-  await attach(h1, [shot, note]);
+  const attached = await attach(h1, [shot, note]);
+  const imageSize = attached.accepted.find((a) => a.image).size;
   await ask(h1, 'What does this error say?', 'It is a Kafka timeout.');
   // The row is written at send and filled at run start; both writes are
   // synchronous in the shim, so the state on disk is settled by here.
@@ -155,9 +156,22 @@ try {
   const txt = sent.att.find((a) => a.kind === 'text');
   assert.equal(img.path, shot, 'the image is named by its stored path');
   assert.equal(img.name, 'shot.png', 'and by its base name');
-  assert.equal(img.size, PNG.length, 'the size is the RAW byte count');
+  // Image round (2026-12-01): the row is about the NORMALISED image — that is
+  // what was sent — and it names the store copy a replay reads.
+  assert.equal(img.size, imageSize, 'the size is the normalised byte count');
   assert.equal(img.mime, 'image/png', 'the bytes decided the type');
-  assert.equal(img.digest, digestOf(PNG), 'the digest is over the bytes sent');
+  assert.equal(img.width, 1, 'the normalised pixel width is kept');
+  assert.equal(img.height, 1, 'and the height');
+  assert.match(String(img.storedName), /^[0-9a-f]{64}\.png$/, 'the store copy is named');
+  assert.equal(img.digest, img.storedName.slice(0, 64), 'the digest is over the bytes sent');
+  assert.equal(img.sourceSha256, digestOf(PNG), 'the source digest is kept beside it');
+  {
+    const store =
+      join(PLATO_HOME, 'attachments',
+        createHash('sha1').update(ROOT).digest('hex').slice(0, 8), img.storedName);
+    assert.ok(existsSync(store), 'the normalised bytes are in the attachment store');
+    assert.equal(digestOf(readFileSync(store)), img.digest, 'and the digest is over them');
+  }
   assert.equal(txt.path, note, 'the text file is named by its stored path');
   assert.equal(txt.name, 'errors.txt', 'and by its base name');
   assert.equal(txt.body, BODY, 'the EXACT body that was sent is stored');
@@ -213,7 +227,7 @@ try {
     const pi = byPath.get(shot);
     assert.equal(pi.kind, 'image', 'the image preview is an image');
     assert.ok(String(pi.thumb).length > 0, 'the image preview has a source');
-    assert.equal(pi.size, PNG.length, 'and the image size');
+    assert.equal(pi.size, imageSize, 'and the normalised image size');
     const pt = byPath.get(note);
     assert.equal(pt.kind, 'text', 'the text preview is text');
     assert.ok(String(pt.lines).includes(BODY_WORD), 'with the stored first lines');
@@ -221,39 +235,47 @@ try {
   }
 
   /* ================================================================ */
-  /* 2. A missing file, then a changed one: honest, never stale.      */
+  /* 2. The source may be deleted or changed: the store is the truth. */
   /* ================================================================ */
+  // Image round (2026-12-01): a replay reads the STORE copy, so the source
+  // file's fate cannot alter what a later turn shows the model. The honest
+  // notes ("no longer available", "changed since it was sent") remain for a
+  // row written before the store — see `readReplayImage` — and for PDFs and
+  // text, which are still read fresh by decision.
   rmSync(shot);
   await ask(h1, 'Any advice?', 'Retry with a longer timeout.');
   {
     const calls2 = await agentCalls();
     const c = calls2[calls2.length - 1];
-    assert.equal(c.imageParts, 0, 'a deleted image is not re-sent');
-    assert.ok(
+    assert.equal(c.imageParts, 1, 'a deleted source still replays, from the store');
+    assert.equal(
       c.userTexts.some((t) => /no longer available/.test(t)),
-      'the turn says the file is gone instead of leaving a silent gap',
+      false,
+      'and the turn needs no note about the source',
     );
     assert.ok(
       c.userTexts.some((t) => t.includes(BODY_WORD)),
-      'the text body still replays — only the image was lost',
+      'the text body still replays too',
     );
   }
-  // The hover is honest about it too.
+  // The hover is served from the store as well, so it still draws.
   {
     const from = posts.length;
     h1.receive({ type: 'attach-info', paths: [shot] });
-    const info = await waitPost((m) => m.type === 'attach-info', 'the missing-file answer', from);
-    assert.ok(String(info.entries[0].missing).length > 0, 'the preview says the file is gone');
+    const info = await waitPost((m) => m.type === 'attach-info', 'the store-fed preview', from);
+    assert.ok(String(info.entries[0].thumb).length > 0, 'the preview still draws');
+    assert.equal(info.entries[0].missing, undefined, 'and does not call the image missing');
   }
   writeFileSync(shot, PNG_CHANGED);
   await ask(h1, 'Try once more.', 'It will time out again.');
   {
     const calls3 = await agentCalls();
     const c = calls3[calls3.length - 1];
-    assert.equal(c.imageParts, 0, 'a changed image is refused, not sent as current');
-    assert.ok(
+    assert.equal(c.imageParts, 1, 'a changed source does not change the replay');
+    assert.equal(
       c.userTexts.some((t) => /changed since it was sent/.test(t)),
-      'and the turn says the file changed',
+      false,
+      'and no "changed" note is needed: the stored bytes are what was sent',
     );
   }
 

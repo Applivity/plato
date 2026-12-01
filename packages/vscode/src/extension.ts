@@ -74,13 +74,25 @@ import {
   type StuckRequest,
   writePathsOf,
   loadProjectFile,
-  loadImageAttachment,
   loadImageFile,
   probeImageFile,
   sniffImageMime,
   humanBytes,
   readErrorReason,
-  sweepPastedFiles,
+  // 2026-12-01 (image round): every attached image is normalised before it is
+  // kept, the normalised bytes go to Plato's attachment store, and both the
+  // send and every replay read THAT copy — never the source path again.
+  normaliseImage,
+  storeNormalisedImage,
+  readStoredImage,
+  setImageWasmDir,
+  attachmentStoreDir,
+  type StoredImage,
+  // 2026-12-01 (image round): the pasted-only sweep became the attachment
+  // store sweep. Core no longer exports the old name; the same call collects
+  // the pasted copies, and the store is swept whole by `sweepAttachmentRoot`.
+  sweepAttachmentStore,
+  sweepAttachmentRoot,
   IdleFold,
   recentWorkBlock,
   DEFAULT_MAX_IMAGE_BYTES,
@@ -157,7 +169,7 @@ import { resolvePlatoHome } from './home.js';
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, join } from 'node:path';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
@@ -166,9 +178,13 @@ const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
 // the per-file text cap, the image, PDF and message caps and the file count —
 // so host, CLI and page cannot disagree.
 /**
- * D49o: images get their own cap, measured on RAW bytes. The text cap is in
- * chars and meaningless here — and measuring base64 instead would refuse files
- * comfortably inside the limit, since encoding inflates by ~33%.
+ * D49o: images get their own cap, measured on the SOURCE bytes. The text cap
+ * is in chars and meaningless here — and measuring base64 instead would refuse
+ * files comfortably inside the limit, since encoding inflates by ~33%.
+ *
+ * Image round (2026-12-01): this is a source cap only. Every image is
+ * normalised before it is sent, and the message's 10 MB total is measured on
+ * the NORMALISED bytes, which is what the provider actually receives.
  */
 const MAX_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES;
 
@@ -405,6 +421,15 @@ function sideSurface(view: vscode.WebviewView): ChatSurface {
 }
 
 export function activate(ctx: vscode.ExtensionContext): void {
+  // 2026-12-01 (image round): the codec wasm files travel beside the bundle
+  // (`dist/wasm`), because a VSIX has no `node_modules` for the codecs to be
+  // resolved from. This must be set before the first image is normalised. A
+  // host with a different layout (the Visual Studio sidecar) may set its own
+  // directory after activate; this call is the default it overrides.
+  const packedWasm = join(ctx.extensionPath, 'dist', 'wasm');
+  setImageWasmDir(
+    existsSync(join(packedWasm, 'mozjpeg_dec.wasm')) ? packedWasm : join(__dirname, 'wasm'),
+  );
   const caps = hostCapabilities(ctx);
   // The open conversations of this window. Each entry owns its own panel and
   // its own ChatHost; nothing in this map is shared between chats except the
@@ -629,6 +654,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
         localResourceRoots: [
           ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
           vscode.Uri.file(join(homePlatoDir(), 'pasted')),
+          // Image round (2026-12-01): the normalised store, where a preview
+          // of a sent image is read from.
+          vscode.Uri.file(join(homePlatoDir(), 'attachments')),
         ],
       },
     );
@@ -643,10 +671,16 @@ export function activate(ctx: vscode.ExtensionContext): void {
   // else would ever collect them; a week is long enough for the conversation
   // that received one to still need it.
   setTimeout(() => {
-    void sweepPastedFiles(
+    void sweepAttachmentStore(
       join(homePlatoDir(), 'pasted'),
       7 * 24 * 60 * 60 * 1000,
     );
+  }, 0);
+  // Image round (2026-12-01): every project's store is swept, not only this
+  // window's first workspace folder — a project used only from the terminal
+  // has no editor window to sweep it. Ninety days, core's own default.
+  setTimeout(() => {
+    void sweepAttachmentRoot(homePlatoDir());
   }, 0);
 
   // D49bb: the protected list is the owner's. Read once at activation and again
@@ -802,6 +836,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
               localResourceRoots: [
                 ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
                 vscode.Uri.file(join(homePlatoDir(), 'pasted')),
+                // Image round (2026-12-01): see the chat tab's roots.
+                vscode.Uri.file(join(homePlatoDir(), 'attachments')),
               ],
             };
             void attach(sideSurface(view), SIDE_ID, {
@@ -1170,7 +1206,36 @@ interface AskQuestion {
  * stored; `name` is what the bubble and the preview show.
  */
 type CarriedAtt =
-  | { kind: 'image'; path: string; name: string; size: number; mime: ImageMime; digest: string }
+  | {
+      kind: 'image';
+      /**
+       * The SOURCE path, as the person attached it — display and identity.
+       * The same fact the terminal's row calls `sourcePath`; the stored copy
+       * is `storedName`, below.
+       */
+      path: string;
+      name: string;
+      /**
+       * The NORMALISED byte count — what the provider is sent — NOT the
+       * file's size on disk. The same fact the terminal's row calls `bytes`;
+       * the source file's own digest is `sourceSha256`, never its length.
+       */
+      size: number;
+      mime: ImageMime;
+      /** SHA-256 of the bytes sent — the stored copy's digest. */
+      digest: string;
+      /**
+       * Image round (2026-12-01): the store copy a replay reads
+       * (`<sha256>.<ext>` under `<home>/attachments/<project-key>`). Absent on
+       * rows written before the store existed; those replay from the source.
+       */
+      storedName?: string;
+      /** The source file's own digest, kept for diagnosis — never replayed. */
+      sourceSha256?: string;
+      /** The normalised pixel size, after orientation and resize. */
+      width?: number;
+      height?: number;
+    }
   | { kind: 'pdf'; path: string; name: string; size: number; digest: string }
   | { kind: 'text'; path: string; name: string; body: string;
       /** 2026-12-01: the message's text budget cut this file. */
@@ -1631,6 +1696,15 @@ class ChatHost {
   private pendingAttachments: string[] = [];
   /** D49o: attached images, kept apart from text so they never enter the task. */
   private pendingImages: string[] = [];
+  /**
+   * Image round (2026-12-01): what each pending image became in the attachment
+   * store, keyed by the source path the chip and the row use. The send and the
+   * replay read the store copy; the source path is display only.
+   */
+  private pendingImageStore = new Map<
+    string,
+    { stored: StoredImage; sourceSha256: string }
+  >();
   /** Limits (2026-11-30): attached PDFs, sent natively as documents. */
   private pendingPdfs: string[] = [];
   /** D44c: /history-imported conversation awaiting the next run. */
@@ -2472,12 +2546,14 @@ class ChatHost {
             (p) => p !== m.path,
           );
           this.pendingImages = this.pendingImages.filter((p) => p !== m.path);
+          this.pendingImageStore.delete(m.path);
           this.pendingPdfs = this.pendingPdfs.filter((p) => p !== m.path);
           return;
         }
         if (m.type === 'attach-clear') {
           this.pendingAttachments = [];
           this.pendingImages = [];
+          this.pendingImageStore.clear();
           this.pendingPdfs = [];
           return;
         }
@@ -3209,37 +3285,28 @@ class ChatHost {
       };
 
       // D49o: validated HERE, not at send time, so a bad image is refused while
-      // the user is still looking at the picker. The bytes are re-read at send,
-      // which is what the text attachments already do.
+      // the user is still looking at the picker.
+      //
+      // Image round (2026-12-01): the image is NORMALISED here and the result
+      // is kept in the attachment store. What the message sends, and what every
+      // later replay reads, is that stored copy — the source path is display
+      // only from this point on. A refusal is core's own sentence, shown in
+      // the slot the attach result already uses; there is no second dialog.
       if (looksLikeImage(stored)) {
-        // Limits (2026-11-30): the cap refusal is its own sentence, measured on
-        // the file as it is now. The loader below still makes the final call —
-        // the bytes, not the name, decide what an image is.
-        if (rawSize !== null && rawSize > MAX_IMAGE_BYTES) {
-          rejected.push({
-            path: stored,
-            // `error` stays the machine-readable reason existing callers and
-            // tests read; `sentence` is what the person is shown.
-            error:
-              humanBytes(rawSize) + ' is over the ' + humanBytes(MAX_IMAGE_BYTES) + ' limit',
-            sentence:
-              name + ' is ' + humanBytes(rawSize) + '. One image can be at most '
-              + humanBytes(MAX_IMAGE_BYTES) + '.',
-          });
-          continue;
-        }
-        const img = absolute
-          ? await loadImageFile(stored, MAX_IMAGE_BYTES)
-          : await loadImageAttachment(stored, root, MAX_IMAGE_BYTES);
-        if (!img.ok) {
+        const normal = await this.normaliseAttachedImage(abs);
+        if ('reason' in normal) {
           // Offered as an image, so it must BE one. No silent fall back to the
           // text path — that would attach a corrupt PNG as mojibake.
-          rejected.push({ path: stored, error: img.reason });
+          rejected.push({ path: stored, error: normal.reason, sentence: normal.reason });
           continue;
         }
-        if (await tooMuch(img.image.bytes)) continue;
+        if (await tooMuch(normal.stored.bytes)) continue;
         this.pendingImages.push(stored);
-        accepted.push({ path: stored, name, image: true, size: img.image.bytes });
+        this.pendingImageStore.set(stored, {
+          stored: normal.stored,
+          sourceSha256: normal.sourceSha256,
+        });
+        accepted.push({ path: stored, name, image: true, size: normal.stored.bytes });
         continue;
       }
 
@@ -3301,6 +3368,62 @@ class ChatHost {
   }
 
   /**
+   * Normalise one picked image and keep the result in the attachment store
+   * (2026-12-01, the image round).
+   *
+   * The source cap is checked on its stat first, so a file over 20 MB is
+   * refused without being read; the normaliser then decides the rest from the
+   * bytes (type, pixel cap, decode) and says why in a sentence a person can
+   * read. A store failure is a sentence too — the picker's one slot is the
+   * only place an attach answers.
+   */
+  private async normaliseAttachedImage(abs: string): Promise<
+    { stored: StoredImage; sourceSha256: string } | { reason: string }
+  > {
+    const root = this.workspaceRoot();
+    if (root === null) return { reason: 'open a folder before attaching an image' };
+    let size: number;
+    try {
+      const st = await stat(abs);
+      if (!st.isFile()) return { reason: 'that is not a file' };
+      size = st.size;
+    } catch (e) {
+      return { reason: readErrorReason(e) };
+    }
+    if (size > MAX_IMAGE_BYTES) {
+      // The same words `normaliseImage` uses for a source over the cap. It is
+      // repeated here because the file is not read at all — the cap is a
+      // guard, not a verdict after loading a file that could be a gigabyte.
+      return {
+        reason:
+          'this image is ' + humanBytes(size) + '; the limit for one image is ' +
+          humanBytes(MAX_IMAGE_BYTES),
+      };
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(abs);
+    } catch (e) {
+      return { reason: readErrorReason(e) };
+    }
+    const normal = await normaliseImage(bytes);
+    if (!normal.ok) return { reason: normal.reason };
+    try {
+      const stored = await storeNormalisedImage({
+        home: this.homePlatoDir(),
+        projectKey: this.projectKey(root),
+        image: normal.image,
+      });
+      return {
+        stored,
+        sourceSha256: createHash('sha256').update(bytes).digest('hex'),
+      };
+    } catch (e) {
+      return { reason: 'could not keep a copy of this image — ' + readErrorReason(e) };
+    }
+  }
+
+  /**
    * A text attachment outside the workspace, read fresh at attach/send time.
    * The deny-list is applied by the caller (and again at send); the cap is the
    * same 200 KB the in-project path uses.
@@ -3359,24 +3482,51 @@ class ChatHost {
       // D49cd: an absolute entry is a file the user picked by hand, anywhere on
       // disk; a relative one is still the workspace-scoped form.
       const outside = isAbsoluteAttachmentPath(rel);
-      const r = outside
-        ? await loadImageFile(rel, MAX_IMAGE_BYTES)
-        : await loadImageAttachment(rel, root, MAX_IMAGE_BYTES);
-      if (r.ok) {
-        const bytes = Buffer.from(r.image.data, 'base64');
-        out.push({
-          mime: r.image.mime,
-          data: r.image.data,
-          att: {
-            kind: 'image',
-            path: rel,
-            name: outside ? basename(rel) : rel,
-            size: r.image.bytes,
-            mime: r.image.mime,
-            digest: createHash('sha256').update(bytes).digest('hex'),
-          },
-        });
+      let pending = this.pendingImageStore.get(rel);
+      if (pending === undefined) {
+        // No attach record for this path — a message queued before the store
+        // existed. Normalise and keep it now, exactly as the picker would
+        // have; it still rides the turn.
+        const abs = outside ? rel : join(root, rel);
+        const normal = await this.normaliseAttachedImage(abs);
+        if ('reason' in normal) continue;
+        pending = { stored: normal.stored, sourceSha256: normal.sourceSha256 };
+        this.pendingImageStore.set(rel, pending);
       }
+      const { stored } = pending;
+      let bytes: Buffer;
+      try {
+        // Image round (2026-12-01): the stored copy is what travels. The
+        // source may have moved, changed or been deleted since the attach;
+        // none of that can alter what was sent.
+        bytes = await readStoredImage({
+          home: this.homePlatoDir(),
+          projectKey: this.projectKey(root),
+          name: stored.name,
+        });
+      } catch {
+        continue;
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== stored.sha256) {
+        continue;
+      }
+      this.pendingImageStore.delete(rel);
+      out.push({
+        mime: stored.mime,
+        data: bytes.toString('base64'),
+        att: {
+          kind: 'image',
+          path: rel,
+          name: outside ? basename(rel) : rel,
+          size: stored.bytes,
+          mime: stored.mime,
+          digest: stored.sha256,
+          storedName: stored.name,
+          sourceSha256: pending.sourceSha256,
+          width: stored.width,
+          height: stored.height,
+        },
+      });
     }
     return out;
   }
@@ -3467,6 +3617,26 @@ class ChatHost {
     return this.underDir(abs, [this.pastedDir()]);
   }
 
+  /** Image round: `<home>/attachments` is a resource root too (see `attach`). */
+  private insideAttachmentStore(abs: string): boolean {
+    return this.underDir(abs, [join(this.homePlatoDir(), 'attachments')]);
+  }
+
+  /**
+   * The absolute path of a stored image, or null when the row's name is not
+   * one the store could have written. The same shape `readStoredImage`
+   * enforces — a tampered row must not turn into a path anywhere else.
+   */
+  private storedImagePath(name: string): string | null {
+    if (!/^[0-9a-f]{64}\.(?:jpg|png|webp|gif)$/.test(name)) return null;
+    const root = this.workspaceRoot();
+    if (root === null) return null;
+    return join(
+      attachmentStoreDir(this.homePlatoDir(), this.projectKey(root)),
+      name,
+    );
+  }
+
   private underDir(abs: string, roots: readonly string[]): boolean {
     const norm = (p: string): string =>
       p.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -3543,11 +3713,21 @@ class ChatHost {
    */
   private async pendingBytes(root: string): Promise<number> {
     let total = 0;
-    for (const p of [
-      ...this.pendingImages,
-      ...this.pendingPdfs,
-      ...this.pendingAttachments,
-    ]) {
+    // Image round (2026-12-01): an image costs its NORMALISED size — that is
+    // what the provider is sent, and what the person's limit is about. The
+    // store record is the truth; a path with no record (a host that queued an
+    // image before this round) is measured as the file is now.
+    for (const p of this.pendingImages) {
+      const recorded = this.pendingImageStore.get(p);
+      if (recorded !== undefined) {
+        total += recorded.stored.bytes;
+        continue;
+      }
+      const abs = isAbsoluteAttachmentPath(p) ? p : join(root, p);
+      const size = await this.sizeOf(abs);
+      if (size !== null) total += size;
+    }
+    for (const p of [...this.pendingPdfs, ...this.pendingAttachments]) {
       const abs = isAbsoluteAttachmentPath(p) ? p : join(root, p);
       const size = await this.sizeOf(abs);
       if (size !== null) total += size;
@@ -3616,14 +3796,9 @@ class ChatHost {
       );
       return;
     }
-    if (!isPdf && buf.length > MAX_IMAGE_BYTES) {
-      refuse(
-        humanBytes(buf.length) + ' is over the ' + humanBytes(MAX_IMAGE_BYTES) + ' limit',
-        shownName + ' is ' + humanBytes(buf.length) + '. One image can be at most '
-          + humanBytes(MAX_IMAGE_BYTES) + '.',
-      );
-      return;
-    }
+    // Image round (2026-12-01): pasted bytes take the same road as a picked
+    // file — written once, then normalised and stored by `attachFiles`, which
+    // refuses with core's sentence if the image cannot be sent.
     const base = this.baseNameOf(name) || (isPdf ? 'pasted.pdf' : 'pasted-image');
     let safe = base.replace(/[^A-Za-z0-9._ -]+/g, '_').slice(0, 80);
     if (isPdf) {
@@ -3743,7 +3918,14 @@ class ChatHost {
     const entries: Record<string, unknown>[] = [];
     for (const raw of paths.slice(0, MAX_MESSAGE_ATTACH_FILES)) {
       const att = stored.get(raw);
-      const abs = this.resolveLocalPath(raw);
+      // Image round (2026-12-01): a row with a store copy is previewed from
+      // THAT copy, so the hover still draws after the source has moved,
+      // changed or gone — the same rule the replay follows. `path` stays the
+      // source path; only what the host reads for the preview changes.
+      const abs =
+        (att !== undefined && att.kind === 'image' && typeof att.storedName === 'string'
+          ? this.storedImagePath(att.storedName)
+          : null) ?? this.resolveLocalPath(raw);
       const entry: Record<string, unknown> = {
         path: raw,
         name: att !== undefined ? att.name : this.baseNameOf(abs ?? raw),
@@ -3816,7 +3998,11 @@ class ChatHost {
    * on `sendAttachInfo`.
    */
   private async previewUri(abs: string): Promise<string | null> {
-    if (this.insideWorkspace(abs) || this.insidePastedStore(abs)) {
+    if (
+      this.insideWorkspace(abs) ||
+      this.insidePastedStore(abs) ||
+      this.insideAttachmentStore(abs)
+    ) {
       try {
         return this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
       } catch {
@@ -5450,10 +5636,17 @@ class ChatHost {
   }
 
   /**
-   * Replay one stored image: the same reader a send uses, the deny-list applied
-   * again (it covers the pasted store and a protected file alike), and the
-   * digest checked against the row so changed bytes are refused rather than
-   * presented as current.
+   * Replay one stored image.
+   *
+   * Image round (2026-12-01): a row written by this round names its copy in
+   * the attachment store, and that copy is replayed — the source path is never
+   * touched again, so a moved, edited or deleted source cannot change what a
+   * later turn shows the model. The store name is the digest of the stored
+   * bytes; the read checks it again, so a tampered file becomes a note.
+   *
+   * A row from before the store has no `storedName` and keeps the old rule:
+   * read the source, refuse it if it changed since it was sent, and say so
+   * plainly if it is gone.
    */
   private async readReplayImage(
     a: Extract<CarriedAtt, { kind: 'image' }>,
@@ -5462,6 +5655,22 @@ class ChatHost {
     | { image: { mime: ImageMime; data: string } }
     | { note: string }
   > {
+    if (typeof a.storedName === 'string' && root !== null) {
+      let bytes: Buffer;
+      try {
+        bytes = await readStoredImage({
+          home: this.homePlatoDir(),
+          projectKey: this.projectKey(root),
+          name: a.storedName,
+        });
+      } catch {
+        return { note: 'the stored copy is no longer available' };
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== a.storedName.slice(0, 64)) {
+        return { note: 'the stored copy changed since it was sent' };
+      }
+      return { image: { mime: a.mime, data: bytes.toString('base64') } };
+    }
     const abs = isAbsoluteAttachmentPath(a.path)
       ? a.path
       : root === null

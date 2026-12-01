@@ -5030,10 +5030,9 @@ export function chatHtml(
   // Attachment chips (UI mirror only - the host stays authoritative).
   //
   // D49o: an image chip is a GLYPH plus its size, not a thumbnail. A thumbnail
-  // would mean posting the whole file as a data: URI — there is no resize
-  // anywhere in the pipeline — so a 3 MB screenshot would become a 4 MB
-  // message to render a 16px box, and it would need img-src in the CSP. The
-  // name and the size are what the user actually checks before sending.
+  // would mean posting the file as a data: URI to render a 16px box, plus
+  // img-src in the CSP; the name and the size are what the user actually
+  // checks before sending, and the hover preview is where the picture lives.
   function addChip(a) {
     const path = String(a.path || '');
     const chip = el('div', 'attach-chip');

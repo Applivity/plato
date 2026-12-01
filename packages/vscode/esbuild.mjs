@@ -1,5 +1,6 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import esbuild from 'esbuild';
+import { copyWasm } from './scripts/wasm-files.mjs';
 
 const SCRIPT_OPEN = '<script nonce="${nonce}">';
 const SCRIPT_CLOSE = '</script>';
@@ -84,5 +85,17 @@ await esbuild.build({
   outfile: 'dist/extension.js',
   sourcemap: true,
   minify: true,
+  define: {
+    // The output is CommonJS, so `import.meta` does not exist. Core's codec
+    // module calls `createRequire(import.meta.url)` at load time; without the
+    // define esbuild substitutes an empty object and the bundle throws on its
+    // first import. The extension sets a wasm directory before any image, so
+    // this fallback is never used.
+    'import.meta.url': '"file:///"',
+  },
   plugins: [minifyWebview],
 });
+
+// 2026-12-01 (image round): the seven codec wasm files travel beside the
+// bundle; a VSIX has no node_modules for them to be resolved from.
+await copyWasm('dist/wasm');
