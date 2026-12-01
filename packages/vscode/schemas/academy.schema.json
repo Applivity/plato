@@ -64,7 +64,7 @@
             "type": "integer",
             "minimum": 0,
             "default": 5,
-            "description": "Philosopher tier: per-member intervention budget (run-wide cap 5)"
+            "description": "Philosopher tier: how many interventions this philosopher may make per run (default 5; no run-wide cap)"
           }
         },
         "additionalProperties": false

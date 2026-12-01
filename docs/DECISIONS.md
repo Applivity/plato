@@ -301,8 +301,9 @@ coders, concurrency, per-run budget caps stay out of v1 (M5 candidates).
 and plato's base system prompt additions for that run; each observer
 member becomes its own `ObserverAgent` on the same bus with its own
 digest and intervention budget (total cap = sum of member caps, hard-capped
-at 5 per run). The observer's invariant carries over: observers NEVER
-approve tool calls. (e) *Precedence*: `teams.yaml` present → it wins over
+at 5 per run — **superseded by D49fy, 2026-12-01: the run-wide cap is gone,
+and each philosopher is bounded only by its own `maxInterventions`**). The
+observer's invariant carries over: observers NEVER approve tool calls. (e) *Precedence*: `teams.yaml` present → it wins over
 `plato.observer.*` settings (the Settings → Observer section applies only
 in solo mode). (f) *Validation is loud, never silent* (D11's root cause:
 continue.dev's silent invalid config): parse errors, unknown fields,
@@ -9533,3 +9534,42 @@ left, and a file that does not fit is refused in a sentence that says why.**
   field norm and the cure for a refused 4K screenshot — and the replay count is
   revisited after it. The flat `IMAGE_TOKENS` estimate undercounts a 4K image
   by up to three times. ACP images remain their own ticket, not built.
+
+## Each philosopher has its own intervention budget (2026-12-01)
+
+**D49fy — The run-wide cap of five interventions is removed. Each philosopher
+is bounded only by its own `maxInterventions`, counted per run.**
+
+- **The rule.** A run no longer has a shared budget that every philosopher
+  draws on. Each philosopher has its own `maxInterventions`, counted per
+  philosopher, per run. A philosopher that reaches its own number stops, and
+  the others keep watching; one philosopher's silence never spends another
+  philosopher's budget.
+- **The default has one home.** `DEFAULT_MAX_INTERVENTIONS = 5` is exported
+  from core's `runtime/observer.ts` and is the only place the number lives.
+  Duo and Academy defaults, both hosts and the CLI read it; a second literal
+  is wrong.
+- **Supersedes the total-cap clause of D31(d), and nothing else.** D31(d) said
+  the total cap was the sum of the member caps, hard-capped at five per run.
+  That clause is dead as of this entry; the rest of D31 stands — one
+  `ObserverAgent` per member on the same bus with its own digest, and the
+  invariant that a philosopher never approves a tool call.
+- **A per-philosopher setting above five now takes effect.** Before this
+  entry, `maxInterventions: 8` was held to five by the run-wide rule and the
+  requested number was silently ignored. It is now honoured, which is what the
+  setting always named.
+- **The ceiling moves.** The most interventions a run can see is now the sum
+  of the philosophers' own budgets, not five. A run may therefore spend more
+  than five; the founder accepted that, because the number a philosopher stops
+  at is the number the person set for it.
+- **The budget is per run.** A new message starts a fresh budget. A pause and
+  a resume do not reset it, because the run continues.
+- **The one remaining literal.** The settings form in `webview.ts` still
+  prefills `maxInterventions: 5` for a member with no stored value. It is a UI
+  draft value only: on save the host writes the number the form shows, and a
+  missing number falls back to `DEFAULT_MAX_INTERVENTIONS` in the emitted file.
+  It is not a second rule.
+- **The commits.** Core `8ad38189`; CLI `d491666e` (0.5.9); VS Code `5d74bba4`
+  (0.31.13); Visual Studio `e814fb61` (0.5.13). The CLI's local
+  `MAX_INTERVENTIONS` constant and both hosts' `interventionsUsed` counters
+  are deleted.
