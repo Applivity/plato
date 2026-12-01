@@ -9608,15 +9608,20 @@ makes the next occurrence visible instead of silent.
 - **`list_sessions` names the folder.** Each entry now prints the peer's folder
   under its summary, so a person or a model can tell two similar sessions
   apart. Same commit.
-- **A sent message leaves a row in the sender's conversation.** The row reads
-  `To <title>` — with the folder when it differs from the sender's — and then
-  `delivered`, `queued — it is busy`, or `Not delivered — <sentence>`. A reply
-  reads `Reply to …`. The peer's session id is stored with the row and placed
-  on its tooltip, never on its face. The row is a stored message, so a reload
-  redraws it and the History counts it. VS Code `242c3398` (0.31.14) drew the
-  row, and `e08f1257` (0.31.15) moved the id off the face; CLI `6b694368`
-  (0.5.10) printed the line, and `a3f445ae` (0.5.11) named the chat and its
-  folder.
+- **A sent message leaves a row in the sender's conversation.** In both
+  editors the row reads `To <title>` — with the folder when it differs from the
+  sender's — and a state line under it says `delivered` or `queued — it is
+  busy`; a refusal reads `Not delivered` above its sentence and carries the
+  small `failed` label. The terminal prints the outcome in the line itself:
+  `To <title> · delivered`, ` · queued — it is busy` when it waits, or
+  `Not delivered — <sentence>`. A reply reads `Reply to …`. The peer's session
+  id is stored with the row in every host and placed on the editors' tooltip,
+  never on the row's face. The row is a stored message, so a reload redraws it
+  and the History counts it.
+  VS Code `242c3398` (0.31.14) drew the row, and `e08f1257` (0.31.15) moved the
+  id off the face; CLI `6b694368` (0.5.10) printed the line, `a3f445ae`
+  (0.5.11) named the chat and its folder, and `9409dbd3` (0.5.13) made a
+  delivered send say so.
 - **The terminal's receiving line names the chat, not the id.** A received
   message drew `↳ from Terminal B [30983e90]: …`; it now reads `↳ from Terminal
   B: …`, and the queued notice follows the same shape. The sender's id is
