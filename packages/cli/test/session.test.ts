@@ -1645,6 +1645,51 @@ describe('live sessions in the CLI (D49cq)', () => {
     };
   }
 
+  it('draws a peer’s message with its title and no id, and keeps the id in storage', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const s = session(root, env, scripted([{ text: 'my cwd is /tmp/project' }]));
+
+    expect(await s.receive(inbound)).toBe('started');
+    await waitFor(() => !s.getSnapshot().running, 'the inbound run to end');
+
+    // The person reads the session's title, never its registry id (2026-12-01).
+    const row = s.getSnapshot().rows.find((entry) => entry.kind === 'inbound');
+    expect(row?.text).toBe('↳ from Builder: report your cwd');
+
+    // The id is stored beside the text for diagnosis, and does not print.
+    const saved = latestSession(root, env);
+    const stored = saved?.log?.find((entry) => entry.k === 'msg' && entry.cls === 'in');
+    expect(stored?.text).toBe('↳ from Builder: report your cwd');
+    expect(stored?.from).toBe('peer1234');
+
+    // A resumed conversation redraws the row without the id.
+    const resumed = new Session({
+      root,
+      config: config('edit'),
+      env,
+      stored: saved as StoredSession,
+      provider: scripted([]),
+      fetchImpl: offline,
+    });
+    const reshow = resumed.getSnapshot().rows.find((entry) => entry.kind === 'inbound');
+    expect(reshow?.text).toBe('↳ from Builder: report your cwd');
+  });
+
+  it('draws a queued peer message in the same shape', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const s = session(root, env, scripted([{ text: 'done' }]));
+    let empty = false;
+    s.setEditorProbe(() => empty);
+
+    expect(await s.receive(inbound)).toBe('queued');
+    const notice = s
+      .getSnapshot()
+      .rows.find((entry) => entry.kind === 'notice' && entry.text.includes('queued'));
+    expect(notice?.text).toBe('↳ from Builder: report your cwd — queued');
+  });
+
   it('runs an inbound message with a header that says it is not the user', async () => {
     const root = tempDir('plato-cli-live-root-');
     const env = environment();

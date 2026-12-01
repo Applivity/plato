@@ -388,6 +388,15 @@ function toolOutcome(phase: string | undefined, ok: boolean | undefined): string
 }
 
 /**
+ * The line the person reads for a message from another session. It names the
+ * session by its title, the way the outbound row does; the registry id is
+ * their protocol's business and never the reader's (2026-12-01).
+ */
+function inboundLine(message: InboundMessage): string {
+  return `↳ from ${message.from.name}: ${message.text}`;
+}
+
+/**
  * Why a send did not arrive, in the words the tool itself uses — the person
  * reads the row, not the model's tool output, so the two must not disagree.
  */
@@ -848,20 +857,30 @@ export class Session {
    * way, it queues: none of those may be displaced or swallowed.
    */
   async receive(message: InboundMessage): Promise<ReceiveResult> {
-    const row = `↳ from ${message.from.name} [${message.from.id}]: ${message.text}`;
+    const line = inboundLine(message);
     const typing = this.editorIsEmpty !== undefined && !this.editorIsEmpty();
     if (this.state.running || this.state.card !== null || typing || this.pendingInbound.length > 0) {
       this.pendingInbound.push(message);
-      this.append('notice', `${row} — queued`);
+      this.append('notice', `${line} — queued`);
       return 'queued';
     }
-    this.append('inbound', row);
+    this.drawInbound(message);
     void this.submit(
       inboundTask(message),
       message.reply ? 'reply' : 'session',
       { id: message.from.id, name: message.from.name },
     );
     return 'started';
+  }
+
+  /**
+   * Draws a peer's message and stores it, so a resumed conversation shows it
+   * too. The sender's id rides in `from`, for diagnosis; the line never has it.
+   */
+  private drawInbound(message: InboundMessage): void {
+    const line = inboundLine(message);
+    this.append('inbound', line);
+    this.log.push({ k: 'msg', cls: 'in', text: line, from: message.from.id });
   }
 
   /**
@@ -961,10 +980,7 @@ export class Session {
     }
     const next = this.pendingInbound.shift();
     if (next === undefined) return;
-    this.append(
-      'inbound',
-      `↳ from ${next.from.name} [${next.from.id}]: ${next.text}`,
-    );
+    this.drawInbound(next);
     void this.submit(
       inboundTask(next),
       next.reply ? 'reply' : 'session',
