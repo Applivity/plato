@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -33,6 +34,7 @@ namespace Plato.Vs.Bridge
         private readonly string _workingDirectory;
         private readonly string _logPath;
         private readonly string _windowId;
+        private readonly string _version;
         private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
         private readonly Dictionary<long, PendingRequest> _pending = new Dictionary<long, PendingRequest>();
         private readonly object _logGate = new object();
@@ -55,6 +57,37 @@ namespace Plato.Vs.Bridge
             _entryPath = Path.Combine(extensionDirectory, "sidecar", "plato-host.cjs");
             _windowId = windowId;
             _logPath = PlatoPaths.NewLogFile(windowId);
+            _version = ReadVersion(extensionDirectory);
+        }
+
+        /// <summary>
+        /// The version the user actually has, read from the manifest beside the
+        /// DLL. The init call used to send a literal ("0.5.3") that no release
+        /// ever touched, so every sidecar log named a build that was not
+        /// installed.
+        /// </summary>
+        private static string ReadVersion(string extensionDirectory)
+        {
+            try
+            {
+                var manifest = System.Xml.Linq.XDocument.Load(
+                    Path.Combine(extensionDirectory, "extension.vsixmanifest"));
+                var version = manifest
+                    .Descendants()
+                    .Where(element => element.Name.LocalName == "Identity")
+                    .Select(element => (string?)element.Attribute("Version"))
+                    .FirstOrDefault(value => !string.IsNullOrEmpty(value));
+                if (!string.IsNullOrEmpty(version))
+                {
+                    return version!;
+                }
+            }
+            catch (Exception)
+            {
+                // A missing or unreadable manifest is not worth failing over.
+            }
+
+            return typeof(SidecarHost).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         }
 
         public string? Root { get; private set; }
@@ -128,7 +161,7 @@ namespace Plato.Vs.Bridge
                     stateDir = PlatoPaths.RoamingRoot,
                     workspaceStateFile = PlatoPaths.WorkspaceStateFile(root, _windowId),
                     sharedStateFile = PlatoPaths.SharedChatsFile(root),
-                    version = "0.5.3",
+                    version = _version,
                 },
                 TimeSpan.FromSeconds(20)).ConfigureAwait(false);
 
