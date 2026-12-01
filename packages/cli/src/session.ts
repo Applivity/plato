@@ -57,6 +57,7 @@ import type {
   ReceiveResult,
   RunOrigin,
   RunOriginPeer,
+  SendOutcome,
   SessionDescription,
 } from '@applivity/plato-core';
 import {
@@ -108,7 +109,14 @@ export interface SessionOptions {
   };
 }
 
-export type RowKind = 'user' | 'assistant' | 'tool' | 'notice' | 'error' | 'inbound';
+export type RowKind =
+  | 'user'
+  | 'assistant'
+  | 'tool'
+  | 'notice'
+  | 'error'
+  | 'inbound'
+  | 'outbound';
 
 /**
  * What Ctrl+O shows for a tool row. Only facts the session has: the row's own
@@ -373,6 +381,41 @@ function toolOutcome(phase: string | undefined, ok: boolean | undefined): string
   return phase ?? 'done';
 }
 
+/**
+ * Why a send did not arrive, in the words the tool itself uses — the person
+ * reads the row, not the model's tool output, so the two must not disagree.
+ */
+function sendRefusal(
+  to: string,
+  reply: boolean,
+  outcome: Extract<SendOutcome, { ok: false }>,
+): string {
+  switch (outcome.reason) {
+    case 'unknown':
+      return reply
+        ? 'the session that sent this task is no longer running.'
+        : `no live session matches "${to}".`;
+    case 'ambiguous':
+      return `more than one session matches "${to}".`;
+    case 'self':
+      return 'that is this session.';
+    case 'closed':
+      return 'that session is no longer running.';
+    case 'empty':
+      return 'the message is empty.';
+    case 'too-long':
+      return 'the message is too long.';
+    case 'not-accepting':
+      return outcome.detail === undefined
+        ? 'it refused the message.'
+        : `it refused the message: ${outcome.detail.replace(/[.!?]+$/, '')}.`;
+    case 'error':
+      return outcome.detail === undefined
+        ? 'delivery failed.'
+        : `delivery failed: ${outcome.detail.replace(/[.!?]+$/, '')}.`;
+  }
+}
+
 /** A saved tool row's detail: what was recorded, and nothing that was not. */
 function toolDetailFromLog(entry: ChatRow): ToolDetail {
   const tool = entry.tool ?? 'tool';
@@ -394,6 +437,8 @@ function rowsFromLog(log: readonly ChatRow[]): Row[] {
       rows.push({ id: rows.length + 1, kind: 'assistant', text: entry.text ?? '' });
     } else if (entry.k === 'msg' && entry.cls === 'in') {
       rows.push({ id: rows.length + 1, kind: 'inbound', text: entry.text ?? '' });
+    } else if (entry.k === 'msg' && entry.cls === 'out') {
+      rows.push({ id: rows.length + 1, kind: 'outbound', text: entry.text ?? '' });
     } else if (entry.k === 'tool') {
       rows.push({
         id: rows.length + 1,
@@ -806,6 +851,30 @@ export class Session {
   }
 
   /**
+   * The row a send leaves in the conversation. The person who never sees the
+   * model's tool output still needs to know that a message left, where it went,
+   * and whether it arrived — and older rows must survive the scroll. The tool's
+   * own sentence stays in the tool output; this row is the plain account.
+   */
+  private recordSend(
+    to: string,
+    text: string,
+    reply: boolean,
+    outcome: SendOutcome,
+  ): void {
+    const line = outcome.ok
+      ? `${reply ? 'Reply to' : 'To'} ${outcome.to.name} (${outcome.to.id})${
+          outcome.status === 'queued' ? ' · queued — it is busy' : ''
+        }\n${text}`
+      : `Not delivered — ${sendRefusal(to, reply, outcome)}`;
+    this.append('outbound', line);
+    // Stored beside the conversation: a resumed session shows what was sent,
+    // and the model's request never carries it (`historyFromRows` reads only
+    // the user's and the assistant's rows).
+    this.log.push({ k: 'msg', cls: 'out', text: line });
+  }
+
+  /**
    * A line typed while a run is in progress. It waits here, in the same order
    * it was typed, and the run end takes it through the path a typed line takes:
    * a command runs as a command, anything else becomes the next run. The
@@ -981,8 +1050,11 @@ export class Session {
         : {
             sessions: {
               list: () => this.live!.list(),
-              send: (to: string, text: string, sendOptions?: { reply?: boolean }) =>
-                this.live!.send(to, text, sendOptions),
+              send: async (to: string, text: string, sendOptions?: { reply?: boolean }) => {
+                const outcome = await this.live!.send(to, text, sendOptions);
+                this.recordSend(to, text, sendOptions?.reply === true, outcome);
+                return outcome;
+              },
             },
           }),
       ...(origin === 'user' ? {} : { origin }),

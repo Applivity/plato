@@ -78,7 +78,12 @@ export type StoredAttachment =
 
 export type ChatRow = LogRow & {
   k: 'msg' | 'tool' | 'compact';
-  cls?: 'you' | 'bot' | 'in';
+  /**
+   * `in` is a message received from another session; `out` is one this session
+   * sent. Neither becomes the conversation's name, and neither is replayed to
+   * the model as the user's own words.
+   */
+  cls?: 'you' | 'bot' | 'in' | 'out';
   /**
    * The attachments this message carried. Request-time image bytes live in the
    * inherited `images` field on a copy of the row; `attachments` is the stored

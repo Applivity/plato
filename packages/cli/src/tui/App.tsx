@@ -928,6 +928,10 @@ export function RowView({ row, columns }: { row: Row; columns: number }): ReactE
       // D49cq: a message from another session is neither the user's turn nor a
       // notice; blue and the ↳ glyph say where it came from.
       return <Text color={COLOURS ? 'blue' : undefined}>{row.text}</Text>;
+    case 'outbound':
+      // A send this session made: the person's own side of the exchange, set
+      // apart from both their typed turn and a message received. Cyan, plain.
+      return <Text color={COLOURS ? 'cyan' : undefined}>{row.text}</Text>;
     case 'error':
       return <Text color="red">{row.text}</Text>;
   }

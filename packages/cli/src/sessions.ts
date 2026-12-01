@@ -180,7 +180,7 @@ function parseLog(value: unknown): ChatRow[] | undefined {
     rows.push({
       k,
       ...(typeof r['text'] === 'string' ? { text: r['text'] } : {}),
-      ...(r['cls'] === 'you' || r['cls'] === 'bot' || r['cls'] === 'in'
+      ...(r['cls'] === 'you' || r['cls'] === 'bot' || r['cls'] === 'in' || r['cls'] === 'out'
         ? { cls: r['cls'] }
         : {}),
       ...(typeof r['digest'] === 'string' ? { digest: r['digest'] } : {}),

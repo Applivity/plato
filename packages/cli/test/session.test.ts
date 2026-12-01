@@ -6,6 +6,8 @@ import type {
   ChatProvider,
   InboundMessage,
   LiveSession,
+  SendOutcome,
+  SessionPeer,
   TurnRequest,
   TurnResponse,
 } from '@applivity/plato-core';
@@ -1620,25 +1622,24 @@ describe('live sessions in the CLI (D49cq)', () => {
     return last.content.map((block) => (block.type === 'text' ? block.text : '')).join(' ');
   }
 
-  /** Enough of a LiveSession for the run wiring: no peers, an accepted send. */
-  function fakeLive(): LiveSession {
+  /** The peer every fake send reaches, as the registry would describe it. */
+  const peer: SessionPeer = {
+    id: 'peer1234',
+    name: 'Builder',
+    summary: '',
+    host: 'cli',
+    busy: false,
+    cwd: '',
+    started: '',
+  };
+
+  /** Enough of a LiveSession for the run wiring: no peers, and the given send. */
+  function fakeLive(send?: LiveSession['send']): LiveSession {
     return {
       id: 'me1234',
       name: 'Plato CLI',
       list: async () => [],
-      send: async () => ({
-        ok: true,
-        to: {
-          id: 'peer1234',
-          name: 'Builder',
-          summary: '',
-          host: 'cli',
-          busy: false,
-          cwd: '',
-          started: '',
-        },
-        status: 'accepted',
-      }),
+      send: send ?? (async () => ({ ok: true, to: peer, status: 'accepted' })),
       refresh: () => {},
       close: async () => {},
     };
@@ -1742,6 +1743,106 @@ describe('live sessions in the CLI (D49cq)', () => {
     expect(seen[0]).toContain('do not reply again');
     expect(tools[0]).not.toContain('send_to_session');
     expect(tools[0]).toContain('list_sessions');
+  });
+
+  /**
+   * D49fy-style parity (2026-12-01): a send the model makes leaves a row the
+   * person can read. Without it, the only trace is tool output that scrolls
+   * away — the receiving side shows the message, the sending side shows
+   * nothing.
+   */
+  const sendStep = (text: string): Step => ({
+    tool: { name: 'send_to_session', input: { to: 'Builder', text } },
+  });
+
+  it('records a delivered send in the conversation, and keeps it in the saved one', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const s = session(
+      root,
+      env,
+      scripted([sendStep('report your cwd'), { text: 'Sent.' }]),
+    );
+    s.setLive(fakeLive());
+    await s.submit('tell Builder where we are');
+    await waitUntil(() => !s.getSnapshot().running, 'the run to end');
+
+    const row = s.getSnapshot().rows.find((entry) => entry.kind === 'outbound');
+    expect(row?.text).toBe('To Builder (peer1234)\nreport your cwd');
+
+    // The row is part of the saved conversation, and a resumed session reads
+    // it back: the reader is strict, so the stored shape must be accepted.
+    const saved = latestSession(root, env);
+    expect(
+      saved?.log?.some(
+        (entry) =>
+          entry.k === 'msg' &&
+          entry.cls === 'out' &&
+          entry.text === 'To Builder (peer1234)\nreport your cwd',
+      ),
+    ).toBe(true);
+    const resumed = new Session({
+      root,
+      config: config('edit'),
+      env,
+      stored: saved as StoredSession,
+      provider: scripted([]),
+      fetchImpl: offline,
+    });
+    expect(resumed.getSnapshot().rows.some((entry) => entry.kind === 'outbound')).toBe(true);
+  });
+
+  it('says when the send was queued because the other session is busy', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const s = session(
+      root,
+      env,
+      scripted([sendStep('report your cwd'), { text: 'Sent.' }]),
+    );
+    s.setLive(fakeLive(async () => ({ ok: true, to: peer, status: 'queued' })));
+    await s.submit('tell Builder where we are');
+    await waitUntil(() => !s.getSnapshot().running, 'the run to end');
+
+    expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
+      'To Builder (peer1234) · queued — it is busy\nreport your cwd',
+    );
+  });
+
+  it('records a failed send with the plain reason, and no message line', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const notSent: SendOutcome = { ok: false, reason: 'unknown' };
+    const s = session(
+      root,
+      env,
+      scripted([sendStep('report your cwd'), { text: 'Could not send.' }]),
+    );
+    s.setLive(fakeLive(async () => notSent));
+    await s.submit('tell Builder where we are');
+    await waitUntil(() => !s.getSnapshot().running, 'the run to end');
+
+    expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
+      'Not delivered — no live session matches "Builder".',
+    );
+  });
+
+  it('labels a reply as a reply', async () => {
+    const root = tempDir('plato-cli-live-root-');
+    const env = environment();
+    const s = session(
+      root,
+      env,
+      scripted([sendStep('the answer'), { text: 'Done.' }]),
+    );
+    s.setLive(fakeLive());
+
+    expect(await s.receive(inbound)).toBe('started');
+    await waitUntil(() => !s.getSnapshot().running, 'the reply run to end');
+
+    expect(s.getSnapshot().rows.find((entry) => entry.kind === 'outbound')?.text).toBe(
+      'Reply to Builder (peer1234)\nthe answer',
+    );
   });
 
   it('queues while a run is in progress instead of overlapping it', async () => {
