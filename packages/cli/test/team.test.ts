@@ -322,18 +322,71 @@ describe('observer actions', () => {
     expect(notices.some((note) => note.includes('cannot be resumed'))).toBe(true);
   });
 
-  it('stops after five interventions across the run', async () => {
-    const { bus, controller, handles } = await setup({
-      action: 'guidance',
-      message: 'again',
-    }, 99);
+  it('lets one philosopher intervene up to its own limit, not a shared five', async () => {
+    const { bus, controller, handles } = await setup(
+      { action: 'guidance', message: 'again' },
+      99,
+    );
     for (let turn = 2; turn <= 8; turn += 1) {
       bus.emit({ type: 'turn-started', runId: 'r', turn });
       await delay(10);
     }
 
-    expect(handles[0]?.agent.checks).toBe(5);
-    expect(controller.drainGuidance()).toHaveLength(5);
+    expect(handles[0]?.agent.checks).toBe(7);
+    expect(controller.drainGuidance()).toHaveLength(7);
+  });
+
+  it('gives each philosopher its own limit', async () => {
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: true,
+          cancel: true,
+          maxInterventions: 2,
+          hex: '#ffffff',
+        },
+        {
+          name: 'Pythagoras',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 2,
+          hex: '#000000',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => observerProvider({ action: 'guidance', message: 'again' }),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const notices: string[] = [];
+    watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      {
+        event: () => undefined,
+        notice: (text) => notices.push(text),
+        paused: () => undefined,
+      },
+    );
+    for (let turn = 2; turn <= 7; turn += 1) {
+      bus.emit({ type: 'turn-started', runId: 'r', turn });
+      await delay(10);
+    }
+
+    expect(handles.map((handle) => handle.agent.checks)).toEqual([2, 2]);
+    expect(notices.filter((note) => note.startsWith('[Aristotle] guidance:'))).toHaveLength(2);
+    expect(notices.filter((note) => note.startsWith('[Pythagoras] guidance:'))).toHaveLength(2);
+    expect(controller.drainGuidance()).toHaveLength(4);
   });
 
   it('summarises checks and interventions for the closing line', async () => {

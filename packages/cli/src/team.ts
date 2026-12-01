@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MAX_INTERVENTIONS,
   DuoConfigError,
   ObserverAgent,
   TeamConfigError,
@@ -26,8 +27,6 @@ import type { Env } from './paths.js';
  * either host runs in both. The parsers, the observer agent, the personas, and
  * the colours all come from core; this module only resolves keys and wiring.
  */
-export const MAX_INTERVENTIONS = 5;
-
 export interface ObserverSpec {
   name: string;
   ref: string;
@@ -88,7 +87,7 @@ export function observerSpecs(team: Team, workerRef: string, home: string): Obse
       guidance: member.guidance ?? true,
       pause: member.pause ?? false,
       cancel: member.cancel ?? false,
-      maxInterventions: member.maxInterventions ?? MAX_INTERVENTIONS,
+      maxInterventions: member.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS,
       hex: colorHex(member.color),
     }));
 }
@@ -227,16 +226,16 @@ function argHint(args: Record<string, unknown>): string {
 
 /**
  * Subscribes every observer to the run's bus. A decision is taken at the start
- * of a turn after the first, one observer at a time, and the run-wide cap of
- * five interventions is shared by the whole team (D31d). A philosopher never
- * approves a tool call; it can only guide, pause, or cancel.
+ * of a turn after the first, one observer at a time. Each philosopher is
+ * limited only by its own `maxInterventions`, per run (2026-12-01): one
+ * reaching its limit stops that philosopher, and the others keep watching. A
+ * philosopher never approves a tool call; it can only guide, pause, or cancel.
  */
 export function watchObservers(
   handles: readonly ObserverHandle[],
   options: WatchObserverOptions,
   hooks: ObserverHooks,
 ): void {
-  let interventionsUsed = 0;
   // One stop notice for the run, however many observers ask to pause.
   let pauseStopNotified = false;
 
@@ -272,9 +271,6 @@ export function watchObservers(
       if (event.turn <= 1 || handle.agent.exhausted) {
         return;
       }
-      if (interventionsUsed >= MAX_INTERVENTIONS) {
-        return;
-      }
 
       observing = false;
       hooks.event({
@@ -304,7 +300,6 @@ export function watchObservers(
           }
 
           if (action.action === 'guidance') {
-            interventionsUsed += 1;
             options.controller.sendGuidance(action.message);
             hooks.notice(`[${handle.name}] guidance: ${action.message}`);
             hooks.event({
@@ -343,7 +338,6 @@ export function watchObservers(
                 last: 'paused the run',
               });
             } else {
-              interventionsUsed += 1;
               options.controller.pause();
               hooks.paused(head);
               hooks.event({
@@ -355,7 +349,6 @@ export function watchObservers(
               });
             }
           } else if (action.action === 'cancel') {
-            interventionsUsed += 1;
             options.controller.cancel();
             const why =
               action.message === undefined
