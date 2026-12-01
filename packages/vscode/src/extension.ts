@@ -9,6 +9,8 @@ import {
   TranscriptWriter,
   RunController,
   type RunEndReason,
+  // What the registry's send reported, for the row this host writes (2026-12-01).
+  type SendOutcome,
   createProvider,
   splitModelRef,
   modelSupportsReasoning,
@@ -1188,6 +1190,15 @@ type Entry =
    * the message as an ordinary turn from the person at this keyboard.
    */
   | { k: 'msg'; cls: string; who: string; text: string; from?: string; reply?: boolean;
+      /**
+       * Founder-directed (2026-12-01): a sent message's outcome, on `out` rows
+       * only — `delivered`, `queued — it is busy`, or `failed`. Drawn under
+       * the row, live and after a reload, so a send never looks like it never
+       * happened.
+       */
+      state?: string;
+      /** `out` rows only: a failed send is the one row that reads as bad. */
+      bad?: boolean;
       /** D49fj: when it was said, epoch ms. Absent on rows written before it. */
       t?: number;
       /**
@@ -1334,6 +1345,41 @@ interface RunCtx {
    * task carries the provenance header, and a peer should not read that back.
    */
   summary?: string;
+}
+
+/**
+ * What a failed send says to the person, in words.
+ *
+ * The model already got its own wording from the loop's tool result. This is
+ * the reader's sentence: no code, no tool name — what happened, and the detail
+ * the refusal carried when there is one.
+ */
+function relayFailure(res: Extract<SendOutcome, { ok: false }>, asked: string): string {
+  const to = asked.trim();
+  switch (res.reason) {
+    case 'unknown':
+      return `no live session matches "${to}"`;
+    case 'ambiguous':
+      return res.detail === undefined
+        ? `more than one session matches "${to}"`
+        : `more than one session matches "${to}": ${res.detail}`;
+    case 'self':
+      return 'that is this session';
+    case 'closed':
+      return 'that session is no longer running';
+    case 'empty':
+      return 'the message is empty';
+    case 'too-long':
+      return 'the message is too long';
+    case 'not-accepting':
+      return res.detail === undefined
+        ? 'it refused the message'
+        : `it refused the message: ${res.detail}`;
+    case 'error':
+      return res.detail === undefined
+        ? 'the message could not be sent'
+        : `the message could not be sent: ${res.detail}`;
+  }
 }
 
 /** What a host needs from the window that owns it. */
@@ -2703,6 +2749,39 @@ class ChatHost {
       originFrom: { id: next.from.id, name: next.from.name },
       summary: `↳ from ${next.from.name}: ${next.text}`,
     });
+  }
+
+  /**
+   * Founder-directed (2026-12-01): a sent message leaves a row HERE.
+   *
+   * The tool result belongs to the model. A person watching the window that
+   * sent could not tell delivered from queued from refused — that is exactly
+   * what the Visual Studio demo could not answer. The row is an ordinary
+   * message, so a reload draws it and History counts it. The folder is drawn
+   * only when the peer is in a different one: that is the fact that tells two
+   * same-named windows apart.
+   */
+  private noteRelayOut(to: string, text: string, res: SendOutcome, reply: boolean): void {
+    if (res.ok) {
+      const own = this.workspaceRoot();
+      const folder =
+        res.to.cwd.length > 0 && res.to.cwd !== own ? ` — ${res.to.cwd}` : '';
+      const who = `${reply ? 'Reply to' : 'To'} ${res.to.name} (${res.to.id})${folder}`;
+      const state = res.status === 'queued' ? 'queued — it is busy' : 'delivered';
+      this.push({ k: 'msg', cls: 'out', who, text, state });
+      this.send('relay-out', text, { who, state });
+      return;
+    }
+    const reason = relayFailure(res, to);
+    this.push({
+      k: 'msg',
+      cls: 'out',
+      who: 'Not delivered',
+      text: reason,
+      state: 'failed',
+      bad: true,
+    });
+    this.send('relay-out', reason, { who: 'Not delivered', state: 'failed', bad: true });
   }
 
   /** D49cq: publish the title, task, mode and busy state to the registry. */
@@ -7058,8 +7137,13 @@ class ChatHost {
                 // D49cq (amended): the reply flag rides the send. Dropping it
                 // would make a reply arrive as a fresh message, and the chain
                 // could continue instead of ending where it must.
-                send: (to: string, text: string, options?: { reply?: boolean }) =>
-                  this.live!.send(to, text, options),
+                send: async (to: string, text: string, options?: { reply?: boolean }) => {
+                  const res = await this.live!.send(to, text, options);
+                  // The model reads the tool result; the person reads this
+                  // row, and it is the only place they can learn the outcome.
+                  this.noteRelayOut(to, text, res, options?.reply === true);
+                  return res;
+                },
               },
             }),
         // D49cq (amended): where the task came from decides what the run may

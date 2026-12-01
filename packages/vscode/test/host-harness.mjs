@@ -63,7 +63,7 @@ process.env['USERPROFILE'] = HOME;
 
 /* ------------------------------------------------------------ scripted model */
 
-async function freePort() {
+export async function freePort() {
   return await new Promise((resolvePort, reject) => {
     const server = createServer();
     server.once('error', reject);
@@ -119,6 +119,14 @@ export async function readStubLog() {
 /* ------------------------------------------------------------------- the host */
 
 const bundle = join(BUILD, 'host.cjs');
+/**
+ * The same bundle the shim here runs, so a test can start a SECOND window as
+ * its own process (`relay-peer.mjs`). The shim keeps one live panel per
+ * process, so two windows in one process share a page and cannot be shut down
+ * apart; a peer process can be killed, and a parked card in it cannot keep the
+ * test alive.
+ */
+export const BUNDLE = bundle;
 await esbuild.build({
   entryPoints: [HOST_ENTRY],
   bundle: true,

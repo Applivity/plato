@@ -369,6 +369,10 @@ export function chatHtml(
      that names the host it came from. */
   .msg.in { border-left:2px solid var(--vscode-charts-blue,#4aa3df);
             padding-left:8px; }
+  /* A message this chat SENT to another live session. Its own edge colour, so
+     it is never mistaken for one that arrived ("in") or for the user's words. */
+  .msg.out { border-left:2px solid var(--vscode-charts-green,#89d185);
+             padding-left:8px; }
   .relay-tag { display:inline-block; margin-left:8px; padding:0 6px;
                border:1px solid var(--pl-border); border-radius:8px;
                font-size:10px; letter-spacing:.04em; color:var(--pl-muted);
@@ -6143,6 +6147,20 @@ export function chatHtml(
         }
         break;
       }
+      // Founder-directed (2026-12-01): a message this chat SENT. The host
+      // names the window it reached (and its folder when that is another), so
+      // the reader can tell delivered from queued from refused.
+      case 'relay-out': {
+        if (typeof m.text !== 'string') { break; }
+        const sent = m.meta || {};
+        const row = addMsg(
+          'out',
+          sent.who ? String(sent.who) : 'To another session',
+          m.text,
+        );
+        addRelayState(row, sent.state ? String(sent.state) : '', sent.bad === true);
+        break;
+      }
       case 'done': {
         flushToolBuffer();
         finish();
@@ -6220,6 +6238,10 @@ export function chatHtml(
           tag.className = 'relay-tag';
           tag.textContent = String(t.from);
           row.appendChild(tag);
+        }
+        // A sent message keeps its outcome, so the reload says what it said.
+        if (t.cls === 'out' && typeof t.state === 'string') {
+          addRelayState(row, t.state, t.bad === true);
         }
         break;
       }
@@ -6630,6 +6652,15 @@ export function chatHtml(
     };
     if (body() === '') return;
     div.appendChild(copyButton('msg-copy', body));
+  }
+
+  // The outcome of a send, under the row that made it. Live and restored rows
+  // go through here, so a reload cannot draw a delivered row as a plain one.
+  function addRelayState(row, text, bad) {
+    const state = document.createElement('span');
+    state.className = 'relay-state' + (bad === true ? ' bad' : '');
+    state.textContent = String(text);
+    row.appendChild(state);
   }
 
   function addMsg(cls, who, text, asHtml, at, att) {
