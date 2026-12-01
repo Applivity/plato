@@ -6159,6 +6159,10 @@ export function chatHtml(
           m.text,
         );
         addRelayState(row, sent.state ? String(sent.state) : '', sent.bad === true);
+        // The session id is not drawn — the reader sees the chat title — but a
+        // hover, or a bug report read off the DOM, can still tell two windows
+        // with one name apart.
+        if (sent.toId) { row.title = 'Session ' + String(sent.toId); }
         break;
       }
       case 'done': {
@@ -6239,9 +6243,13 @@ export function chatHtml(
           tag.textContent = String(t.from);
           row.appendChild(tag);
         }
-        // A sent message keeps its outcome, so the reload says what it said.
+        // A sent message keeps its outcome, so the reload says what it said —
+        // and the id on its tooltip, though never in its text.
         if (t.cls === 'out' && typeof t.state === 'string') {
           addRelayState(row, t.state, t.bad === true);
+        }
+        if (t.cls === 'out' && typeof t.toId === 'string') {
+          row.title = 'Session ' + t.toId;
         }
         break;
       }

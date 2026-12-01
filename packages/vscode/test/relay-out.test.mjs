@@ -10,14 +10,19 @@
  * reached, the folder it is in when that is not this one, and the outcome —
  * or, when the send failed, the reason as a sentence.
  *
+ * The speaker shows the peer's TITLE, never its id — the person reads chat
+ * titles; the id is the sessions' business. It is kept on the row (and on its
+ * tooltip) so a bug report can still tell two same-named windows apart.
+ *
  * Four outcomes, driven through two real windows sharing one `~/.plato`:
  *
- *   1. DELIVERED — `To <name> (<id>)`, the text, state `delivered`. The peer's
- *      own page really got the message, and the row comes back on a reload.
- *      The peer is in THIS folder, so no folder is drawn: it would say nothing.
+ *   1. DELIVERED — `To <name>`, the text, state `delivered`; the stored row
+ *      carries the id (not drawn). The peer's own page really got the message,
+ *      and the row comes back on a reload. The peer is in THIS folder, so no
+ *      folder is drawn: it would say nothing.
  *   2. REPLY — a run that arrived from another session answers it: `Reply to
- *      <name> (<id>) — <folder>`, because the peer is in a different folder
- *      and the person must see WHICH window received it.
+ *      <name> — <folder>`, because the peer is in a different folder and the
+ *      person must see WHICH window received it.
  *   3. QUEUED — the peer is parked on an approval card, so it is busy: the
  *      same row, state `queued — it is busy`.
  *   4. FAILED — the peer was killed: `Not delivered`, and the text is the
@@ -258,9 +263,15 @@ try {
   const delivered = await waitPost((m) => m.type === 'relay-out', 'the sent-message row', mark);
   assert.equal(
     speakerOf(delivered),
-    `To ${first.name} (${first.id})`,
-    'the row names the peer it reached — and no folder, because it is this one',
+    `To ${first.name}`,
+    'the row names the peer by its title — and no folder, because it is this one',
   );
+  assert.equal(
+    String(speakerOf(delivered)).includes(first.id),
+    false,
+    'the id is not on the face of the row',
+  );
+  assert.equal(delivered.meta?.toId, first.id, 'but it rides the row, for diagnosis');
   assert.equal(delivered.text, PING, 'and the text that was sent');
   assert.equal(delivered.meta?.state, 'delivered', 'with the outcome, in one word');
   assert.notEqual(delivered.meta?.bad, true, 'a delivered row is not a failure');
@@ -288,7 +299,8 @@ try {
   assert.ok(restore, 'the reloaded page got its conversation back');
   const stored = restore.log.filter((e) => e.k === 'msg' && e.cls === 'out');
   assert.equal(stored.length, 1, 'the sent message is one row in the stored log');
-  assert.equal(speakerOf(stored[0]), `To ${first.name} (${first.id})`);
+  assert.equal(speakerOf(stored[0]), `To ${first.name}`, 'the drawn name again');
+  assert.equal(stored[0].toId, first.id, 'and the id is in the record');
   assert.equal(stored[0].text, PING);
   assert.equal(stored[0].state, 'delivered');
   const ownEntry = liveEntries().find(
@@ -333,9 +345,10 @@ try {
   const answerer = peerEntry(away.child.pid);
   assert.equal(
     speakerOf(reply),
-    `Reply to ${answerer.name} (${answerer.id}) — ${otherRoot}`,
+    `Reply to ${answerer.name} — ${otherRoot}`,
     'an answer is a reply, and the folder says WHICH window received it',
   );
+  assert.equal(reply.meta?.toId, answerer.id, 'the id is kept, off the face');
   assert.equal(reply.text, 'Answering your message.');
   assert.equal(reply.meta?.state, 'queued — it is busy', 'the peer was still finishing');
   await waitPost((m) => m.type === 'done', 'the answer run to finish', mark);
@@ -370,7 +383,8 @@ try {
   mark = posts.length;
   again.receive({ type: 'ask', text: 'Ask the other window again.' });
   const queued = await waitPost((m) => m.type === 'relay-out', 'the queued-message row', mark);
-  assert.equal(speakerOf(queued), `To ${busy.name} (${busy.id}) — ${otherRoot}`);
+  assert.equal(speakerOf(queued), `To ${busy.name} — ${otherRoot}`);
+  assert.equal(queued.meta?.toId, busy.id, 'the id is kept, off the face');
   assert.equal(queued.text, BUSY);
   assert.equal(
     queued.meta?.state,
@@ -428,7 +442,16 @@ if (failure === null) {
   assert.ok(html.includes('.msg.out'), 'a sent message has its own row style');
   assert.ok(script.includes("case 'relay-out'"), 'the page draws the row the host posts');
   const handler = script.slice(script.indexOf("case 'relay-out'"));
-  assert.ok(handler.slice(0, 900).includes('addRelayState'), 'with the outcome under it');
+  const liveCase = handler.slice(0, 900);
+  assert.ok(liveCase.includes('addRelayState'), 'with the outcome under it');
+  assert.ok(
+    liveCase.includes('toId') && /row\.title\s*=/.test(liveCase),
+    'and the id on the row tooltip, never in the text',
+  );
+  assert.ok(
+    script.includes('t.toId'),
+    'a restored row puts the id back on its tooltip too',
+  );
   const helper = script.slice(script.indexOf('function addRelayState'));
   assert.ok(
     helper.slice(0, 400).includes("' bad'"),

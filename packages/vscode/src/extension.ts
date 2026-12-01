@@ -1199,6 +1199,12 @@ type Entry =
       state?: string;
       /** `out` rows only: a failed send is the one row that reads as bad. */
       bad?: boolean;
+      /**
+       * `out` rows only: the peer's session id. It is NOT drawn — the person
+       * reads chat titles — but a bug report or a later reading can still tell
+       * two same-named windows apart, and the page keeps it on the tooltip.
+       */
+      toId?: string;
       /** D49fj: when it was said, epoch ms. Absent on rows written before it. */
       t?: number;
       /**
@@ -2766,10 +2772,13 @@ class ChatHost {
       const own = this.workspaceRoot();
       const folder =
         res.to.cwd.length > 0 && res.to.cwd !== own ? ` — ${res.to.cwd}` : '';
-      const who = `${reply ? 'Reply to' : 'To'} ${res.to.name} (${res.to.id})${folder}`;
+      // The id stays OFF the face of the row: the person sees the chat title,
+      // the id is the sessions' business — kept on the row and its tooltip for
+      // diagnosis, and in this post so the page can carry it.
+      const who = `${reply ? 'Reply to' : 'To'} ${res.to.name}${folder}`;
       const state = res.status === 'queued' ? 'queued — it is busy' : 'delivered';
-      this.push({ k: 'msg', cls: 'out', who, text, state });
-      this.send('relay-out', text, { who, state });
+      this.push({ k: 'msg', cls: 'out', who, text, state, toId: res.to.id });
+      this.send('relay-out', text, { who, state, toId: res.to.id });
       return;
     }
     const reason = relayFailure(res, to);
