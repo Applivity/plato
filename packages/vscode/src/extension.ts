@@ -129,6 +129,8 @@ import {
   // D49cq: one live session per chat, so a window's tabs are all addressable.
   createLiveSession,
   inboundTask,
+  // Each philosopher's own intervention budget (founder-directed, 2026-12-01).
+  DEFAULT_MAX_INTERVENTIONS,
 } from '@applivity/plato-core';
 import type { UndoCard, UndoPlan, UndoResult, UndoScope } from '@applivity/plato-core';
 import type {
@@ -2190,7 +2192,7 @@ class ChatHost {
                   role: persona ? persona.role : undefined,
                   pause: false,
                   cancel: false,
-                  maxInterventions: 5,
+                  maxInterventions: DEFAULT_MAX_INTERVENTIONS,
                 },
               });
               await this.writeHomeFile('DUO.yaml', body);
@@ -4752,7 +4754,7 @@ class ChatHost {
         color: raw.color ?? '',
         pause: raw.pause ?? false,
         cancel: raw.cancel ?? false,
-        maxInterventions: raw.maxInterventions ?? 5,
+        maxInterventions: raw.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS,
       },
     };
   }
@@ -4800,7 +4802,7 @@ class ChatHost {
           guidance: m.guidance ?? true,
           pause: m.pause ?? false,
           cancel: m.cancel ?? false,
-          maxInterventions: m.maxInterventions ?? 5,
+          maxInterventions: m.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS,
         })),
         error: '',
       };
@@ -6611,7 +6613,7 @@ class ChatHost {
             guidance: m.guidance ?? true,
             pause: m.pause ?? false,
             cancel: m.cancel ?? false,
-            maxInterventions: m.maxInterventions ?? 5,
+            maxInterventions: m.maxInterventions ?? DEFAULT_MAX_INTERVENTIONS,
             hex: colorHex(m.color),
           });
         }
@@ -6664,7 +6666,6 @@ class ChatHost {
       note?: string;
       by?: string;
     }[] = [];
-    let interventionsUsed = 0; // hard cap 5 per run across members (D31d)
     for (const spec of obsSpecs) {
       const oParts = splitModelRef(spec.ref);
       const oConn = oParts
@@ -6731,7 +6732,7 @@ class ChatHost {
         } else if (e.type === 'text') {
           agent.noteText(e.text);
         } else if (e.type === 'turn-started' && observing) {
-          if (e.turn > 1 && !agent.exhausted && interventionsUsed < 5) {
+          if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below
             void agent
               .observe(task, digest)
@@ -6761,7 +6762,6 @@ class ChatHost {
                   );
                 }
                 if (a.action === 'guidance') {
-                  interventionsUsed += 1;
                   this.controller.sendGuidance(a.message);
                   // The notice goes on the bus, like the pause and cancel lines,
                   // so the run record keeps it and the chat log can restore it
@@ -6773,7 +6773,6 @@ class ChatHost {
                     color: noticeMeta.color,
                   });
                 } else if (a.action === 'pause') {
-                  interventionsUsed += 1;
                   // The philosopher's one sentence is the only account the user
                   // gets of WHY the run stopped, so it rides on the notice. A
                   // model that wrote none gets the plain line, not a dumb dash.
@@ -6789,7 +6788,6 @@ class ChatHost {
                     ...(reason === undefined ? {} : { note: reason, by: name }),
                   });
                 } else if (a.action === 'cancel') {
-                  interventionsUsed += 1;
                   // D49bi: release the parked cards BEFORE cancelling, exactly as
                   // the user's own Cancel does. Without this the abort flag was
                   // set while the run stayed parked on a card the observer could
