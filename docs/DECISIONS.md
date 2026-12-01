@@ -9617,6 +9617,13 @@ makes the next occurrence visible instead of silent.
   row, and `e08f1257` (0.31.15) moved the id off the face; CLI `6b694368`
   (0.5.10) printed the line, and `a3f445ae` (0.5.11) named the chat and its
   folder.
+- **The terminal's receiving line names the chat, not the id.** A received
+  message drew `↳ from Terminal B [30983e90]: …`; it now reads `↳ from Terminal
+  B: …`, and the queued notice follows the same shape. The sender's id is
+  stored with the row (field `from`) and never drawn. Inbound rows are now
+  stored too, so a resumed conversation shows received messages; they are still
+  never presented to the model as the user's own words. CLI `a69f16e0`
+  (0.5.12).
 - **The receiving header asks for one short answer.** The task a session
   receives now says the sender "waits for one short answer", names
   `send_to_session`, and keeps the reply branch's rule that the exchange ends
@@ -9645,10 +9652,13 @@ makes the next occurrence visible instead of silent.
 - **The proof.** On the Windows 11 machine, with the real model and two real
   Plato tool windows, both directions pass: A asks and B answers, B asks and A
   answers, each window draws its `To …`, `From …` and `Reply …` rows, and the
-  final registry shows two distinct sessions. Suites: core 1,134 passed with 1
-  skipped; CLI 446; VS Code 11 files; Visual Studio 24 files.
+  final registry shows two distinct sessions. In the terminal on the Mac, with
+  the founder's real model and two real sessions, both directions of the
+  exchange pass, `/title` survives a resume, and the two refusal sentences read
+  as written. Suites: core 1,134 passed with 1 skipped; CLI 448; VS Code 11
+  files; Visual Studio 24 files.
 - **The commits.** Core `c9b87922` and `a9605d0e`; VS Code `242c3398`
-  (0.31.14) and `e08f1257` (0.31.15); CLI `6b694368` (0.5.10) and `a3f445ae`
-  (0.5.11); Visual Studio `1e6d20b0` (the three-window host test; no version of
-  its own) and `da00930a` (0.5.15). On `main`, not pushed, nothing packaged or
-  published.
+  (0.31.14) and `e08f1257` (0.31.15); CLI `6b694368` (0.5.10), `a3f445ae`
+  (0.5.11) and `a69f16e0` (0.5.12); Visual Studio `1e6d20b0` (the three-window
+  host test; no version of its own) and `da00930a` (0.5.15). On `main`, not
+  pushed, nothing packaged or published.
