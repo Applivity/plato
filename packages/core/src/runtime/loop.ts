@@ -61,6 +61,7 @@ import {
   shouldAutoCompact,
 } from './context.js';
 import { buildWorkerRole, type TeamContext, type WorkerEnv } from './workerRole.js';
+import type { SkillRuntime } from '../skills/tool.js';
 import {
   askNote,
   continueText,
@@ -725,6 +726,14 @@ export interface LoopOptions {
     /** Fraction of maxContext (0..1) that triggers auto-compaction. */
     threshold?: number;
   };
+  /**
+   * 2026-12-02 (S-C): the run's imported skills. Present, the `skill` tool is
+   * offered when a loadable skill exists, its listing joins the worker prompt,
+   * and the per-turn counter resets at each turn. The HOST creates the runtime
+   * and calls `beginRun` (with the person's initial `/name`, when there is one)
+   * before starting the loop; core owns the per-turn reset.
+   */
+  skills?: SkillRuntime;
 }
 
 export interface LoopResult {
@@ -967,6 +976,7 @@ async function runLoop(
     modeRequest: opts.requestMode !== undefined,
     ...(opts.team === undefined ? {} : { team: opts.team }),
     ...(opts.env === undefined ? {} : { env: opts.env }),
+    ...(opts.skills === undefined ? {} : { skillsSection: opts.skills.listingSection() }),
   });
   // D37: the system string is mutable across a run because compaction
   // prepends a conversation summary to it. Each turn's `completeTurn`
@@ -999,6 +1009,8 @@ async function runLoop(
     ...(opts.origin === 'session' && opts.originFrom !== undefined
       ? { replyTo: opts.originFrom }
       : {}),
+    // S-C2: no loadable skill, no tool.
+    skills: opts.skills?.hasModelInvocable() === true,
   });
   for (const srv of opts.mcpServers ?? []) {
     for (const t of srv.tools) {
@@ -1068,6 +1080,8 @@ async function runLoop(
         messages.push({ role: 'user', content: blocks });
       }
     }
+    // S-C6.2: the per-turn skill counter and duplicate set start fresh here.
+    opts.skills?.beginTurn();
     bus.emit({ type: 'turn-started', runId, turn });
 
     // D37: emit the live context estimate before this turn goes out so
@@ -1873,6 +1887,7 @@ async function runLoop(
           shells,
           signal: ctrl.signal,
           vault: opts.secretVault,
+          ...(opts.skills === undefined ? {} : { skills: opts.skills }),
           // D49dk: this call's approval and nothing else. Built per call, so it
           // cannot survive into a later one, and filed under the kind that was
           // approved — a read allowance never reaches a write.

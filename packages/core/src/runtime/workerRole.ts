@@ -107,6 +107,12 @@ export interface BuildWorkerRoleOpts {
    * mode and team paragraphs, so a project's PLATO.md cannot delete them.
    */
   env?: WorkerEnv;
+  /**
+   * 2026-12-02 (S-C8): the Skills section. Core builds it from the enabled,
+   * model-invocable skills; the host passes it in. Empty or absent, no section
+   * is added, so a session with no skills has the prompt it always had.
+   */
+  skillsSection?: string;
 }
 
 export interface WorkerEnv {
@@ -539,7 +545,12 @@ ask_user, for a mode change.`
 you would do if it were permitted and let the user decide.`;
   const team = teamParagraph(opts.team);
   const env = environmentParagraph(opts.env);
-  const system = [...parts, modeParagraph, team, env].filter((part) => part.length > 0).join('\n\n');
+  // S-C8: the Skills section is appended after the machine facts, so neither a
+  // project's PLATO.md nor a host paragraph can delete it.
+  const skills = (opts.skillsSection ?? '').trim();
+  const system = [...parts, modeParagraph, team, env, skills]
+    .filter((part) => part.length > 0)
+    .join('\n\n');
   return { system, layers };
 }
 

@@ -1,0 +1,512 @@
+/**
+ * The skill file format (S-A), 2026-12-02.
+ *
+ * A skill is a folder with `SKILL.md`: optional YAML frontmatter, then the body
+ * that becomes instructions to the model. Phase 1 reads a fixed field set and
+ * PRESERVES everything else in the file (S-0.1/S-0.2); nothing here rewrites a
+ * skill.
+ *
+ * The rules are the specification's (`RND-skills-build-spec-20261202.md`). The
+ * three that were checked against Claude Code 2.1.332 are called out where they
+ * appear: the BOM-tolerant frontmatter regex, the shell scanner, and the
+ * argument append.
+ */
+
+/** The required file name at a skill folder's root (S-A1). */
+export const SKILL_FILE = 'SKILL.md';
+
+/** Import guards measured from Claude's own sync limits (S-A14). */
+export const SKILL_MD_MAX_BYTES = 1_048_576;
+export const SKILL_FOLDER_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The maximum command-name length (S-A11 step 5). */
+export const COMMAND_MAX_CHARS = 64;
+
+/**
+ * Fields phase 1 preserves and ignores (S-A2 table, S-A3). The order is the
+ * order the note on a skill's card uses, so the sentence is deterministic.
+ */
+export const IGNORED_FIELDS = [
+  'allowed-tools',
+  'disallowed-tools',
+  'hooks',
+  'context',
+  'agent',
+  'model',
+  'effort',
+  'paths',
+  'background',
+  'shell',
+  'tools',
+] as const;
+
+/** The frontmatter phase 1 reads. */
+export interface SkillFrontmatter {
+  name?: string;
+  description?: string;
+  whenToUse?: string;
+  argumentHint?: string;
+  /** The `arguments` list, whitespace-split or YAML list, in order (S-B8). */
+  argumentsList: string[];
+  disableModelInvocation: boolean;
+  userInvocable: boolean;
+  license?: string;
+  compatibility?: string;
+  /** Present but not interpreted (S-A7). */
+  metadata?: unknown;
+  /** Ignored fields that are present in this file, in IGNORED_FIELDS order. */
+  ignored: string[];
+  /** Every other top-level field, preserved and not interpreted (S-A4). */
+  unknown: string[];
+}
+
+export interface ParsedSkill {
+  frontmatter: SkillFrontmatter;
+  /** The text after the closing delimiter, or the whole file (S-A6). */
+  body: string;
+  hasFrontmatter: boolean;
+}
+
+export type ParseResult =
+  | { ok: true; skill: ParsedSkill }
+  | { ok: false; reason: 'empty' | 'header' | 'name' };
+
+/**
+ * Claude's own frontmatter regex (S-A5), verified against 2.1.332: a BOM and
+ * leading blank lines are tolerated before the opening `---`.
+ */
+const FRONTMATTER =
+  /^(\uFEFF?(?:[ \t]*\r?\n)*---[ \t]*\r?\n)([\s\S]*?)(?=\r?\n---[ \t]*(?:\r?\n|$))/;
+const CLOSING = /^\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/** A header we cannot read, with no guessing at a half-parsed one (S-A8). */
+class HeaderError extends Error {}
+
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+/** The first line that holds something other than whitespace (S-A10). */
+export function firstNonEmptyLine(body: string): string {
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return '';
+}
+
+/** A single scalar from the YAML subset (S-A7). */
+function scalar(raw: string): string {
+  const text = raw.trim();
+  if (text.startsWith('"')) {
+    if (!text.endsWith('"') || text.length < 2) throw new HeaderError('unclosed quote');
+    return text
+      .slice(1, -1)
+      .replace(/\\(["\\])/g, '$1')
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t');
+  }
+  if (text.startsWith("'")) {
+    if (!text.endsWith("'") || text.length < 2) throw new HeaderError('unclosed quote');
+    return text.slice(1, -1).replace(/''/g, "'");
+  }
+  // A plain scalar's trailing ` #` begins a YAML comment.
+  const comment = text.search(/[ \t]#/);
+  return (comment < 0 ? text : text.slice(0, comment)).trim();
+}
+
+function leadingSpaces(line: string): number {
+  let n = 0;
+  while (n < line.length && (line[n] === ' ' || line[n] === '\t')) n++;
+  return n;
+}
+
+function isBlank(line: string): boolean {
+  return line.trim().length === 0;
+}
+
+/** A block scalar, `|` or `>`, with `-`, `+` or default chomping (S-A7). */
+function blockScalar(
+  lines: readonly string[],
+  start: number,
+  indicator: string,
+): { value: string; next: number } {
+  const literals: string[] = [];
+  let i = start;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (isBlank(line)) {
+      literals.push('');
+      i++;
+      continue;
+    }
+    if (leadingSpaces(line) === 0) break;
+    literals.push(line);
+    i++;
+  }
+  // YAML chomps trailing blank lines out of the content first, then the chomp
+  // indicator decides how many come back.
+  let end = literals.length;
+  while (end > 0 && literals[end - 1] === '') end--;
+  const kept = literals.slice(0, end);
+  let indent = Number.POSITIVE_INFINITY;
+  for (const line of kept) {
+    if (line.length > 0) indent = Math.min(indent, leadingSpaces(line));
+  }
+  if (!Number.isFinite(indent)) indent = 0;
+  const stripped = kept.map((line) => (line.length === 0 ? '' : line.slice(indent)));
+  const trailing = literals.length - end;
+  let value: string;
+  if (indicator.startsWith('|')) {
+    value = stripped.join('\n');
+  } else {
+    // Folded: a single newline becomes a space; a blank line becomes a newline.
+    let out = '';
+    let previousBlank = true;
+    for (const line of stripped) {
+      if (line.length === 0) {
+        out += '\n';
+        previousBlank = true;
+      } else if (previousBlank) {
+        out += line;
+        previousBlank = false;
+      } else {
+        out += ` ${line}`;
+      }
+    }
+    value = out;
+  }
+  if (indicator.endsWith('+')) {
+    value += '\n'.repeat(trailing + 1);
+  } else if (indicator.endsWith('-')) {
+    // no trailing newline
+  } else {
+    value += '\n';
+  }
+  return { value, next: i };
+}
+
+interface ParsedLine {
+  key: string;
+  value: string | string[] | Record<string, string>;
+}
+
+/** Parse the YAML subset real skills use (S-A7). Throws HeaderError. */
+function parseYaml(lines: readonly string[]): ParsedLine[] {
+  const out: ParsedLine[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (isBlank(line)) {
+      i++;
+      continue;
+    }
+    if (/^[ \t]*#/.test(line)) {
+      i++;
+      continue;
+    }
+    if (leadingSpaces(line) > 0) throw new HeaderError('orphan indented line');
+    const m = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?:[ \t]+(.*))?$/.exec(line);
+    if (m === null) throw new HeaderError('not a key');
+    const key = m[1]!;
+    const raw = (m[2] ?? '').trimEnd();
+    i++;
+
+    if (/^[|>][+-]?$/.test(raw)) {
+      const block = blockScalar(lines, i, raw);
+      out.push({ key, value: block.value });
+      i = block.next;
+      continue;
+    }
+
+    if (raw.length > 0) {
+      let value = scalar(raw);
+      // A plain scalar may continue on indented lines (folded with spaces).
+      while (i < lines.length && !isBlank(lines[i]!) && leadingSpaces(lines[i]!) > 0) {
+        const continuation = lines[i]!.trim();
+        if (continuation.startsWith('- ') || /^[A-Za-z0-9_][A-Za-z0-9_.-]*:/.test(continuation)) {
+          throw new HeaderError('mixed scalar and collection');
+        }
+        value += ` ${scalar(continuation)}`;
+        i++;
+      }
+      out.push({ key, value });
+      continue;
+    }
+
+    // An empty value starts a block list, a nested map, or is empty.
+    const block: string[] = [];
+    while (i < lines.length) {
+      const next = lines[i]!;
+      if (isBlank(next)) {
+        block.push('');
+        i++;
+        continue;
+      }
+      if (leadingSpaces(next) === 0) break;
+      block.push(next.trim());
+      i++;
+    }
+    while (block.length > 0 && block[block.length - 1] === '') block.pop();
+    if (block.length === 0) {
+      out.push({ key, value: '' });
+      continue;
+    }
+    if (block[0]!.startsWith('- ') || block[0] === '-') {
+      const items: string[] = [];
+      for (const item of block) {
+        if (!item.startsWith('-')) throw new HeaderError('bad list item');
+        items.push(scalar(item.slice(1)));
+      }
+      out.push({ key, value: items });
+      continue;
+    }
+    const map: Record<string, string> = {};
+    for (const item of block) {
+      const kv = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?:[ \t]+(.*))?$/.exec(item);
+      if (kv === null) throw new HeaderError('bad nested map');
+      map[kv[1]!] = scalar(kv[2] ?? '');
+    }
+    out.push({ key, value: map });
+  }
+  return out;
+}
+
+function stringOf(value: string | string[] | Record<string, string>, key: string): string {
+  if (typeof value === 'string') return value;
+  throw new HeaderError(`${key} is not a scalar`);
+}
+
+function boolOf(value: string | string[] | Record<string, string>, key: string): boolean {
+  const text = stringOf(value, key).trim().toLowerCase();
+  if (['true', 'yes', 'on', '1'].includes(text)) return true;
+  if (['false', 'no', 'off', '0'].includes(text)) return false;
+  throw new HeaderError(`${key} is not a boolean`);
+}
+
+/** `arguments` is a whitespace-separated string or a YAML list (S-B8). */
+function argumentsOf(value: string | string[] | Record<string, string>): string[] {
+  if (Array.isArray(value)) {
+    return value.map((s) => s.trim()).filter((s) => s.length > 0);
+  }
+  const text = stringOf(value, 'arguments').trim();
+  // A flow list reaches us as one scalar: `[issue, branch]`.
+  if (text.startsWith('[') && text.endsWith(']')) {
+    return text
+      .slice(1, -1)
+      .split(',')
+      .map((s) => scalar(s))
+      .filter((s) => s.length > 0);
+  }
+  return text.split(/\s+/).filter((s) => s.length > 0);
+}
+
+/**
+ * Derive Plato's command name (S-A11), steps 2–5. The caller supplies the
+ * `name` field when present, otherwise the folder name. An empty result is a
+ * refusal (step 6), not a fallback.
+ */
+export function deriveCommandName(name: string): string {
+  let out = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  out = out.replace(/^-+|-+$/g, '').replace(/-+/g, '-');
+  if (out.length > COMMAND_MAX_CHARS) {
+    out = out.slice(0, COMMAND_MAX_CHARS).replace(/-+$/g, '');
+  }
+  return out;
+}
+
+/**
+ * Parse one SKILL.md (S-A5..S-A10). `folderName` is the skill folder's leaf
+ * name, used for the fallback name and in refusal sentences.
+ */
+export function parseSkillFile(text: string, folderName: string): ParseResult {
+  const clean = stripBom(text);
+  if (clean.trim().length === 0) return { ok: false, reason: 'empty' };
+
+  const match = FRONTMATTER.exec(clean);
+  let frontmatter: SkillFrontmatter;
+  let body = clean;
+
+  if (match === null) {
+    // S-A6: no frontmatter is not an error. The whole file is the body.
+    frontmatter = {
+      argumentsList: [],
+      disableModelInvocation: false,
+      userInvocable: true,
+      ignored: [],
+      unknown: [],
+    };
+  } else {
+    let parsed: ParsedLine[];
+    try {
+      parsed = parseYaml(match[2]!.split(/\r?\n/));
+    } catch {
+      return { ok: false, reason: 'header' };
+    }
+    const rest = clean.slice(match.index + match[0]!.length);
+    const closing = CLOSING.exec(rest);
+    body = closing === null ? '' : rest.slice(closing[0].length);
+
+    const known = new Set([
+      'name',
+      'description',
+      'when_to_use',
+      'argument-hint',
+      'arguments',
+      'disable-model-invocation',
+      'user-invocable',
+      'license',
+      'compatibility',
+      'metadata',
+    ]);
+    const ignoredPresent = new Set<string>();
+    const unknown: string[] = [];
+    const values = new Map<string, string | string[] | Record<string, string>>();
+    for (const entry of parsed) {
+      values.set(entry.key, entry.value);
+      if ((IGNORED_FIELDS as readonly string[]).includes(entry.key)) {
+        ignoredPresent.add(entry.key);
+      } else if (!known.has(entry.key)) {
+        unknown.push(entry.key);
+      }
+    }
+    try {
+      const optional = (key: string): string | undefined => {
+        const value = values.get(key);
+        return value === undefined ? undefined : stringOf(value, key);
+      };
+      const flag = (key: string, fallback: boolean): boolean => {
+        const value = values.get(key);
+        return value === undefined ? fallback : boolOf(value, key);
+      };
+      const argsValue = values.get('arguments');
+      frontmatter = {
+        ...(optional('name') === undefined ? {} : { name: optional('name')! }),
+        ...(optional('description') === undefined
+          ? {}
+          : { description: optional('description')! }),
+        ...(optional('when_to_use') === undefined ? {} : { whenToUse: optional('when_to_use')! }),
+        ...(optional('argument-hint') === undefined
+          ? {}
+          : { argumentHint: optional('argument-hint')! }),
+        argumentsList: argsValue === undefined ? [] : argumentsOf(argsValue),
+        disableModelInvocation: flag('disable-model-invocation', false),
+        userInvocable: flag('user-invocable', true),
+        ...(optional('license') === undefined ? {} : { license: optional('license')! }),
+        ...(optional('compatibility') === undefined
+          ? {}
+          : { compatibility: optional('compatibility')! }),
+        ...(values.has('metadata') ? { metadata: values.get('metadata') } : {}),
+        ignored: IGNORED_FIELDS.filter((f) => ignoredPresent.has(f)),
+        unknown,
+      };
+    } catch {
+      return { ok: false, reason: 'header' };
+    }
+  }
+
+  // S-A9: a command name and at least one of description or body text.
+  const commandSource = frontmatter.name ?? folderName;
+  if (deriveCommandName(commandSource).length === 0) return { ok: false, reason: 'name' };
+  const description = (frontmatter.description ?? firstNonEmptyLine(body)).trim();
+  if (description.length === 0 && body.trim().length === 0) return { ok: false, reason: 'empty' };
+
+  return { ok: true, skill: { frontmatter, body, hasFrontmatter: match !== null } };
+}
+
+/**
+ * The one-line note a skill's card carries (S-G5): the ignored fields that are
+ * actually present, joined with commas and a final "or".
+ */
+export function ignoredFieldsNote(ignored: readonly string[]): string | null {
+  if (ignored.length === 0) return null;
+  const ordered = IGNORED_FIELDS.filter((f) => ignored.includes(f));
+  let list: string;
+  if (ordered.length === 1) {
+    list = ordered[0]!;
+  } else {
+    list = `${ordered.slice(0, -1).join(', ')} or ${ordered[ordered.length - 1]!}`;
+  }
+  return `Plato does not use ${list} in this skill yet.`;
+}
+
+/** Blank ordinary Markdown code spans, keeping offsets (S-G4). */
+function blankCodeSpans(text: string): string {
+  const chars = text.split('');
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '`') {
+      i++;
+      continue;
+    }
+    let openRun = 0;
+    while (text[i + openRun] === '`') openRun++;
+    // S-G4 says CODE SPANS, which in Markdown is the single-backtick form. A
+    // triple-backtick fence is a code BLOCK, and Claude's scanner finds
+    // `!`cmd`` inside those (the command-development skill is one), so a fence
+    // must not be blanked. The 8 innocent awesome-copilot files are spans.
+    if (openRun !== 1) {
+      i += openRun;
+      continue;
+    }
+    let j = i + openRun;
+    let close = -1;
+    while (j < text.length) {
+      // A span is matched within one line. A backtick in PowerShell (`` `n ``)
+      // or an unmatched tick in prose would otherwise open a "span" that
+      // swallows a real command many lines later; the corpus has exactly that
+      // in image-manipulation-image-magick.
+      if (text[j] === '\n') break;
+      if (text[j] === '`') {
+        let run = 0;
+        while (text[j + run] === '`') run++;
+        if (run === openRun) {
+          close = j;
+          break;
+        }
+        j += run;
+      } else {
+        j++;
+      }
+    }
+    if (close < 0) {
+      i += openRun;
+      continue;
+    }
+    const before = i > 0 ? text[i - 1]! : '';
+    if (before === '!' || before === '`') {
+      // Not an ordinary code span: leave it for the inline search to see.
+      i = close + openRun;
+      continue;
+    }
+    for (let k = i; k < close + openRun; k++) chars[k] = ' ';
+    i = close + openRun;
+  }
+  return chars.join('');
+}
+
+/**
+ * Claude's shell-block definition (S-G4), copied from 2.1.332. A plain search
+ * flags eight innocent awesome-copilot files; this flags none of them.
+ */
+export function shellBlocks(body: string): { inline: string[]; fenced: string[] } {
+  const fenced: string[] = [];
+  const fenceRe = /```!\s*\n?([\s\S]*?)\n?```/g;
+  for (const m of body.matchAll(fenceRe)) {
+    const command = (m[1] ?? '').trim();
+    if (command.length > 0) fenced.push(command);
+  }
+  const inline: string[] = [];
+  const inlineRe = /(?<=^|\s)!`([^`]+)`/gm;
+  for (const m of blankCodeSpans(body).matchAll(inlineRe)) {
+    const command = (m[1] ?? '').trim();
+    if (command.length > 0) inline.push(command);
+  }
+  return { inline, fenced };
+}
+
+/** True when the body holds any shell block phase 1 refuses (S-G3). */
+export function hasShellBlock(body: string): boolean {
+  const blocks = shellBlocks(body);
+  return blocks.inline.length > 0 || blocks.fenced.length > 0;
+}

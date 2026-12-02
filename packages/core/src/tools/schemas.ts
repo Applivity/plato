@@ -9,6 +9,7 @@
  * source of truth.
  */
 import type { CanonicalTool } from '../providers/types.js';
+import { skillToolDeclaration } from '../skills/tool.js';
 
 export interface ToolDeclarationOpts {
   /**
@@ -32,6 +33,11 @@ export interface ToolDeclarationOpts {
    */
   sendToSession?: boolean;
   replyTo?: { id: string; name: string };
+  /**
+   * 2026-12-02 (S-C2): at least one enabled, model-invocable skill exists. The
+   * tool is offered only then; a session with none does not see it.
+   */
+  skills?: boolean;
 }
 
 /**
@@ -446,6 +452,9 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     // D49cq: live sessions are an optional host capability, like request_mode.
     ...(opts.listSessions ? [listSessionsTool()] : []),
     ...(opts.sendToSession ? [sendToSessionTool(opts.replyTo)] : []),
+    // 2026-12-02 (S-C1/S-C2): the skill tool, offered only when a loadable
+    // skill exists. Its listing lives in the worker prompt, not the schema.
+    ...(opts.skills ? [skillToolDeclaration()] : []),
     {
       name: 'web_fetch',
       description:

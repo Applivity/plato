@@ -44,7 +44,8 @@ export type ToolName =
   | 'web_fetch'
   | 'git'
   | 'list_sessions'
-  | 'send_to_session';
+  | 'send_to_session'
+  | 'skill';
 
 type Kind = 'read' | 'write' | 'shell' | 'net' | 'relay';
 
@@ -73,6 +74,10 @@ const TOOL_KIND: Record<ToolName, Kind> = {
   // auto allow it with no card.
   list_sessions: 'read',
   send_to_session: 'relay',
+  // 2026-12-02 (S-C3): loading a skill is a meta action — it reads an imported
+  // text file and adds it to the conversation. The actions the text asks for
+  // are gated by their own tools, so the load itself never needs a card.
+  skill: 'read',
 };
 
 export type Decision = 'allow' | 'ask' | 'deny';
@@ -95,7 +100,17 @@ export function decide(tool: string, mode: Mode): Decision {
   // not switch anything — the HOST draws its card and only the user's answer
   // changes the mode. Denying the request in `plan` would silence the model in
   // the one mode where it most needs to ask, which is the opposite of the gate.
-  if (tool === 'ask_user' || tool === 'todo_write' || tool === 'request_mode') return 'allow';
+  if (
+    tool === 'ask_user' ||
+    tool === 'todo_write' ||
+    tool === 'request_mode' ||
+    // 2026-12-02 (S-C3): `skill` joins the meta tools. A skill cannot widen its
+    // own permissions (S-G2); the person's mode and approvals stay the only
+    // authority over what its text asks for.
+    tool === 'skill'
+  ) {
+    return 'allow';
+  }
   const kind = TOOL_KIND[tool as ToolName] ?? (tool.startsWith('mcp_') ? 'shell' : undefined);
   if (kind === undefined) {
     return 'deny';

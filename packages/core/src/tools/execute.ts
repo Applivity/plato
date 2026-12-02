@@ -36,6 +36,7 @@ import { parseTodos, renderTodos } from './todo.js';
 import type { ShellManager } from './background.js';
 import type { DiffBlock } from './diff.js';
 import type { WriteCapture } from '../runtime/undo.js';
+import type { SkillRuntime } from '../skills/tool.js';
 
 /** Injected so tests never touch the network; defaults to global fetch. */
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -125,6 +126,12 @@ export interface ToolContext {
    */
   outsideWrite?: readonly string[];
 
+  /**
+   * 2026-12-02 (S-C1): the run's skill state. Present, the `skill` tool loads
+   * an imported skill's text; absent, as in most tests, a call is refused
+   * rather than pretending it loaded something.
+   */
+  skills?: SkillRuntime;
 }
 
 function fail(output: string): ToolOutcome {
@@ -299,6 +306,12 @@ async function dispatch(
       return gitTool(root, args);
     case 'todo_write':
       return todoWriteTool(args);
+    case 'skill':
+      // 2026-12-02 (S-C1): the run's imported skills. The counters and every
+      // refusal live in SkillRuntime; this case only routes the call.
+      return ctx.skills === undefined
+        ? fail('skill is not available in this host.')
+        : ctx.skills.load(args);
     default:
       return fail(`unknown tool: ${name}`);
   }
