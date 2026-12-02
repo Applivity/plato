@@ -104,9 +104,9 @@ The narrow scope was chosen:
 - `disallowed-tools` works as subtraction;
 - a shell block that would change files gets a mode card at invocation in plan
   mode (section 5.3);
-- the phase-1 debts in docs/HANDOFF.md: the `/skills` page on reload and the
-  Visual Studio 2022 window. The terminal's Update page action was proven on
-  2026-12-02 and is closed.
+- the phase-1 debts: all three are closed — the terminal's Update page action
+  and the Visual Studio 2022 window on 2026-12-02, and the `/skills` page on
+  reload in `de5422ef`.
 
 `allowed-tools` is the next round (Box 2). `hooks` is the round after (Box 3);
 `context`, `agent`, `model`, `effort`, `paths`, `background` and the `shell`
