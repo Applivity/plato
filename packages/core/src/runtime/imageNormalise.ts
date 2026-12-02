@@ -2,17 +2,19 @@
  * Image normalisation (2026-12-01, the image round).
  *
  * An image is TRANSFORMED only when it needs one: a long edge over 2,000 px
- * (resized, never enlarged), or a JPEG whose EXIF orientation is 2-8 (rotated).
- * A transform decodes, applies orientation, resizes, and re-encodes — JPEG q82,
- * WebP q80, PNG (RGB when every pixel is opaque and it is materially smaller).
+ * (resized, never enlarged), or a PNG/JPEG/WebP whose EXIF orientation is 2-8
+ * (rotated). A transform decodes, applies orientation, resizes, and re-encodes
+ * — JPEG q82, WebP q80, PNG (RGB when every pixel is opaque and materially
+ * smaller). Orientation is applied before the resize, so the long edge is
+ * measured on the upright image.
  *
  * Everything else is stripped at the CONTAINER level and its compressed data
  * copied untouched: a PNG loses only eXIf/tEXt/zTXt/iTXt/tIME, a JPEG loses
  * APP1/APP2/APP13/COM before the scan, and a clean WebP passes through. A clean
  * file comes back BYTE-IDENTICAL. Every pass-through is still decoded once to
  * validate the stream, so a corrupt image is refused with a sentence instead of
- * failing the provider turn. A GIF is untouched, header only, as the round
- * requires.
+ * failing the provider turn. A GIF is never resized or re-encoded; only its
+ * Comment and XMP blocks are dropped, and the frames stay byte-for-byte.
  *
  * Three guards run BEFORE any pixels are allocated:
  *
@@ -34,8 +36,16 @@ import {
   notAnImageReason,
   sniffImageMime,
 } from './attachments.js';
-import { decodeRgba, encodeRgba, resizeRgba, setImageWasmDir, type RgbaImage } from './imageCodecs.js';
-import { stripJpegMetadata, stripPngMetadata, webpHasMetadata } from './imageContainer.js';
+import { decodeRgba, encodeRgba, orientRgba, resizeRgba, setImageWasmDir, type RgbaImage } from './imageCodecs.js';
+import {
+  jpegIsComplete,
+  pngOrientation,
+  stripGifMetadata,
+  stripJpegMetadata,
+  stripPngMetadata,
+  webpHasMetadata,
+  webpOrientation,
+} from './imageContainer.js';
 import type { ImageMime } from '../providers/types.js';
 
 export { setImageWasmDir };
@@ -171,6 +181,10 @@ function decodeFailure(mime: ImageMime): string {
   return `could not decode this ${labelOf(mime)}; the file may be damaged`;
 }
 
+/** The one sentence an incomplete JPEG gets (2026-12-02). */
+const JPEG_INCOMPLETE_REASON =
+  'this JPEG is incomplete; the file is cut off — download or copy it again';
+
 /**
  * A no-transform result still has to be a real image (2026-12-01).
  *
@@ -220,12 +234,30 @@ export async function normaliseImage(bytes: Buffer): Promise<NormaliseImageResul
   if (size.width * size.height > MAX_IMAGE_PIXELS) {
     return { ok: false, reason: tooManyPixels(size.width, size.height) };
   }
-  // A GIF is sent untouched: no re-encode, no metadata strip, no resize.
+  // A JPEG cut off mid-stream still decodes far enough that libjpeg conceals
+  // the damage, so the validation decode cannot catch it. Walk the marker
+  // stream first, on the source bytes, for every JPEG (2026-12-02).
+  if (mime === 'image/jpeg' && !jpegIsComplete(bytes)) {
+    return { ok: false, reason: JPEG_INCOMPLETE_REASON };
+  }
+  // A GIF is never resized and never re-encoded; only its Comment and XMP
+  // blocks are dropped. A stream that does not parse cleanly is passed through
+  // untouched (2026-12-02).
   if (mime === 'image/gif') {
+    const stripped = stripGifMetadata(bytes);
     return {
       ok: true,
-      image: { bytes, mime, width: size.width, height: size.height },
+      image: { bytes: stripped ?? bytes, mime, width: size.width, height: size.height },
     };
+  }
+  // A PNG or WebP whose EXIF orientation is 2-8 needs a real pixel transform.
+  // The JPEG decoder applies orientation itself (see decodeRgba), so only these
+  // two come here. Orientation 1, absent, or unreadable keeps today's path.
+  if (mime === 'image/png' || mime === 'image/webp') {
+    const orientation = mime === 'image/png' ? pngOrientation(bytes) : webpOrientation(bytes);
+    if (orientation !== null && orientation >= 2 && orientation <= 8) {
+      return transform(mime, bytes, orientation);
+    }
   }
   // No transform needed: strip metadata at the CONTAINER level and keep the
   // compressed data exactly. Re-encoding here can grow the file and adds a
@@ -251,20 +283,40 @@ export async function normaliseImage(bytes: Buffer): Promise<NormaliseImageResul
       }
     }
   }
+  return transform(mime, bytes, 1);
+}
+
+/**
+ * Decode -> orientation -> resize -> encode (2026-12-02).
+ *
+ * Orientation runs BEFORE the resize on purpose: the long edge must be
+ * measured on the upright image. A 4000x3000 photo tagged orientation 6 is
+ * displayed 3000x4000, so its long edge is 4000 and it shrinks to 2000 —
+ * measuring the stored 3000 would let it through untouched.
+ *
+ * Orientation 1 is the identity; the JPEG decoder already rotated the pixels,
+ * so its caller always passes 1.
+ */
+async function transform(
+  mime: ImageMime,
+  bytes: Buffer,
+  orientation: number,
+): Promise<NormaliseImageResult> {
   let decoded: RgbaImage;
   try {
     decoded = await decodeRgba(mime, bytes);
   } catch {
     return { ok: false, reason: decodeFailure(mime) };
   }
-  let pixels = decoded;
-  const decodedLong = Math.max(decoded.width, decoded.height);
+  const upright = orientation >= 2 ? orientRgba(decoded, orientation) : decoded;
+  let pixels = upright;
+  const decodedLong = Math.max(upright.width, upright.height);
   if (decodedLong > IMAGE_LONG_EDGE) {
     const scale = IMAGE_LONG_EDGE / decodedLong;
-    const width = Math.max(1, Math.round(decoded.width * scale));
-    const height = Math.max(1, Math.round(decoded.height * scale));
+    const width = Math.max(1, Math.round(upright.width * scale));
+    const height = Math.max(1, Math.round(upright.height * scale));
     try {
-      pixels = await resizeRgba(decoded, width, height);
+      pixels = await resizeRgba(upright, width, height);
     } catch {
       return { ok: false, reason: `could not resize this ${labelOf(mime)}` };
     }

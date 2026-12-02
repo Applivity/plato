@@ -186,6 +186,47 @@ export async function decodeRgba(mime: ImageMime, bytes: Buffer): Promise<RgbaIm
   return { data: rgba.data, width: rgba.width, height: rgba.height };
 }
 
+/**
+ * Apply an EXIF orientation of 2-8 to the pixels (2026-12-02). Orientation 1
+ * and any out-of-range value are the identity. Codes 5-8 swap width and height.
+ *
+ * The mapping is the standard `exif_transpose` one (1=identity, 2=flip H,
+ * 3=180, 4=flip V, 5=transpose, 6=rotate 90 CW, 7=transverse, 8=rotate 270 CW).
+ * `imageNormalise.test.ts` pins all eight codes on a 3x2 grid.
+ */
+export function orientRgba(image: RgbaImage, orientation: number): RgbaImage {
+  if (orientation <= 1 || orientation > 8) return image;
+  const W = image.width;
+  const H = image.height;
+  const swap = orientation >= 5;
+  const width = swap ? H : W;
+  const height = swap ? W : H;
+  const src = image.data;
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let sx: number;
+      let sy: number;
+      switch (orientation) {
+        case 2: sx = W - 1 - x; sy = y; break;
+        case 3: sx = W - 1 - x; sy = H - 1 - y; break;
+        case 4: sx = x; sy = H - 1 - y; break;
+        case 5: sx = y; sy = x; break;
+        case 6: sx = y; sy = H - 1 - x; break;
+        case 7: sx = W - 1 - y; sy = H - 1 - x; break;
+        default: sx = W - 1 - y; sy = x; break; // 8
+      }
+      const so = (sy * W + sx) * 4;
+      const to = (y * width + x) * 4;
+      out[to] = src[so]!;
+      out[to + 1] = src[so + 1]!;
+      out[to + 2] = src[so + 2]!;
+      out[to + 3] = src[so + 3]!;
+    }
+  }
+  return { data: out, width, height };
+}
+
 /** Lanczos3, the method the round specifies, to an exact target size. */
 export async function resizeRgba(
   image: RgbaImage,
