@@ -960,3 +960,25 @@ describe('ignored paths are visible by default and labelled', () => {
     expect(plain.note).toBeUndefined();
   });
 });
+
+describe('the shell timeout flag (D49gd)', () => {
+  it('marks a killed command with timeout:true and no output as a failed outcome', async () => {
+    const root = tempRoot();
+    const r = await executeTool(root, 'shell', { command: LONG_RUNNING }, { shellTimeoutMs: 10 });
+    expect(r).toEqual({ ok: false, output: 'command failed', timeout: true });
+  });
+
+  it('a normal command stays ok and carries no timeout flag', async () => {
+    const root = tempRoot();
+    const r = await executeTool(root, 'shell', { command: nodeCommand("console.log('hi')") });
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('hi');
+    expect(r.timeout).toBeUndefined();
+  });
+
+  it('a failed command is ok:false with no timeout flag', async () => {
+    const root = tempRoot();
+    const r = await executeTool(root, 'shell', { command: nodeCommand('process.exit(1)') });
+    expect(r).toEqual({ ok: false, output: 'command failed' });
+  });
+});

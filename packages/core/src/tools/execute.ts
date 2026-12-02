@@ -45,6 +45,12 @@ export interface ToolOutcome {
   ok: boolean;
   output: string;
   /**
+   * The shell command was killed by its own timeout (D49gd host brief). The
+   * host maps this to its "took too long" outcome; it is never set for any
+   * other tool. A timeout with no output is `ok:false` with this flag.
+   */
+  timeout?: boolean;
+  /**
    * A fact about what the tool SAW, not about what it did — today, that some
    * results are in paths a `.gitignore` excludes. The loop appends it to what
    * the model reads and raises it once per run for the user.
@@ -68,6 +74,11 @@ export type ToolArgs = Record<string, unknown>;
 export interface ToolContext {
   /** Background shells. Absent, the background tools refuse rather than lie. */
   shells?: ShellManager;
+  /**
+   * The foreground shell timeout in milliseconds. A test seam only: the host
+   * never sets it, and 120,000 is the product's value.
+   */
+  shellTimeoutMs?: number;
   /** D49i/D49m: lets a waiting `bash_output` stop at once when the run cancels. */
   signal?: AbortSignal;
   /** D49p: the HTTP client for `web_fetch`. Injected so tests stay offline. */
@@ -842,7 +853,7 @@ async function shellTool(
       invocation.args,
       {
         cwd: root,
-        timeout: 120_000,
+        timeout: ctx.shellTimeoutMs ?? 120_000,
         maxBuffer: 1_000_000,
         ...(invocation.windowsHide === true ? { windowsHide: true } : {}),
         ...(invocation.windowsVerbatimArguments === true
@@ -850,15 +861,19 @@ async function shellTool(
           : {}),
       },
       (err, stdout, stderr) => {
+        // D49gd: `killed` is the timeout (or a signal), which the host maps to
+        // its "took too long" sentence; a plain non-zero exit leaves it unset.
+        const timedOut = err !== null && err.killed === true;
+        const timeoutFlag = timedOut ? { timeout: true as const } : {};
         if (err && stdout.length === 0 && stderr.length === 0) {
-          resolve(fail('command failed'));
+          resolve({ ok: false, output: 'command failed', ...timeoutFlag });
           return;
         }
         let out = stdout.toString().slice(0, 8000);
         if (stderr.toString().length > 0) {
           out += `\n[stderr]\n${stderr.toString().slice(0, 2000)}`;
         }
-        resolve({ ok: err === null, output: out });
+        resolve({ ok: err === null, output: out, ...timeoutFlag });
       },
     );
   });

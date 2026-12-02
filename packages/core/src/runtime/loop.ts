@@ -278,7 +278,7 @@ function relayRefusal(
  * the change in memory; never writes. Best-effort: falls back to a plain
  * argument summary when a preview cannot be produced.
  */
-async function buildApprovalPreview(
+export async function buildApprovalPreview(
   root: string,
   tool: string,
   args: ToolArgs,
