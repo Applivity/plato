@@ -10051,3 +10051,18 @@ a qualified name, and the argument rules are Claude's exactly.**
   the first denied call is added only if the unaided measurement fails. The
   field reference is `docs/SKILLS-FIELDS.md`; the mode research is
   `plato-artifacts/RND-mode-switch-skill-20261202.md`.
+- **Amendment, 2026-12-02 — the shell-block rules.** The importer stops refusing
+  an inline shell block. Plato scans the original body first, then substitutes
+  arguments inside each command, so an argument value can never create a new
+  command; Claude substitutes first, and its own error text admits that an
+  argument can inject one. Blocks run sequentially, top to bottom, each through
+  the shell tool's own gate: plan allows a provably read-only command and denies
+  the rest, edit asks, auto allows. A typed skill in plan whose commands would
+  be denied draws the invocation mode card. A skill loaded by the model mid-run
+  is blocked with a tool result and the model uses `request_mode`; no denial card
+  is built, and a blocked load does not consume a load counter. A declined,
+  failed or timed-out command stops the skill and no body is sent. The
+  128,000-character cap is checked again on the expanded text.
+  `disallowed-tools` subtracts, unions across a chain, lasts for the run, and can
+  never remove every tool. The field case is 55; 54 is the mode canary. Evidence:
+  `plato-artifacts/RND-skills-phase2-shell-20261202.md`.

@@ -40,7 +40,8 @@ over the 594 candidates. "Plato today" is phase 1.
 unmeasured.
 
 Two skills in the 594 are refused at import because they run inline shell
-commands in their text. The other 592 import.
+commands in their text. The other 592 import. Phase 2 stops refusing them and
+adds `disallowed-tools` as subtraction; the other rows stay as shown.
 
 ## 3. Observed values
 
