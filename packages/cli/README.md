@@ -324,8 +324,7 @@ The model can also load a skill when the task calls for it. A skill's text is
 instructions to the model; Plato still asks before it changes files or runs
 commands.
 
-The full-screen terminal carries skills. The plain renderer (`--plain`) and
-`plato --acp` do not carry them yet.
+The full-screen terminal carries skills; `plato --acp` does not yet.
 
 ### Teams
 

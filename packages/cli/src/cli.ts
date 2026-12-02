@@ -49,7 +49,6 @@ Usage
   plato -p "task"        Run one task and exit
   plato -c               Continue the latest session
   plato -r <id>          Resume a saved session
-  plato --plain          Interactive session without Ink
   plato --acp            Speak the Agent Client Protocol over stdio
                          --acp runs Solo; duo and academy run in the
                          terminal and the editor extensions.
@@ -359,6 +358,9 @@ export async function run(argv: readonly string[], io: Io): Promise<number> {
         ...(prompt.length === 0 ? {} : { firstPrompt: prompt }),
       });
     }
+    // `--plain` is internal: the scripted runs (scripts/e2e.mjs and
+    // packages/cli/scripts/real.mjs) drive it. It is deliberately not listed
+    // in HELP (founder decision 2026-12-02).
     if (first === '--plain') {
       if (stdinIsTty) {
         const setup = await offerSetup(io);

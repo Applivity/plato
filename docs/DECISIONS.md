@@ -10019,3 +10019,18 @@ a qualified name, and the argument rules are Claude's exactly.**
   `ready`; the VS Code suite is **17 files, 17 passing**, and the render suites
   pass. The cases are to be re-run on 0.31.20, and the 0.31.19 and 0.5.19
   packages are discarded.
+
+- **Amendment, 2026-12-02 — `--plain` is internal.** The founder asked what
+  publicly needs the line-by-line renderer. The answer from the code and a run:
+  nothing selects it automatically — with no terminal and no command Plato
+  prints help, and only a person who types `--plain` or our scripted runs reach
+  it — and the full-screen terminal starts in `TERM=dumb`, which was tested in
+  a real pty. So the flag leaves the public surface: the `--help` line and the
+  packaged README no longer name it. The flag and its behaviour stay, because
+  `scripts/e2e.mjs` and `packages/cli/scripts/real.mjs` drive it, and a comment
+  at the branch in `packages/cli/src/cli.ts` states that. CLI 0.5.17 was not yet
+  published, so the version did not move; the rebuilt tarball is **946,414
+  bytes, SHA-256 `879d1e1f…f2`**, and the real-model terminal gate was re-run
+  from a real installation of it. Harness fact: the optional `@napi-rs/keyring`
+  is installed by `npm install` and is absent from a bare extracted tarball, so
+  a gate that runs the extracted file has no keychain.
