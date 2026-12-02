@@ -1,8 +1,8 @@
 # Skill frontmatter fields and the open phase-2 options
 
-Internal reference, written 2026-12-02. It records a founder briefing on the
-skill fields and the options for the next phase. It records no decision. Each
-open question below is marked **decision pending** and carries a recommendation.
+Internal reference, written 2026-12-02. It began as a founder briefing on the
+skill fields and the options for the next phase. The scope was decided on
+2026-12-02; the later rounds stay open and are marked **decision pending**.
 
 The measurements come from the 594-skill corpus run in section J of the build
 spec at `plato-artifacts/RND-skills-build-spec-20261202.md` (a sibling of this
@@ -95,38 +95,44 @@ command.
 
 ## 5. The open decisions
 
-### 5.1 What phase 2 covers — decision pending
+### 5.1 What phase 2 covers — decided 2026-12-02
 
-- **Narrow (recommended):** run inline shell blocks through the ordinary
-  approval card, honour `disallowed-tools` as subtraction, and close the
-  phase-1 debts recorded in docs/HANDOFF.md (the `/skills` page on reload, the
-  terminal's Update page action, the Visual Studio 2022 window).
-- **Add `allowed-tools`:** only with the card in 5.2.
-- **Add `hooks`:** in its own round, after shell blocks, because hooks reuse the
-  same command runner.
+The narrow scope was chosen:
 
-### 5.2 `allowed-tools` semantics — decision pending
+- inline shell blocks run through the ordinary approval card;
+- `disallowed-tools` works as subtraction;
+- a shell block that would change files gets a mode card at invocation in plan
+  mode (section 5.3);
+- the phase-1 debts in docs/HANDOFF.md: the `/skills` page on reload, the
+  terminal's Update page action, and the Visual Studio 2022 window.
 
-- **Keep it ignored (recommended).** The person's mode and answers stay the only
-  authority. A skill that names the field still works, one interaction slower.
-- **Card-gated grant.** At invocation, one card shows the tools the skill asks
-  for, and the person answers it. If this is chosen, the safe rule is: the grant
-  may turn ask into allow only; it may never turn deny into allow; an unknown
-  tool name does nothing.
-- **Narrowing.** Use the field to remove tools. Not recommended: it gives a
-  field whose documented meaning is a grant a second, opposite meaning.
+`allowed-tools` is the next round (Box 2). `hooks` is the round after (Box 3);
+`context`, `agent`, `model`, `effort`, `paths`, `background` and the `shell`
+field follow.
 
-### 5.3 Skill-sourced commands in plan — decision pending
+### 5.2 `allowed-tools` semantics — decided 2026-12-02: keep it ignored in phase 2
 
-- **Keep the denial (recommended).** Plan refuses a mutating command, whoever
-  asked for it.
-- **Ask with a card.** A card in plan would let a mutating command run under
-  plan's name. The current design refuses that.
-- **Skip with a notice.** The command does not run, and the body says so. With
-  shell blocks the body would run with the command's output missing, which is a
-  half-run; that is why the denial is recommended.
+The card-gated grant is the next round (Box 2). It may turn ask into allow only,
+never deny into allow, and an unknown tool name does nothing. The narrowing
+option stays not recommended.
 
-### 5.4 The `shell` field — decision pending
+### 5.3 A skill's command in plan mode — decided 2026-12-02
+
+A shell block that would change files gets the mode card at invocation:
+
+- plan only, and the card shows the actual command;
+- the mode switches to edit first, then the command runs;
+- no auto option in this card;
+- once per invocation;
+- it does not count against the model's three requests;
+- on cancel, one sentence and no run.
+
+For a model tool call that plan denies, the existing `request_mode` path stands.
+A card on the first denied call is added only if the unaided measurement fails;
+if the model asks by itself, no denial card is built. An approved switch
+persists, exactly as every other mode switch does.
+
+### 5.4 The `shell` field — deferred 2026-12-02
 
 Defer. Plato chooses the interpreter by platform today (`/bin/bash` on macOS and
 Linux, `cmd.exe` on Windows) and has no per-command choice. The field has 0

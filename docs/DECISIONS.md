@@ -10034,3 +10034,20 @@ a qualified name, and the argument rules are Claude's exactly.**
   from a real installation of it. Harness fact: the optional `@napi-rs/keyring`
   is installed by `npm install` and is absent from a bare extracted tarball, so
   a gate that runs the extracted file has no keychain.
+- **Amendment, 2026-12-02 — phase 2 is the narrow scope.** The founder chose
+  Box 1: inline shell blocks run through the ordinary approval card,
+  `disallowed-tools` acts as subtraction, a shell block that would change files
+  gets a mode card at invocation in plan mode, and the three phase-1 debts close
+  (the `/skills` page on reload, the terminal's Update page action, the Visual
+  Studio 2022 window). `allowed-tools` stays ignored in phase 2 and is the next
+  round; `hooks`, `context: fork`, `agent`, `model`, `effort`, `paths`,
+  `background` and the `shell` field are later rounds. The invocation card is
+  plan-only, shows the actual command, switches to edit before the command runs,
+  offers no auto option, fires once per invocation, does not count against the
+  model's three requests, and on cancel leaves plan mode with one sentence and
+  no run. An approved switch persists as every other mode switch does, because
+  the CLI writes the mode to its config and the editor stores it per tab. For a
+  model tool call that plan denies, `request_mode` remains the path; a card on
+  the first denied call is added only if the unaided measurement fails. The
+  field reference is `docs/SKILLS-FIELDS.md`; the mode research is
+  `plato-artifacts/RND-mode-switch-skill-20261202.md`.
