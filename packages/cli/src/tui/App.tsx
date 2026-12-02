@@ -152,7 +152,12 @@ export function App({
   }, [state.card]);
 
   const query = slashQuery(editor.text);
-  const matches = query === null ? [] : suggest(query);
+  // S-F3: built-ins first, then the imported skills, in core's order.
+  const skillCommands = useMemo(
+    () => state.skillRows.map((row) => ({ name: row.name, summary: row.summary, tag: row.tag })),
+    [state.skillRows],
+  );
+  const matches = query === null ? [] : suggest(query, skillCommands);
   const argument = query === null ? argumentMenu(editor.text) : null;
   // The workspace is walked once each time a file token opens, not on every
   // keystroke: typing filters the list already in hand.
@@ -459,6 +464,22 @@ export function App({
       // Ctrl+C keeps its usual meaning; the search closes first.
       setSearch(null);
     }
+    // S-H.3: the consent keys answer only while the composer is empty. Any
+    // other first character stops them applying and becomes a normal draft,
+    // so a message is never swallowed.
+    if (
+      state.skillsOffer !== null &&
+      !state.running &&
+      editor.text.length === 0 &&
+      search === null &&
+      !key.ctrl &&
+      !key.meta &&
+      !key.shift &&
+      (input === 'i' || input === 'n')
+    ) {
+      void session.answerSkillsOffer(input === 'i' ? 'import' : 'decline');
+      return;
+    }
     // Alt+Enter starts a new line in the composer. The parser reports it as
     // return with `meta`, not as escape, so it cannot trip the pause. Shift+
     // Enter is accepted where the terminal reports it; it is never advertised,
@@ -763,6 +784,14 @@ export function App({
       {state.setup ? null : showWelcome ? (
         <Welcome />
       ) : null}
+      {/*
+        S-H.3: the consent notice, above the composer and after the welcome
+        line. It does not take the input line: the composer stays usable and
+        `i` / `n` answer only while that line is empty.
+      */}
+      {state.setup || state.skillsOffer === null ? null : (
+        <SkillsNotice lines={state.skillsOffer.lines} />
+      )}
       {state.setup || state.streaming.length === 0 ? null : (
         <LiveAnswer text={state.streaming} columns={columns} rows={rows} />
       )}
@@ -1072,6 +1101,9 @@ function CommandMenu({
         <Text key={command.name} color={start + index === active ? 'cyan' : undefined}>
           {start + index === active ? '❯ ' : '  '}
           {slashText(command)}
+          {command.tag === undefined ? null : (
+            <Text dimColor>{`  ${command.tag}`}</Text>
+          )}
           <Text dimColor>  {command.summary}</Text>
         </Text>
       ))}
@@ -1351,6 +1383,33 @@ function Composer({
   );
 }
 
+/**
+ * The consent notice (S-H.3): three lines in one box, above the composer. The
+ * heading is the first line and the keys are the last, so the middle line is
+ * the question a person reads.
+ */
+function SkillsNotice({ lines }: { lines: string[] }): ReactElement {
+  return (
+    <Box
+      flexDirection="column"
+      marginTop={1}
+      paddingLeft={1}
+      borderStyle="single"
+      borderTop={false}
+      borderRight={false}
+      borderBottom={false}
+      borderLeft
+      borderColor={COLOURS ? 'cyan' : undefined}
+    >
+      {lines.map((line, index) => (
+        <Text key={index} bold={index === 0} dimColor={index > 1}>
+          {line}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
 function ObserverStrip({
   observers,
 }: {
@@ -1527,6 +1586,19 @@ export function CardView({
           <Text dimColor>{card.why}</Text>
           <OptionList options={card.options} selected={card.selected} />
           <Text dimColor>↑↓ move · Enter picks · Esc denies</Text>
+        </>
+      ) : null}
+
+      {card.kind === 'skills' ? (
+        <>
+          <Text bold>{card.title}</Text>
+          {card.lines.map((line, index) => (
+            <Text key={`${index}-${line}`} dimColor>
+              {line}
+            </Text>
+          ))}
+          <OptionList options={card.options} selected={card.selected} />
+          <Text dimColor>↑↓ move · Enter runs · Esc closes</Text>
         </>
       ) : null}
     </Box>

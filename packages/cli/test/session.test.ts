@@ -995,11 +995,14 @@ describe('mode card (D49cb)', () => {
       },
     );
     const active = session(root, environment(), provider, 'plan');
-    const cards: string[] = [];
+    // Count the cards themselves, not the notifications: an unrelated update
+    // while a card is open (the skill catalog arriving, say) must not look
+    // like a second card.
+    const cards = new Set<unknown>();
     active.subscribe(() => {
       const card = active.getSnapshot().card;
       if (card !== null) {
-        cards.push(card.kind);
+        cards.add(card);
       }
     });
 
@@ -1010,7 +1013,9 @@ describe('mode card (D49cb)', () => {
     }
     await done;
 
-    expect(cards.filter((kind) => kind === 'mode')).toHaveLength(3);
+    expect(
+      [...cards].filter((card) => (card as { kind: string }).kind === 'mode'),
+    ).toHaveLength(3);
     expect(active.getSnapshot().status.mode).toBe('plan');
     expect(seen).toContain('The user has answered three mode requests this run.');
   });

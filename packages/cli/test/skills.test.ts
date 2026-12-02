@@ -1,0 +1,444 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ChatProvider, TurnRequest, TurnResponse } from '@applivity/plato-core';
+import type { PlatoConfig } from '../src/config.js';
+import { Session } from '../src/session.js';
+import { importedLine } from '../src/skills.js';
+
+const dirs: string[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function environment(dir: string): Record<string, string> {
+  return {
+    PLATO_CONFIG_DIR: join(dir, 'config'),
+    PLATO_DATA_DIR: join(dir, 'data'),
+    PLATO_HOME: join(dir, 'home'),
+    PLATO_DISABLE_KEYRING: '1',
+  };
+}
+
+function config(): PlatoConfig {
+  return {
+    connections: [{ id: 'stub', kind: 'openai', baseUrl: 'http://localhost:1/v1' }],
+    model: 'stub:test-model',
+    team: 'solo',
+    mode: 'edit',
+    reasoning: 'off',
+    compactionThreshold: 0.8,
+    respectGitignore: false,
+  };
+}
+
+type Step = { tool?: { name: string; input: Record<string, unknown> }; text?: string };
+
+function scripted(steps: Step[], onTurn?: (request: TurnRequest) => void): ChatProvider {
+  let step = 0;
+  return {
+    id: 'openai',
+    async completeTurn(request: TurnRequest): Promise<TurnResponse> {
+      onTurn?.(request);
+      const next = steps[step] ?? { text: 'Done.' };
+      step += 1;
+      if (next.tool !== undefined) {
+        return {
+          content: [
+            { type: 'tool_use', id: `call-${step}`, name: next.tool.name, input: next.tool.input },
+          ],
+          usage: { inputTokens: 10, outputTokens: 5 },
+          stopReason: 'tool_use',
+        };
+      }
+      return {
+        content: [{ type: 'text', text: next.text ?? '' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      };
+    },
+  };
+}
+
+const DEMO = `---
+name: demo-skill
+description: A demo skill for the tests.
+---
+Do the demo.
+`;
+
+/** A workspace, a throwaway `~`, and one skill under `~/.claude/skills`. */
+function setup(options: { source?: string; folder?: string; body?: string } = {}): {
+  dir: string;
+  root: string;
+  home: string;
+  env: Record<string, string>;
+} {
+  const dir = tempDir('plato-cli-skills-');
+  const root = join(dir, 'root');
+  const home = join(dir, 'user-home');
+  const source = options.source ?? '.claude/skills';
+  const folder = options.folder ?? 'demo-skill';
+  const skillDir = join(home, source, folder);
+  mkdirSync(root, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, 'SKILL.md'), options.body ?? DEMO);
+  return { dir, root, home, env: environment(dir) };
+}
+
+function session(
+  workspace: ReturnType<typeof setup>,
+  provider: ChatProvider,
+  extra: { skillsHomeDir?: string } = {},
+): Session {
+  return new Session({
+    root: workspace.root,
+    config: config(),
+    env: workspace.env,
+    provider,
+    fetchImpl: (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch,
+    skillsHomeDir: extra.skillsHomeDir ?? workspace.home,
+  });
+}
+
+async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 800; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+describe('the skills notice', () => {
+  it('asks with the S-H.3 three lines for a home source', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    expect(active.getSnapshot().skillsOffer?.lines).toEqual([
+      'Claude Code skills found',
+      '~/.claude/skills holds 1 skill. Import a copy into ~/.plato/skills?',
+      'i import · n not now · /skills for all folders',
+    ]);
+  });
+
+  it('imports on i, names the folder and count, and copies the bytes', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    expect(active.getSnapshot().skillsOffer).toBeNull();
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Imported 1 skill from ~/.claude/skills.',
+    );
+    const copy = join(workspace.env['PLATO_HOME']!, 'skills', 'demo-skill', 'SKILL.md');
+    expect(readFileSync(copy, 'utf8')).toBe(DEMO);
+    expect(active.getSnapshot().skillRows).toEqual([
+      expect.objectContaining({ name: 'demo-skill', tag: 'claude · home' }),
+    ]);
+  });
+
+  it('declines on n and does not ask again on a launch of the same version', async () => {
+    const workspace = setup();
+    const first = session(workspace, scripted([{ text: 'ok' }]));
+    await first.skillsReady;
+    await first.answerSkillsOffer('decline');
+    expect(first.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Not now. /skills shows this folder again.',
+    );
+    expect(existsSync(join(workspace.env['PLATO_HOME']!, 'skills'))).toBe(false);
+
+    const second = session(workspace, scripted([{ text: 'ok' }]));
+    await second.skillsReady;
+    expect(second.getSnapshot().skillsOffer).toBeNull();
+  });
+
+  it('offers a project source with its own heading and destination', async () => {
+    const workspace = setup({ source: '.claude/skills', folder: 'deploy' });
+    // The same fixture above is a project skill when the workspace holds it.
+    const projectSkill = join(workspace.root, '.claude', 'skills', 'deploy');
+    mkdirSync(projectSkill, { recursive: true });
+    writeFileSync(
+      join(projectSkill, 'SKILL.md'),
+      '---\nname: deploy\ndescription: Ship it.\n---\nShip.\n',
+    );
+    rmSync(join(workspace.home, '.claude'), { recursive: true, force: true });
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    const offer = active.getSnapshot().skillsOffer;
+    expect(offer?.scope).toBe('project');
+    expect(offer?.lines).toEqual([
+      'Project skills found',
+      '.claude/skills holds 1 skill. Import a copy into .plato/skills?',
+      'i import · n not now · /skills for all folders',
+    ]);
+  });
+});
+
+describe('a typed skill run', () => {
+  it('runs with the body and the appended ARGUMENTS line', async () => {
+    const workspace = setup();
+    const tasks: string[] = [];
+    const tools: string[][] = [];
+    const active = session(
+      workspace,
+      scripted([{ text: 'done' }], (request) => {
+        const last = request.messages.filter((message) => message.role === 'user').at(-1);
+        tasks.push(
+          (last?.content ?? [])
+            .map((block) => (block.type === 'text' ? block.text : ''))
+            .join(''),
+        );
+        tools.push(request.tools.map((tool) => tool.name));
+      }),
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.handleCommand('/demo-skill hello world');
+
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toContain('Do the demo.');
+    expect(tasks[0]!.endsWith('\n\nARGUMENTS: hello world')).toBe(true);
+    // The screen shows what was typed; the log keeps what the model read.
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      '/demo-skill hello world',
+    );
+    expect(tools[0]).toContain('skill');
+  });
+
+  it('leaves the body unchanged with no arguments', async () => {
+    const workspace = setup();
+    const tasks: string[] = [];
+    const active = session(
+      workspace,
+      scripted([{ text: 'done' }], (request) => {
+        const last = request.messages[request.messages.length - 1]!;
+        tasks.push(
+          last.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+        );
+      }),
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.handleCommand('/demo-skill');
+
+    expect(tasks[0]).toContain('Do the demo.');
+    expect(tasks[0]).not.toContain('ARGUMENTS:');
+  });
+
+  it('suggests the close name after a typo', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.handleCommand('/demo-skll');
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Unknown command /demo-skll. Did you mean /demo-skill?',
+    );
+  });
+
+  it('runs a disable-model-invocation skill when typed but keeps it out of the listing', async () => {
+    const workspace = setup({
+      folder: 'secret-skill',
+      body: '---\nname: secret-skill\ndescription: Hidden from the model.\ndisable-model-invocation: true\n---\nSecret steps.\n',
+    });
+    const systems: string[] = [];
+    const active = session(
+      workspace,
+      scripted([{ text: 'done' }], (request) => systems.push(request.system)),
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.handleCommand('/secret-skill');
+
+    expect(systems[0]).not.toContain('secret-skill');
+    expect(systems[0]).not.toContain('Hidden from the model.');
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain('/secret-skill');
+  });
+
+  it('lets the model chain: the skill tool returns the body and its base directory', async () => {
+    const workspace = setup();
+    const toolResults: string[] = [];
+    const active = session(
+      workspace,
+      scripted(
+        [
+          { tool: { name: 'skill', input: { name: 'demo-skill', args: 'chained' } } },
+          { text: 'Chained.' },
+        ],
+        (request) => {
+          const last = request.messages[request.messages.length - 1]!;
+          for (const block of last.content) {
+            if (block.type === 'tool_result' && typeof block.content === 'string') {
+              toolResults.push(block.content);
+            }
+          }
+        },
+      ),
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.submit('ask the model to chain');
+
+    const result = toolResults.find((text) => text.includes('Base directory for this skill:'));
+    expect(result).toBeDefined();
+    // A home copy keeps the absolute source path (S-I3), never a `~` rewrite.
+    expect(result).toContain('.claude/skills/demo-skill');
+    expect(result).toContain('Do the demo.');
+    expect(result!.endsWith('\n\nARGUMENTS: chained')).toBe(true);
+  });
+
+  it('says the S-C5 sentence for a skill the person may not type', async () => {
+    const workspace = setup({
+      folder: 'model-skill',
+      body: '---\nname: model-skill\ndescription: For the model.\nuser-invocable: false\n---\nModel steps.\n',
+    });
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.handleCommand('/model-skill');
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      '"model-skill" is for the model to use, not a command you can type. Ask for it in your message.',
+    );
+  });
+});
+
+describe('the /skills page', () => {
+  it('shows the source and its skill, and disabling removes it from the menu', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    let card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind !== 'skills') return;
+    expect(card.lines.join('\n')).toContain("A skill's text is instructions to the model.");
+    expect(card.lines.join('\n')).toContain('claude · home — ~/.claude/skills');
+    expect(card.options).toContain('Disable demo-skill');
+    expect(card.options).toContain('Remove demo-skill');
+    expect(card.options).toContain('Remove all copies from ~/.claude/skills');
+
+    const disableAt = card.options.indexOf('Disable demo-skill');
+    active.cardMove(disableAt);
+    active.cardConfirm();
+    // The page stays open after an action, so the next card is the refreshed one.
+    await waitUntil(
+      () => {
+        const current = active.getSnapshot().card;
+        return current?.kind === 'skills' && current.options.includes('Enable demo-skill');
+      },
+      'the refreshed skills page',
+    );
+    card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).toContain('demo-skill — claude · home — disabled');
+    }
+    active.cardCancel();
+    await page;
+
+    // A disabled skill is absent from the menu (S-E11).
+    expect(active.getSnapshot().skillRows).toEqual([]);
+  });
+
+  it('imports and updates from the page', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    let card = active.getSnapshot().card;
+    if (card?.kind !== 'skills') return;
+    expect(card.options).toContain('Import 1 skill from ~/.claude/skills');
+    expect(card.options).toContain('Not now — ~/.claude/skills');
+    active.cardMove(card.options.indexOf('Import 1 skill from ~/.claude/skills'));
+    active.cardConfirm();
+    await waitUntil(
+      () => {
+        const current = active.getSnapshot().card;
+        return (
+          current?.kind === 'skills' &&
+          active.getSnapshot().rows.some(
+            (row) => row.text === 'Imported 1 skill from ~/.claude/skills.',
+          )
+        );
+      },
+      'the import and the refreshed page',
+    );
+    card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).toContain('demo-skill — claude · home — enabled');
+    }
+    active.cardCancel();
+    await page;
+    expect(active.getSnapshot().skillRows).toHaveLength(1);
+  });
+});
+
+describe('the H.4 summary sentences', () => {
+  const base = {
+    scope: 'home' as const,
+    source: 'claude' as const,
+    display: '~/.claude/skills',
+    skipped: 0,
+    folders: [],
+    copiesFailed: [],
+  };
+
+  it('names the count when every skill imported', () => {
+    expect(importedLine({ ...base, imported: 12, refused: 0, refusals: [] })).toBe(
+      'Imported 12 skills from ~/.claude/skills.',
+    );
+  });
+
+  it('names the one refusal reason beside the count', () => {
+    expect(
+      importedLine({
+        ...base,
+        imported: 11,
+        refused: 1,
+        refusals: [
+          'Not imported: grill-me runs shell commands in its text, which Plato does not run yet.',
+        ],
+      }),
+    ).toBe(
+      'Imported 11 of 12 skills from ~/.claude/skills. 1 was not imported: grill-me runs shell commands in its text.',
+    );
+  });
+
+  it('uses the plural for the total, not the imported count', () => {
+    expect(
+      importedLine({
+        ...base,
+        imported: 1,
+        refused: 1,
+        refusals: ['Not imported: draft has no name Plato can use.'],
+      }),
+    ).toBe(
+      'Imported 1 of 2 skills from ~/.claude/skills. 1 was not imported: draft has no name Plato can use.',
+    );
+  });
+
+  it('points at /skills when more than three were refused', () => {
+    expect(importedLine({ ...base, imported: 8, refused: 4, refusals: [] })).toBe(
+      'Imported 8 of 12 skills from ~/.claude/skills. 4 were not imported. /skills shows why.',
+    );
+  });
+});

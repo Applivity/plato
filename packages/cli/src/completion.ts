@@ -25,6 +25,8 @@ export interface SlashCommand {
   takes?: string;
   /** The argument is prose: no word list, just what the command does. */
   freeText?: true;
+  /** A skill's source and scope: `claude · home`, `github · this project`. */
+  tag?: string;
 }
 
 export const COMMANDS: readonly SlashCommand[] = [
@@ -84,6 +86,7 @@ export const COMMANDS: readonly SlashCommand[] = [
   { name: 'resume', summary: 'Open a saved conversation' },
   { name: 'undo', summary: 'Put back the files the last run wrote' },
   { name: 'sessions', summary: 'List saved sessions (/resume opens them)' },
+  { name: 'skills', summary: 'Import, enable or remove skills' },
   { name: 'help', summary: 'Show this help' },
   { name: 'exit', summary: 'Leave Plato' },
 ];
@@ -111,10 +114,20 @@ export function slashQuery(text: string): string | null {
   return text.slice(1);
 }
 
-/** The commands whose name starts with the fragment, case-insensitive. */
-export function suggest(query: string): SlashCommand[] {
+/**
+ * The commands whose name starts with the fragment, case-insensitive. Skill
+ * rows come after the built-ins, in the order core gives them: bare names
+ * first, then qualified (S-F3). A built-in is matched first, so a skill can
+ * never take the row of a built-in with the same name.
+ */
+export function suggest(
+  query: string,
+  skills: readonly SlashCommand[] = [],
+): SlashCommand[] {
   const needle = query.toLowerCase();
-  return COMMANDS.filter((command) => command.name.startsWith(needle));
+  return [...COMMANDS, ...skills].filter((command) =>
+    command.name.toLowerCase().startsWith(needle),
+  );
 }
 
 /** How many rows the menu may take. A long list scrolls rather than filling the screen. */

@@ -1,27 +1,46 @@
 import {
   IdleFold,
   RunController,
+  SKILL_BODY_MAX_CHARS,
+  SkillRuntime,
   approvalAnswered,
   approvalAnsweredSession,
   approvalCancelled,
   approvalHeading,
   createProvider,
+  declineSource,
+  detectSkillChanges,
   digestToolCall,
   estimateTokens,
+  expandSkillBody,
   historyTokens,
+  importSource,
   inboundTask,
   isWriteTool,
+  loadSkills,
+  markOfferShown,
+  noteSkillsPageOpened,
   parseModelRef,
   planFold,
   recentWorkBlock,
+  removeSkillCopy,
+  removeSkillSource,
+  setSkillEnabledInStore,
   shouldAutoCompact,
   toolLine as logToolLine,
   toolWords,
+  updateSkillCopy,
+  userInvocableMessage,
   writePathsOf,
   type ApprovalRequest,
   type ChatProvider,
   type Mode,
+  type NamedSkill,
   type OutsidePathCard,
+  type SkillCatalog,
+  type SkillLoaderInput,
+  type SkillChange,
+  type SkillMenuRow,
   type StuckRequest,
 } from '@applivity/plato-core';
 import { replayAttachments } from './attachments.js';
@@ -74,6 +93,15 @@ import {
 } from './host.js';
 import type { ObserverEvent, ObserverSpec } from './team.js';
 import { platoHome, projectKey, type Env } from './paths.js';
+import {
+  DECLINED_LINE,
+  buildSkillsPage,
+  closeSkillName,
+  importedLine,
+  offerLines,
+  skillLoaderInput,
+  type SkillsOffer,
+} from './skills.js';
 
 /**
  * The interactive session: the pure view state the terminal renders, plus the
@@ -107,6 +135,11 @@ export interface SessionOptions {
     setTimer?: (fn: () => void, ms: number) => unknown;
     clearTimer?: (handle: unknown) => void;
   };
+  /**
+   * The `~` the six skill sources resolve against. A test seam; production
+   * uses the real home directory, which is what `~/.claude/skills` names.
+   */
+  skillsHomeDir?: string;
 }
 
 export type RowKind =
@@ -284,6 +317,20 @@ export interface ResumeCard {
   choices: ResumeChoice[];
 }
 
+/**
+ * `/skills`: the page. The dim lines state the sources and the skills; the
+ * options are the actions. The actions are not in the view state, because a
+ * card is state and a function is not: the session's page loop holds them and
+ * takes the selected index from this card.
+ */
+export interface SkillsCard {
+  kind: 'skills';
+  title: string;
+  lines: string[];
+  options: string[];
+  selected: number;
+}
+
 export type Card =
   | ApprovalCard
   | QuestionCard
@@ -292,7 +339,8 @@ export type Card =
   | ModeCard
   | OutsideCard
   | ModelCard
-  | ResumeCard;
+  | ResumeCard
+  | SkillsCard;
 
 /** The model picker: each choice is a `connection:model`, plus one way in. */
 export interface ModelCard {
@@ -326,6 +374,13 @@ export interface ViewState {
   pause: 'none' | 'requested' | 'parked';
   /** The setup screen has the terminal until it finishes. */
   setup: boolean;
+  /**
+   * S-H.3: the first-launch consent notice, above the composer. Null when
+   * there is nothing to ask. The keys apply only while the composer is empty.
+   */
+  skillsOffer: SkillsOffer | null;
+  /** S-F3: the imported skills, for the `/` menu, in core's order. */
+  skillRows: SkillMenuRow[];
 }
 
 /** `/help`, built from the menu's table so the two can never disagree (D49cd). */
@@ -576,6 +631,10 @@ export class Session {
     | ((tool: string, via: 'shown' | 'session-memory' | 'session-approval') => void)
     | undefined;
   private readonly idleFold: IdleFold;
+  /** The loaded skill catalog and its loader input (S-C, S-E). */
+  private skillsState: { input: SkillLoaderInput; catalog: SkillCatalog } | undefined;
+  /** Resolves when the first skill load has finished, for tests and `/skills`. */
+  readonly skillsReady: Promise<void>;
 
   /** The flat pairs the session store and the title read. */
   get history(): { role: 'user' | 'assistant'; text: string }[] {
@@ -635,6 +694,8 @@ export class Session {
       running: false,
       pause: 'none',
       setup: false,
+      skillsOffer: null,
+      skillRows: [],
     };
     this.idleFold = new IdleFold({
       enabled: () => this.config.compactionIdle === true,
@@ -669,6 +730,9 @@ export class Session {
       .catch(() => {
         // The fold has the same fallback; no number is worse than a wrong one.
       });
+    // Skills load in the background: the welcome screen must not wait on a
+    // scan of six folders, and a session with no skills is a normal session.
+    this.skillsReady = this.initSkills();
   }
 
   /** Stable identities, because `useSyncExternalStore` compares them. */
@@ -686,6 +750,239 @@ export class Session {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  /** The loader input for this workspace, with `cli` as the host (S-E3b). */
+  private skillInput(): SkillLoaderInput {
+    return skillLoaderInput(this.base.root, this.base.env, this.base.skillsHomeDir);
+  }
+
+  /**
+   * Read the skill catalog once, in the background (S-D, S-E). A scan that
+   * fails leaves the session without skills, which is a normal session; the
+   * terminal must not refuse to start because a foreign folder is unreadable.
+   */
+  private async initSkills(): Promise<void> {
+    const input = this.skillInput();
+    let catalog: SkillCatalog;
+    try {
+      catalog = await loadSkills(input);
+    } catch {
+      return;
+    }
+    this.skillsState = { input, catalog };
+    this.publishSkills(catalog);
+    if (catalog.offer !== null) {
+      const offer = offerLines(catalog, catalog.offer);
+      // S-H2: the question is recorded as put before it is drawn, so an answer
+      // and the record of the offer cannot race over the same ledger.
+      try {
+        await markOfferShown(input, {
+          scope: catalog.offer.scope,
+          source: catalog.offer.source,
+        });
+      } catch {
+        // A ledger that cannot be written does not hide the question.
+      }
+      this.update({ skillsOffer: offer });
+    }
+  }
+
+  private publishSkills(catalog: SkillCatalog): void {
+    this.update({ skillRows: catalog.menu });
+  }
+
+  private async refreshSkills(): Promise<void> {
+    const state = this.skillsState;
+    if (state === undefined) return;
+    try {
+      state.catalog = await loadSkills(state.input);
+    } catch {
+      return;
+    }
+    this.publishSkills(state.catalog);
+  }
+
+  /**
+   * The `i` / `n` answer to the notice (S-H.3, S-H.4). The notice is removed
+   * first, so a slow copy cannot make the keys act twice.
+   */
+  async answerSkillsOffer(answer: 'import' | 'decline'): Promise<void> {
+    const offer = this.state.skillsOffer;
+    const state = this.skillsState;
+    if (offer === null || state === undefined) return;
+    this.update({ skillsOffer: null });
+    try {
+      if (answer === 'import') {
+        const summary = await importSource(state.input, {
+          scope: offer.scope,
+          source: offer.source,
+        });
+        this.append('notice', importedLine(summary));
+      } else {
+        await declineSource(state.input, { scope: offer.scope, source: offer.source });
+        this.append('notice', DECLINED_LINE);
+      }
+    } catch (error) {
+      this.append('error', `Skills: ${(error as Error).message}`);
+    }
+    await this.refreshSkills();
+  }
+
+  /** The skill whose typed name matches, enabled or not (S-C5). */
+  private skillNamed(typed: string): NamedSkill | undefined {
+    return this.skillsState?.catalog.skills.find(
+      (skill) => skill.enabled && skill.typed === typed.toLowerCase(),
+    );
+  }
+
+  /**
+   * `/name args`: the run's task is the expanded body, so the model does not
+   * need to load the skill again. The typed line is what the screen shows;
+   * the saved turn keeps the expanded text the model actually read.
+   */
+  private async startSkill(skill: NamedSkill, argument: string): Promise<void> {
+    if (!skill.userInvocable) {
+      this.append('notice', userInvocableMessage(skill.typed));
+      return;
+    }
+    if (skill.body.length > SKILL_BODY_MAX_CHARS) {
+      this.append(
+        'error',
+        `Skill "${skill.typed}" is too long to load (${skill.body.length} characters).`,
+      );
+      return;
+    }
+    const expanded = expandSkillBody({
+      body: skill.body,
+      args: argument,
+      names: skill.argumentsList,
+      skillDir: skill.dir,
+      projectDir: this.base.root,
+      sessionId: this.sessionId,
+    });
+    await this.submit(expanded.text, 'user', undefined, {
+      initial: { name: skill.typed, args: argument },
+      display: `/${skill.typed}${argument.length === 0 ? '' : ` ${argument}`}`,
+    });
+  }
+
+  /** One run's skill runtime, or none when nothing may be loaded (S-C2). */
+  private skillRuntime(): SkillRuntime | undefined {
+    const skills = this.skillsState?.catalog.skills;
+    if (skills === undefined || skills.length === 0) return undefined;
+    return new SkillRuntime({
+      skills,
+      projectDir: this.base.root,
+      sessionId: this.sessionId,
+    });
+  }
+
+  /**
+   * `/skills`: the page (S-E8, S-E10, S-E11). It stays open after an action,
+   * so a person can enable several skills in one visit; Esc closes it.
+   */
+  private async openSkillsPage(): Promise<void> {
+    await this.skillsReady;
+    const state = this.skillsState;
+    if (state === undefined) {
+      this.append('notice', 'No skill folders were found.');
+      return;
+    }
+    // S-H1: a page visit makes an unanswered source offerable again.
+    try {
+      await noteSkillsPageOpened(state.input);
+    } catch {
+      // A ledger that cannot be written does not close the page.
+    }
+    let selected = 0;
+    for (;;) {
+      let changes: SkillChange[];
+      try {
+        changes = await detectSkillChanges(state.input, state.catalog.skills);
+      } catch {
+        changes = [];
+      }
+      const page = buildSkillsPage(state.catalog, changes);
+      if (page.actions.length === 0) {
+        this.append('notice', [page.title, ...page.lines].join('\n'));
+        return;
+      }
+      const index = await this.present<number>({
+        kind: 'skills',
+        title: page.title,
+        lines: page.lines,
+        options: page.actions.map((action) => action.label),
+        selected: Math.min(selected, page.actions.length - 1),
+      });
+      if (index < 0) return;
+      selected = index;
+      const action = page.actions[index];
+      if (action === undefined) return;
+      await this.runSkillsAction(action);
+    }
+  }
+
+  private async runSkillsAction(action: import('./skills.js').SkillsPageAction): Promise<void> {
+    const state = this.skillsState;
+    if (state === undefined) return;
+    const input = state.input;
+    try {
+      switch (action.kind) {
+        case 'import': {
+          const summary = await importSource(input, {
+            scope: action.scope,
+            source: action.source,
+          });
+          this.append('notice', importedLine(summary));
+          break;
+        }
+        case 'decline':
+          await declineSource(input, { scope: action.scope, source: action.source });
+          this.append('notice', DECLINED_LINE);
+          break;
+        case 'update': {
+          const changes = await detectSkillChanges(input, state.catalog.skills);
+          let updated = 0;
+          for (const change of changes) {
+            if (change.status !== 'changed') continue;
+            if (change.scope !== action.scope || change.source !== action.source) continue;
+            const skill = state.catalog.skills.find(
+              (entry) =>
+                entry.scope === change.scope &&
+                entry.source === change.source &&
+                entry.command === change.command,
+            );
+            if (skill !== undefined && (await updateSkillCopy(input, skill))) updated += 1;
+          }
+          this.append('notice', `Updated ${updated} ${updated === 1 ? 'skill' : 'skills'}.`);
+          break;
+        }
+        case 'remove-all': {
+          const removed = await removeSkillSource(input, {
+            scope: action.scope,
+            source: action.source,
+          });
+          this.append('notice', `Removed ${removed} ${removed === 1 ? 'copy' : 'copies'}.`);
+          break;
+        }
+        case 'enable':
+        case 'disable':
+          await setSkillEnabledInStore(input, action, action.kind === 'enable');
+          this.append(
+            'notice',
+            `${action.kind === 'enable' ? 'Enabled' : 'Disabled'} ${action.typed}.`,
+          );
+          break;
+        case 'remove':
+          await removeSkillCopy(input, action);
+          this.append('notice', `Removed ${action.typed}.`);
+          break;
+      }
+    } catch (error) {
+      this.append('error', `Skills: ${(error as Error).message}`);
+    }
+    await this.refreshSkills();
   }
 
   /** The status fields that depend on how full the conversation is. */
@@ -999,6 +1296,7 @@ export class Session {
     task: string,
     origin: RunOrigin = 'user',
     originFrom?: RunOriginPeer,
+    skillRun?: { initial: { name: string; args: string }; display: string },
   ): Promise<void> {
     if (this.state.running) {
       return;
@@ -1021,7 +1319,9 @@ export class Session {
     // show the receiving user words they never typed.
     this.attachingTo = undefined;
     if (origin === 'user') {
-      this.append('user', task);
+      // A skill run shows the line the person typed; the log keeps the
+      // expanded text, because that is the turn the model will replay.
+      this.append('user', skillRun?.display ?? task);
       const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
       this.log.push(userRow);
       this.attachingTo = userRow;
@@ -1079,6 +1379,12 @@ export class Session {
       contextPlan.turns.push({ role: 'user', text: block });
     }
 
+    // A fresh runtime per run: the S-C6 counters belong to one run, and the
+    // typed skill is counted before the loop's first turn resets the per-turn
+    // set.
+    const skills = this.skillRuntime();
+    skills?.beginRun(skillRun?.initial);
+
     const options: ExecuteOptions = {
       root: this.base.root,
       task,
@@ -1109,6 +1415,12 @@ export class Session {
       ...(origin === 'user' ? {} : { origin }),
       ...(originFrom === undefined ? {} : { originFrom }),
       ...(contextPlan.turns.length === 0 ? {} : { history: contextPlan.turns }),
+      // S-C: the run's skills ride `opts.skills`; core owns the counters, the
+      // listing and the tool. A typed `/name` counts as the run's first load.
+      ...(skills === undefined ? {} : { skills }),
+      // A skill body is not the person's line: only the typed text may attach
+      // a file, never a path that happens to sit in an imported body.
+      ...(skillRun === undefined ? {} : { attachmentText: skillRun.display }),
     };
 
     try {
@@ -1929,9 +2241,31 @@ export class Session {
         }
         return 'handled';
       }
-      default:
-        this.append('error', `Unknown command ${name}. Try /help.`);
+      case '/skills':
+        await this.openSkillsPage();
         return 'handled';
+      default: {
+        // A skill owns its typed name, bare or qualified (S-F1). A built-in
+        // was dispatched above, so a skill can never shadow one. The first
+        // scan is short; waiting here means a line typed at launch is not
+        // called unknown before the catalog exists.
+        await this.skillsReady;
+        const skill = this.skillNamed(name.slice(1));
+        if (skill !== undefined) {
+          await this.startSkill(skill, argument);
+          return 'handled';
+        }
+        // Only a command the person may actually type is worth suggesting.
+        const names = (this.skillsState?.catalog.menu ?? []).map((row) => row.name);
+        const guess = closeSkillName(name.slice(1).toLowerCase(), names);
+        this.append(
+          'error',
+          guess === undefined
+            ? `Unknown command ${name}. Try /help.`
+            : `Unknown command ${name}. Did you mean /${guess}?`,
+        );
+        return 'handled';
+      }
     }
   }
 
@@ -2437,7 +2771,7 @@ export class Session {
         ? ''
         : card.kind === 'outside'
           ? 2
-          : card.kind === 'model' || card.kind === 'resume'
+          : card.kind === 'model' || card.kind === 'resume' || card.kind === 'skills'
             ? -1
             : 0,
     );

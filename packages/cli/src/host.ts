@@ -25,6 +25,7 @@ import {
   type SendOutcome,
   type StuckRequest,
   type WorkerEnv,
+  type SkillRuntime,
   toolWords,
 } from '@applivity/plato-core';
 import {
@@ -209,6 +210,18 @@ export interface ExecuteOptions {
   origin?: RunOrigin;
   /** The sender a `'session'`-origin run may answer. */
   originFrom?: RunOriginPeer;
+  /**
+   * The run's imported skills (S-C). Present, core offers the `skill` tool,
+   * adds the listing to the worker prompt and counts the loads. Absent, the
+   * run has no skills at all.
+   */
+  skills?: SkillRuntime;
+  /**
+   * The text `@` mentions are read from. A skill run's task is the expanded
+   * body, but only what the person typed may attach a file: a body that
+   * happens to hold `@/some/path` must not read it (2026-12-02).
+   */
+  attachmentText?: string;
 }
 
 /** `~/.plato` state is shared with the extension (D49bw). */
@@ -522,7 +535,19 @@ export async function executeTask(
   };
   // Housekeeping starts here and finishes on its own; the run never waits.
   void sweepAttachmentStoreOnce(store.home);
-  const attached = await taskAttachments(options.task, options.root, store);
+  const attachSource = options.attachmentText ?? options.task;
+  const attached = await taskAttachments(attachSource, options.root, store);
+  // The typed line and the model's task are the same text unless a skill run
+  // supplied its expanded body: then the files ride the body, and the body is
+  // what the model reads. The suffix is exactly what the attachments appended.
+  const modelTask =
+    options.attachmentText === undefined
+      ? attached.task
+      : `${options.task}${
+          attached.task.startsWith(attachSource)
+            ? attached.task.slice(attachSource.length)
+            : ''
+        }`;
   for (const skip of attached.rejected) {
     // A cause with a plain-sentence form is shown exactly as written; the rest
     // keep the older line so nothing that worked before reads differently.
@@ -552,7 +577,7 @@ export async function executeTask(
       root: options.root,
       // A text attachment outside the project rides the task, exactly as the
       // desktop chat sends it. The typed line is what the session stores.
-      task: attached.task,
+      task: modelTask,
       // The worker is told which watchers actually started, so its account of
       // the team matches the one the user sees.
       team: { mode: config.team, watchers: handles.map((handle) => handle.name) },
@@ -638,6 +663,7 @@ export async function executeTask(
       ...(options.sessions === undefined ? {} : { sessions: options.sessions }),
       ...(options.origin === undefined ? {} : { origin: options.origin }),
       ...(options.originFrom === undefined ? {} : { originFrom: options.originFrom }),
+      ...(options.skills === undefined ? {} : { skills: options.skills }),
       // Passing this is what offers `request_mode` to the model and adds the
       // prompt paragraph; a host without it keeps the prose fallback (D49cb).
       ...(requestMode === undefined
