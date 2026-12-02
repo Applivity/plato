@@ -186,9 +186,17 @@ function blockScalar(
   return { value, next: i };
 }
 
+/**
+ * A top-level value. A nested map or list is kept as an opaque `nested` record:
+ * phase 1 preserves it and never interprets it (S-A7), and the file's bytes are
+ * copied unchanged (S-0.1), so validating its internal structure would only
+ * invent refusals for valid YAML.
+ */
+type YamlValue = string | string[] | { nested: string };
+
 interface ParsedLine {
   key: string;
-  value: string | string[] | Record<string, string>;
+  value: YamlValue;
 }
 
 /** Parse the YAML subset real skills use (S-A7). Throws HeaderError. */
@@ -252,32 +260,36 @@ function parseYaml(lines: readonly string[]): ParsedLine[] {
       out.push({ key, value: '' });
       continue;
     }
-    if (block[0]!.startsWith('- ') || block[0] === '-') {
-      const items: string[] = [];
-      for (const item of block) {
-        if (!item.startsWith('-')) throw new HeaderError('bad list item');
-        items.push(scalar(item.slice(1)));
+    // Comments inside a block are YAML structure, not values.
+    const significant = block.filter((line) => line.length > 0 && !line.startsWith('#'));
+    if (key === 'arguments') {
+      // The one nested value phase 1 interprets: a list of argument names.
+      if (significant.length === 0) {
+        out.push({ key, value: '' });
+        continue;
       }
+      if (!significant.every((line) => line === '-' || line.startsWith('- '))) {
+        throw new HeaderError('arguments is not a list');
+      }
+      const items: string[] = [];
+      for (const item of significant) items.push(scalar(item.slice(1)));
       out.push({ key, value: items });
       continue;
     }
-    const map: Record<string, string> = {};
-    for (const item of block) {
-      const kv = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?:[ \t]+(.*))?$/.exec(item);
-      if (kv === null) throw new HeaderError('bad nested map');
-      map[kv[1]!] = scalar(kv[2] ?? '');
-    }
-    out.push({ key, value: map });
+    // Everything else is preserved and not interpreted (S-A7): nested maps, a
+    // list of maps, deeper maps, and indented comments are all valid YAML and
+    // all pass. Four real awesome-copilot skills need exactly this.
+    out.push({ key, value: { nested: block.join('\n') } });
   }
   return out;
 }
 
-function stringOf(value: string | string[] | Record<string, string>, key: string): string {
+function stringOf(value: YamlValue, key: string): string {
   if (typeof value === 'string') return value;
   throw new HeaderError(`${key} is not a scalar`);
 }
 
-function boolOf(value: string | string[] | Record<string, string>, key: string): boolean {
+function boolOf(value: YamlValue, key: string): boolean {
   const text = stringOf(value, key).trim().toLowerCase();
   if (['true', 'yes', 'on', '1'].includes(text)) return true;
   if (['false', 'no', 'off', '0'].includes(text)) return false;
@@ -285,7 +297,7 @@ function boolOf(value: string | string[] | Record<string, string>, key: string):
 }
 
 /** `arguments` is a whitespace-separated string or a YAML list (S-B8). */
-function argumentsOf(value: string | string[] | Record<string, string>): string[] {
+function argumentsOf(value: YamlValue): string[] {
   if (Array.isArray(value)) {
     return value.map((s) => s.trim()).filter((s) => s.length > 0);
   }
@@ -361,7 +373,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
     ]);
     const ignoredPresent = new Set<string>();
     const unknown: string[] = [];
-    const values = new Map<string, string | string[] | Record<string, string>>();
+    const values = new Map<string, YamlValue>();
     for (const entry of parsed) {
       values.set(entry.key, entry.value);
       if ((IGNORED_FIELDS as readonly string[]).includes(entry.key)) {

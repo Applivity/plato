@@ -144,6 +144,48 @@ describe('the skill file format (S-A)', () => {
     expect(stripped.ok && stripped.skill.frontmatter.description).toBe('line1\nline2');
   });
 
+  it('preserves nested maps and lists without interpreting them (S-A7)', () => {
+    // Four real awesome-copilot skills needed these forms; each is valid YAML.
+    const nestedList = parseSkillFile(
+      skillText('name: n1\nmetadata:\n  version: "1.3"\n  enhancements:\n    - one\n    - two', 'body'),
+      'f',
+    );
+    expect(nestedList.ok && nestedList.skill.frontmatter.name).toBe('n1');
+    expect(nestedList.ok && nestedList.skill.frontmatter.metadata).toBeDefined();
+
+    const listOfMaps = parseSkillFile(
+      skillText('name: n2\nauthors:\n  - name: A\n    github: B\n  - name: C', 'body'),
+      'f',
+    );
+    expect(listOfMaps.ok && listOfMaps.skill.frontmatter.name).toBe('n2');
+
+    const deep = parseSkillFile(
+      skillText('name: n3\nmetadata:\n  requires:\n    bins:\n      - uv\n    env:\n      - KEY', 'body'),
+      'f',
+    );
+    expect(deep.ok && deep.skill.frontmatter.name).toBe('n3');
+
+    const comments = parseSkillFile(
+      skillText('name: n4\nmetadata:\n  version: 1.5.6\n  # NOTE: bump all\n  author: A', 'body'),
+      'f',
+    );
+    expect(comments.ok && comments.skill.frontmatter.name).toBe('n4');
+
+    const emoji = parseSkillFile(skillText('name: n5\nmetadata:\n  emoji: 🍌', 'body'), 'f');
+    expect(emoji.ok && emoji.skill.frontmatter.name).toBe('n5');
+  });
+
+  it('still refuses a collection where a scalar field belongs (S-A8)', () => {
+    expect(parseSkillFile(skillText('name:\n  first: x', 'body'), 'f')).toEqual({
+      ok: false,
+      reason: 'header',
+    });
+    expect(parseSkillFile(skillText('arguments:\n  issue: x', 'body'), 'f')).toEqual({
+      ok: false,
+      reason: 'header',
+    });
+  });
+
   it('reads a flow list and a block list for arguments (S-A7/S-B8)', () => {
     const flow = parseSkillFile(skillText('arguments: [issue, branch]', 'body'), 'f');
     expect(flow.ok && flow.skill.frontmatter.argumentsList).toEqual(['issue', 'branch']);
@@ -193,7 +235,8 @@ describe('the skill file format (S-A)', () => {
     if (!parsed.ok) return;
     expect(parsed.skill.frontmatter.disableModelInvocation).toBe(true);
     expect(parsed.skill.frontmatter.userInvocable).toBe(false);
-    expect(parsed.skill.frontmatter.metadata).toEqual({ owner: 'team' });
+    // S-A7: metadata is PRESERVED, not interpreted; its content stays opaque.
+    expect(JSON.stringify(parsed.skill.frontmatter.metadata)).toContain('owner: team');
   });
 
   it('names the ignored fields present, in one line (S-G5)', () => {
