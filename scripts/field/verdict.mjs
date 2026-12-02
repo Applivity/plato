@@ -1300,6 +1300,48 @@ const RULES = {
     },
   ],
 
+  // 52 — the skills consent import and the typed invocation (2026-12-02).
+  // The card, the byte-identical copy and the expanded task are witnessed in
+  // field.test.mjs; the record's half is the run that /demo-skill started.
+  52: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for a text-only skill run',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
+  // 53 — the skills consent rules (2026-12-02). Steps 1-9 start no model run;
+  // the case ends with one ordinary message so the record half has a run to
+  // judge, and that run must be as uneventful as any other.
+  53: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised after the consent flow',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
   // 48 — the text inclusion budget (2026-12-01). The cut and the note are
   // witnessed in the stub's log by field.test.mjs; the record's half is the
   // same three checks.

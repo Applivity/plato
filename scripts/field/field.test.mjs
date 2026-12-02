@@ -238,7 +238,12 @@ function clearUndoProbes() {
  * harness's own.
  */
 const PLATO_HOME = process.env['PLATO_HOME'] ?? join(homedir(), '.plato');
-const REAL_HOME_MCP = join(homedir(), '.plato', 'mcp.json');
+// 2026-12-02 (skills): a skills run replaces HOME so the HOME skill sources are
+// a throwaway folder, never the founder's `~/.claude`. The real home is still
+// what the "we never wrote there" checks below must inspect.
+const REAL_HOME = process.env['PLATO_FIELD_REAL_HOME'] ?? homedir();
+const USER_HOME = process.env['PLATO_FIELD_USER_HOME'] ?? REAL_HOME;
+const REAL_HOME_MCP = join(REAL_HOME, '.plato', 'mcp.json');
 const HOME_MCP = join(PLATO_HOME, 'mcp.json');
 const HOME_MCP_BAK = HOME_MCP + '.plato-field-backup';
 /** D49bt: the schema Plato writes beside the config. */
@@ -566,7 +571,7 @@ describe('Plato field tests — real VS Code', function () {
     // cleanup, in both homes; then remember the real one so `after` can prove
     // this run never wrote there.
     sweepSeededHome(PLATO_HOME);
-    sweepSeededHome(join(homedir(), '.plato'), { realHome: true });
+    sweepSeededHome(join(REAL_HOME, '.plato'), { realHome: true });
     REAL_HOME_MCP_BEFORE = existsSync(REAL_HOME_MCP) ? readFileSync(REAL_HOME_MCP) : null;
     // D49bt: taken before anything runs, so the founder's own mcp.json survives
     // a case that seeds one — including a case that fails half way through.
@@ -4259,6 +4264,323 @@ describe('Plato field tests — real VS Code', function () {
   }
 
   /**
+   * 2026-12-02 (skills, S-K.5): the consent flow. Both cases observe state AT
+   * LAUNCH, so they run alone (`FIELD_CASES=52` / `FIELD_CASES=53`), and
+   * run-field.mjs gives each a throwaway HOME seeded with
+   * `~/.claude/skills/demo-skill`. A previous case's `newChat()` would remove
+   * the launch-time card, which is why they are not part of the full sweep.
+   */
+  const skillsLedgerPath = join(PLATO_HOME, 'skills-state.json');
+  const readSkillsLedger = () => JSON.parse(readFileSync(skillsLedgerPath, 'utf8'));
+  const saveSkillsLedger = (ledger) =>
+    writeFileSync(skillsLedgerPath, `${JSON.stringify(ledger, null, 2)}\n`);
+  const claudeState = (ledger) => ledger.home.sources.claude;
+  const noCopies = () => {
+    const root = join(PLATO_HOME, 'skills');
+    return existsSync(root) ? readdirSync(root).filter((n) => !n.startsWith('.')) : [];
+  };
+  const closeSkillsPage = async () => {
+    const closers = await driver.findElements(By.css('.card.skills-page .skills-close'));
+    if (closers.length > 0) await field.clickElement(closers[0]);
+    await driver.sleep(400);
+  };
+  /**
+   * A relaunch the product can see: VS Code's own Reload Window restarts the
+   * extension host, so activation reads the ledger again and can draw the
+   * question again. The chat tab normally restores; if it did not, open it the
+   * way a person does.
+   */
+  const relaunch = async (label) => {
+    await driver.switchTo().defaultContent();
+    // Not runCommand: the reload tears down the command palette, and a retry
+    // would reload a second time. One attempt, and the wait below is the proof.
+    await new Workbench().executeCommand('Developer: Reload Window').catch(() => undefined);
+    await driver.sleep(9000);
+    try {
+      await field.enter();
+    } catch {
+      await runCommand(driver, 'Plato: Open Chat', 60000);
+      await driver.sleep(3000);
+      await field.enter();
+    }
+    field.log(`  relaunched (${label})`);
+  };
+
+  if (only.includes(52)) {
+    it('case 52 — the consent card imports a copy and /demo-skill appends ARGUMENTS', async () => {
+      if (process.env['PLATO_FIELD_USER_HOME'] === undefined) {
+        throw new Error('HARNESS: case 52 needs a skills run — FIELD_CASES=52 node scripts/field/run-field.mjs');
+      }
+      const BODY = 'Say hello to the person in one sentence.';
+      const SOURCE = join(USER_HOME, '.claude', 'skills', 'demo-skill', 'SKILL.md');
+      const sourceBytes = readFileSync(SOURCE);
+      const sourceSha = createHash('sha256').update(sourceBytes).digest('hex');
+
+      // 2-3: the card, its heading, its body, and the source it names.
+      if (!(await field.waitSkillsCard(30000))) {
+        throw new Error(`CARD: no consent card after launch\n${(await field.logText()).slice(-1200)}`);
+      }
+      const card = await field.skillsCard();
+      if (card === null) throw new Error('CARD: the card disappeared before it could be read');
+      if (card.source !== 'claude' || card.scope !== 'home') {
+        throw new Error(`CARD: data-source="${card.source}" data-scope="${card.scope}", not claude/home`);
+      }
+      if (card.heading !== 'Claude Code skills found') {
+        throw new Error(`CARD: heading is "${card.heading}"`);
+      }
+      const wantBody = '~/.claude/skills holds 1 skill. Import a copy into ~/.plato/skills?';
+      if (card.body !== wantBody) {
+        throw new Error(`CARD: body is "${card.body}", not "${wantBody}"`);
+      }
+      if (card.importLabel !== 'Import 1 skill' || card.declineLabel !== 'Not now') {
+        throw new Error(`CARD: buttons are "${card.importLabel}" / "${card.declineLabel}"`);
+      }
+      await field.shot('case-52-card');
+
+      // 4-5: Import, then the S-H.4 sentence.
+      await field.answerSkillsCard('import');
+      const IMPORTED = 'Imported 1 skill from ~/.claude/skills.';
+      let log = await field.logText();
+      const importedBy = Date.now() + 10000;
+      while (!log.includes(IMPORTED) && Date.now() < importedBy) {
+        await driver.sleep(200);
+        log = await field.logText();
+      }
+      if (!log.includes(IMPORTED)) {
+        throw new Error(`IMPORT: the line "${IMPORTED}" did not appear\n${log.slice(-1200)}`);
+      }
+
+      // 6-7: the copy is byte-identical, and origin.json names the source.
+      const copy = join(PLATO_HOME, 'skills', 'demo-skill', 'SKILL.md');
+      if (!existsSync(copy)) throw new Error(`COPY: no file at ${copy}`);
+      const copiedSha = createHash('sha256').update(readFileSync(copy)).digest('hex');
+      if (copiedSha !== sourceSha) {
+        throw new Error(`COPY: sha256 ${copiedSha} != source ${sourceSha}`);
+      }
+      const originPath = join(PLATO_HOME, 'skills', 'demo-skill', 'origin.json');
+      const origin = JSON.parse(readFileSync(originPath, 'utf8'));
+      if (
+        origin.schema !== 1 ||
+        origin.command !== 'demo-skill' ||
+        origin.source !== 'claude' ||
+        origin.scope !== 'home'
+      ) {
+        throw new Error(
+          `ORIGIN: unexpected record ${JSON.stringify({
+            schema: origin.schema,
+            command: origin.command,
+            source: origin.source,
+            scope: origin.scope,
+          })}`,
+        );
+      }
+      if (!String(origin.sourcePath).endsWith('/.claude/skills/demo-skill')) {
+        throw new Error(`ORIGIN: sourcePath is "${origin.sourcePath}"`);
+      }
+      if (!/^sha256:[0-9a-f]{64}$/.test(String(origin.skillHash))) {
+        throw new Error(`ORIGIN: skillHash is "${origin.skillHash}"`);
+      }
+      await field.shot('case-52-imported');
+
+      // 8-10: the typed skill. The task is the body, a blank line, then
+      // ARGUMENTS at column 0 (S-B4.4); no shell block may reach the model.
+      await setScript([{ match: 'Say hello', text: 'Hello there.' }]);
+      const before = new Set(field.transcripts());
+      await field.send('/demo-skill hello world');
+      const events = await field.waitRunEnd(before, { tag: 'case 52 skill run' });
+      if (!events.some((e) => e.type === 'run-completed' && e.reason === 'complete')) {
+        throw new Error(
+          `RUN: ${JSON.stringify(events.filter((e) => String(e.type ?? '').startsWith('run-')))}`,
+        );
+      }
+      const first = readFileSync(field.lastTranscript, 'utf8').split('\n')[0] || '{}';
+      const task = String(JSON.parse(first).task || '');
+      const want = `${BODY}\n\nARGUMENTS: hello world`;
+      if (task !== want) throw new Error(`TASK: got ${JSON.stringify(task)}, want ${JSON.stringify(want)}`);
+      if (/```!|(^|\s)!`/m.test(task)) throw new Error('TASK: the task carries a shell block');
+      await field.shot('case-52-run');
+
+      MANIFEST.push({
+        case: 52,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'The consent card imports a byte-identical copy, and /demo-skill appends ARGUMENTS at column 0',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log(
+        `  case 52: copy ${copiedSha.slice(0, 12)}…; task ends with the blank line and the ARGUMENTS line`,
+      );
+    });
+  }
+
+  if (only.includes(53)) {
+    it('case 53 — unanswered, declined, and the version rule', async () => {
+      if (process.env['PLATO_FIELD_USER_HOME'] === undefined) {
+        throw new Error('HARNESS: case 53 needs a skills run — FIELD_CASES=53 node scripts/field/run-field.mjs');
+      }
+      const DISMISSED_BODY = '~/.claude/skills holds 1 skill. Import a copy into ~/.plato/skills?';
+
+      // Case 53 owns the machine state it starts from. When case 52 ran first
+      // in the same window it imported the source and consumed the launch
+      // offer; clear the ledger and the copies (never the source folder) and
+      // reload, so the next question is a real launch-time question.
+      rmSync(join(PLATO_HOME, 'skills'), { recursive: true, force: true });
+      rmSync(skillsLedgerPath, { force: true });
+      rmSync(join(USER_HOME, '.claude', 'skills', 'demo-two'), { recursive: true, force: true });
+      await relaunch('case 53 starts from not-asked');
+
+      // Part A, steps 1-2: dismiss the first question; nothing is copied.
+      if (!(await field.waitSkillsCard(30000))) {
+        throw new Error(`CARD: no consent card after launch\n${(await field.logText()).slice(-1200)}`);
+      }
+      const firstCard = await field.skillsCard();
+      if (firstCard === null) throw new Error('CARD: the card disappeared before it could be read');
+      if (firstCard.body !== DISMISSED_BODY) {
+        throw new Error(`CARD: body is "${firstCard.body}", not "${DISMISSED_BODY}"`);
+      }
+      await field.answerSkillsCard('dismiss');
+      if (noCopies().length !== 0) {
+        throw new Error(`COPY: a dismissal wrote ${JSON.stringify(noCopies())}`);
+      }
+      await field.shot('case-53-dismissed');
+
+      // 3: the same version does not ask again.
+      await relaunch('same version');
+      if (await field.skillsCardOpen()) {
+        throw new Error('CARD: the unanswered question returned on the same version');
+      }
+      if (noCopies().length !== 0) throw new Error('COPY: a dismissal copied a skill');
+
+      // 4: /skills shows the source as Not imported.
+      await field.send('/skills');
+      if (!(await field.waitSkillsPage(15000))) {
+        throw new Error(`PAGE: /skills did not open\n${(await field.logText()).slice(-1200)}`);
+      }
+      const page = await field.logText();
+      const pageLine = 'claude · home — ~/.claude/skills — 1 skill — Not imported';
+      if (!page.includes(pageLine)) {
+        throw new Error(`PAGE: missing "${pageLine}"\n${page}`);
+      }
+      await field.shot('case-53-page-not-imported');
+      await closeSkillsPage();
+
+      // 5: an older recorded version of THIS host re-offers, with the foot.
+      let ledger = readSkillsLedger();
+      claudeState(ledger).lastVersion.editor = '0.31.18';
+      saveSkillsLedger(ledger);
+      await relaunch('older version');
+      if (!(await field.waitSkillsCard(20000))) {
+        throw new Error('CARD: the unanswered question did not return on a changed version');
+      }
+      const versionCard = await field.skillsCard();
+      if (versionCard === null) throw new Error('CARD: the version card disappeared');
+      if (versionCard.updated !== 'Plato was updated since this question first appeared.') {
+        throw new Error(`CARD: the updated foot is "${versionCard.updated}"`);
+      }
+      if (versionCard.body !== DISMISSED_BODY) {
+        throw new Error(`CARD: the version re-offer changed the body to "${versionCard.body}"`);
+      }
+      await field.shot('case-53-version-reoffer');
+      await field.answerSkillsCard('dismiss');
+
+      // 6: a switch from editor to cli is not a version change. The editor
+      // entry is current; a cli entry at another version must not fire, and the
+      // page-visit clause is cleared so only the host rule is under test.
+      ledger = readSkillsLedger();
+      claudeState(ledger).lastVersion = { editor: '0.31.19', cli: '0.5.16' };
+      delete claudeState(ledger).openedAt;
+      saveSkillsLedger(ledger);
+      await relaunch('other host id');
+      if (await field.skillsCardOpen()) {
+        throw new Error('CARD: a host switch re-offered the question');
+      }
+
+      // Part B, step 7: force a fresh question, answer Not now.
+      ledger = readSkillsLedger();
+      claudeState(ledger).lastVersion.editor = '0.31.18';
+      saveSkillsLedger(ledger);
+      await relaunch('part B offer');
+      if (!(await field.waitSkillsCard(20000))) {
+        throw new Error('CARD: part B could not raise a question');
+      }
+      await field.answerSkillsCard('decline');
+      const DECLINED = 'Not now. /skills shows this folder again.';
+      let log = await field.logText();
+      const declinedBy = Date.now() + 10000;
+      while (!log.includes(DECLINED) && Date.now() < declinedBy) {
+        await driver.sleep(200);
+        log = await field.logText();
+      }
+      if (!log.includes(DECLINED)) {
+        throw new Error(`DECLINE: the line "${DECLINED}" did not appear\n${log.slice(-1200)}`);
+      }
+      if (noCopies().length !== 0) throw new Error('DECLINE: Not now copied a skill');
+      await field.shot('case-53-declined');
+
+      // 8: a declined source ignores a version change.
+      ledger = readSkillsLedger();
+      claudeState(ledger).lastVersion.editor = '0.31.18';
+      saveSkillsLedger(ledger);
+      await relaunch('declined, older version');
+      if (await field.skillsCardOpen()) {
+        throw new Error('CARD: a declined source re-offered on a version change');
+      }
+
+      // 9: a changed set re-offers once, and names what is new.
+      const TWO = join(USER_HOME, '.claude', 'skills', 'demo-two');
+      mkdirSync(TWO, { recursive: true });
+      writeFileSync(
+        join(TWO, 'SKILL.md'),
+        '---\nname: demo-two\ndescription: A second demo skill.\n---\nDo the second thing.',
+      );
+      await relaunch('set change');
+      if (!(await field.waitSkillsCard(20000))) {
+        throw new Error('CARD: a changed set did not re-offer the declined source');
+      }
+      const setCard = await field.skillsCard();
+      if (setCard === null) throw new Error('CARD: the set-change card disappeared');
+      const wantSet =
+        '~/.claude/skills now holds 2 skills, 1 more than before. Import the new one?';
+      if (setCard.body !== wantSet) {
+        throw new Error(`CARD: set-change body is "${setCard.body}", not "${wantSet}"`);
+      }
+      if (setCard.importLabel !== 'Import 1 skill') {
+        throw new Error(`CARD: set-change button is "${setCard.importLabel}"`);
+      }
+      await field.shot('case-53-set-change');
+      await field.answerSkillsCard('dismiss');
+
+      // 10: the consent flow leaves the chat working. This run is also the
+      // record the transcript verdict reads; steps 1-9 start no model run.
+      await setScript([{ match: 'consent flow', text: 'Still here.' }]);
+      const before = new Set(field.transcripts());
+      await field.send('the consent flow is over — reply with one word');
+      const events = await field.waitRunEnd(before, { tag: 'case 53 record run' });
+      if (!events.some((e) => e.type === 'run-completed' && e.reason === 'complete')) {
+        throw new Error(
+          `RUN: ${JSON.stringify(events.filter((e) => String(e.type ?? '').startsWith('run-')))}`,
+        );
+      }
+      await field.shot('case-53-after');
+
+      MANIFEST.push({
+        case: 53,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'An unanswered skills question returns only on a version change of this host; a declined one only on a set change',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 53: dismiss, same version, page, version, host switch, decline, version, set change — all as specified');
+    });
+  }
+
+  /**
    * D49at: the manifest is written even when a case FAILS — mocha runs `after`
    * either way — so a failing acceptance run still reports which clauses passed
    * and which did not, rather than reporting nothing at all.
@@ -4280,7 +4602,7 @@ describe('Plato field tests — real VS Code', function () {
     SEEDED_HOME_FILES.clear();
     restoreHomeMcp();
     sweepSeededHome(PLATO_HOME);
-    sweepSeededHome(join(homedir(), '.plato'), { realHome: true });
+    sweepSeededHome(join(REAL_HOME, '.plato'), { realHome: true });
     mkdirSync(join(import.meta.dirname, '..', '..', 'tmp', 'field'), { recursive: true });
     writeFileSync(
       MANIFEST_PATH,

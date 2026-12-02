@@ -28,14 +28,43 @@ the normalised image** (a 4000×3000 screenshot is sent at 2000×1500 on the fir
 message and replayed at that size on a later one), **and 51 with orientation and
 the attach-time refusal** (a 200×100 PNG tagged EXIF orientation 6 is sent as
 100×200, proven from the stored copy's PNG header; a cut-off JPEG is refused at
-attach with no run) — see the table below.
-**The scripted suite is 49 cases in 66 runs:** the 41 table cases in `cases.mjs`
-(whose runs add to 58) plus the eight single-run tests 37–41, 49, 50 and 51. **Case 43 is
+attach with no run), **and 52 with the skills consent import** (a seeded
+`~/.claude/skills/demo-skill` raises the card, Import writes a byte-identical
+copy and an `origin.json`, and `/demo-skill hello world` reaches the model with
+the body and the `ARGUMENTS:` line), **and 53 with the skills consent rules**
+(a dismissed question returns only on a version change of this host, a declined
+one only on a set change, and a host switch never fires) — see the table below.
+**The scripted suite is 51 cases in 68 runs:** the 41 table cases in `cases.mjs`
+(whose runs add to 58) plus the ten single-run tests 37–41 and 49–53. **Case 43 is
 numbered last and runs before case 29**, because case 29 closes the chat panel
 and nothing after it can reach into the window. **Two further cases (30, 31)
 cover the queue
 and the pause against a REAL model** and run only under `PLATO_FIELD_REAL=1`;
 they are not part of the scripted suite and need the founder's key file.
+
+**Cases 52 and 53 own their HOME.** Both observe the skills question at launch,
+so a previous case's `newChat()` would remove the card they look for; and the
+six skill sources include `~/.claude/skills`, which must never be the founder's
+own folder. `run-field.mjs` therefore does three things when `FIELD_CASES` names
+52 or 53: it re-creates `tmp/field/home`, seeds
+`~/.claude/skills/demo-skill/SKILL.md` there, and points `HOME` (and so core's
+`homedir()`) at that folder. `PLATO_HOME` already defaults inside it, so the
+ledger a case edits is `tmp/field/home/.plato/skills-state.json`. The real home
+is kept for the "we never wrote there" checks. Case 52 runs first and consumes
+the launch offer; case 53 clears the ledger and copies, then reloads for its own
+launch-time question. Run them together or one at a time:
+
+```
+FIELD_CASES=52,53 node scripts/field/run-field.mjs
+FIELD_CASES=52 node scripts/field/run-field.mjs
+FIELD_CASES=53 node scripts/field/run-field.mjs
+```
+
+Case 53's "relaunch" is VS Code's own **Developer: Reload Window**: the
+extension host restarts, activation reads the ledger again, and the question is
+drawn again or not. The chat tab normally restores; if it does not, the helper
+opens it with `Plato: Open Chat`. The ledger's `lastVersion` entry is edited
+between reloads — the exact comparison the product makes (S-E3b, S-K.5).
 
 **Case 32's first run failed, and the failure was a product defect.** The case flips the .gitignore
 switch in Plato's own settings page and checks that the same search then finds nothing. Run 1 passed the model half — the ignored file arrived with the note — and failed the

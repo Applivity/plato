@@ -706,6 +706,20 @@ export class Field {
         tool: (await cards[0].getAttribute('data-tool')) ?? '',
       };
     }
+    // 2026-12-02 (skills, S-H.2): the consent card, by class and the answered
+    // marker like every other card here. It is drawn OUTSIDE a run and is
+    // never a run-end condition, so `waitRunEnd` deliberately does not know it;
+    // cases 52 and 53 wait for it with `waitSkillsCard`.
+    const skills = await this.driver.findElements(By.css('.card.skills-card:not(.answered)'));
+    if (skills.length > 0) {
+      const h = await skills[0].findElement(By.css('h3'));
+      return {
+        kind: 'skills',
+        heading: (await h.getText()).trim(),
+        source: (await skills[0].getAttribute('data-source')) ?? '',
+        scope: (await skills[0].getAttribute('data-scope')) ?? '',
+      };
+    }
     for (const h of await this.driver.findElements(By.css('div.card h3'))) {
       const text = (await h.getText()).trim();
       if (/^Plato has (a question|a few questions)$/.test(text)) {
@@ -740,6 +754,90 @@ export class Field {
   /** D49bc: is the run parked on the "show it in full" card? */
   async revealOpen() {
     return (await this.cardKind()).kind === 'reveal';
+  }
+
+  /** 2026-12-02: is the skills consent card on screen? (Outside any run.) */
+  async skillsCardOpen() {
+    return (await this.cardKind()).kind === 'skills';
+  }
+
+  /** The live skills card's data and text, or null when none is open. */
+  async skillsCard() {
+    const cards = await this.driver.findElements(By.css('.card.skills-card'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) return null;
+    const text = async (selector) => {
+      const els = await live.findElements(By.css(selector));
+      return els.length === 0 ? '' : (await els[0].getText()).trim();
+    };
+    const buttons = await live.findElements(By.css('.actions button'));
+    const labels = [];
+    for (const b of buttons) labels.push((await b.getText()).trim());
+    return {
+      source: (await live.getAttribute('data-source')) || '',
+      scope: (await live.getAttribute('data-scope')) || '',
+      heading: await text('h3'),
+      body: await text('.skills-body'),
+      footer: await text('.skills-foot'),
+      more: await text('.skills-more'),
+      updated: await text('.skills-updated'),
+      importLabel: labels[0] ?? '',
+      declineLabel: labels[1] ?? '',
+    };
+  }
+
+  /** Wait for the consent card (S-H.2). It is not a run end, so no run is needed. */
+  async waitSkillsCard(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.skillsCardOpen()) return true;
+      await this.driver.sleep(200);
+    }
+    return false;
+  }
+
+  /**
+   * Answer the consent card the way a person does: Import, Not now, or the ×.
+   * Both answer buttons are located INSIDE `.card.skills-card`, so this can
+   * never click an approval card sitting in the same conversation.
+   */
+  async answerSkillsCard(which) {
+    const cards = await this.driver.findElements(By.css('.card.skills-card'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) throw new Error('no live skills card to answer');
+    if (which === 'dismiss') {
+      await this.clickElement(await live.findElement(By.css('.skills-close')));
+    } else {
+      const buttons = await live.findElements(By.css('.actions button'));
+      const btn = which === 'import' ? buttons[0] : buttons[1];
+      if (btn === undefined) throw new Error('the skills card has fewer than two answers');
+      await this.clickElement(btn);
+    }
+    this.log(`  answered the skills card: ${which}`);
+    await this.driver.sleep(SETTLE_MS);
+  }
+
+  /** 2026-12-02: the `/skills` page, if it is open (S-E8/S-E10/S-E11). */
+  async skillsPageOpen() {
+    return (await this.driver.findElements(By.css('.card.skills-page'))).length > 0;
+  }
+
+  /** Wait for the `/skills` page to be drawn after typing `/skills`. */
+  async waitSkillsPage(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.skillsPageOpen()) return true;
+      await this.driver.sleep(200);
+    }
+    return false;
   }
 
   /** D49bc: the reveal card's own text, so a case can assert what it states. */

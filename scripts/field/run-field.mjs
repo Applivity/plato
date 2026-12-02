@@ -33,8 +33,8 @@
  * fresh build. Without the override a stale build cannot be tested at all.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 /**
  * Files the harness itself writes into the demo repo. Removed after every run,
@@ -66,6 +66,8 @@ for (const key of Object.keys(process.env)) {
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 const STORAGE = resolve(ROOT, 'tmp', 'field', 'storage');
+/** The founder's real home, captured before a skills run may replace HOME. */
+const REAL_HOME = process.env['HOME'] ?? '';
 
 // Everything below runs from the repo root, regardless of where the founder
 // started us. Two reasons, both learned the hard way: the test library resolves
@@ -83,6 +85,42 @@ if (process.env['PLATO_HOME'] === undefined || process.env['PLATO_HOME'].length 
   const fieldHome = resolve(ROOT, 'tmp', 'field', 'home', '.plato');
   mkdirSync(fieldHome, { recursive: true });
   process.env['PLATO_HOME'] = fieldHome;
+}
+
+// D49 skills (2026-12-02): cases 52 and 53 read the HOME source folders
+// (`~/.claude/skills`, S-D1), which core resolves from the user's home. To prove
+// the consent flow without touching the founder's own `~/.claude`, a skills run
+// gets its own HOME and a seeded demo skill BEFORE the editor starts. The
+// ledger lives inside that home too (`PLATO_HOME` defaults to
+// `tmp/field/home/.plato`), so a case can edit `lastVersion` between reloads.
+// Both cases observe the question at launch, so a previous case's `newChat()`
+// would remove the card they look for. Case 52 runs first and consumes the
+// launch offer; case 53 resets the ledger and the copies, then reloads for a
+// fresh question. Running either alone works the same way.
+const CASE_NUMBERS = (process.env['FIELD_CASES'] ?? '')
+  .split(',')
+  .map((s) => Number(s.trim()))
+  .filter((n) => n > 0);
+const SKILLS_RUN = CASE_NUMBERS.includes(52) || CASE_NUMBERS.includes(53);
+if (SKILLS_RUN) {
+  const userHome = resolve(ROOT, 'tmp', 'field', 'home');
+  rmSync(userHome, { recursive: true, force: true });
+  mkdirSync(userHome, { recursive: true });
+  mkdirSync(process.env['PLATO_HOME'], { recursive: true });
+  const source = join(userHome, '.claude', 'skills', 'demo-skill');
+  mkdirSync(source, { recursive: true });
+  // No argument placeholder and no trailing newline: the body is exactly one
+  // line, so the S-B4.4 append produces the spec's `\n\nARGUMENTS:` with one
+  // blank line above it (case 52 asserts the exact task text).
+  writeFileSync(
+    join(source, 'SKILL.md'),
+    '---\nname: demo-skill\ndescription: A demo skill for the field test.\n---\nSay hello to the person in one sentence.',
+  );
+  process.env['HOME'] = userHome;
+  process.env['PLATO_FIELD_USER_HOME'] = userHome;
+  process.env['PLATO_FIELD_REAL_HOME'] = REAL_HOME;
+  // `say` is declared below; this runs before it, so use the plain logger.
+  console.log(`\n== skills run: HOME is ${userHome}, seeded with ~/.claude/skills/demo-skill`);
 }
 const VSCODE_VERSION = '1.136.0';
 const PORT = process.env['PLATO_STUB_PORT'] ?? '4599';
@@ -200,7 +238,9 @@ const REAL = process.env['PLATO_FIELD_REAL'] === '1';
 let stub = null;
 if (REAL) {
   say('real-model mode — no scripted model; a real provider answers');
-  process.env['PLATO_FIELD_KEY_FILE'] = process.env['PLATO_FIELD_KEY_FILE'] ?? `${process.env['HOME']}/Desktop/demo-creds.rtf`;
+  // The founder's key file lives in the REAL home, which a skills run replaces.
+  process.env['PLATO_FIELD_KEY_FILE'] =
+    process.env['PLATO_FIELD_KEY_FILE'] ?? `${REAL_HOME}/Desktop/demo-creds.rtf`;
   say(`key will be read from ${process.env['PLATO_FIELD_KEY_FILE']} at run time (never copied)`);
 } else {
   say('starting the scripted model');
