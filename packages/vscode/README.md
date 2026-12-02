@@ -53,6 +53,28 @@ waits its turn if a run is already going. A chat that was started by such a
 message cannot pass one on, so two agents cannot talk in a loop. In Plan mode,
 sending asks you first, on a card that names the target and shows the text.
 
+## Skills
+
+Plato can use skills: folders with a `SKILL.md` that give the model
+instructions for a task. It looks in `~/.claude/skills` and `~/.agents/skills`,
+and in `.claude/skills`, `.agents/skills`, `.github/skills` and
+`.gemini/skills` in the project.
+
+The first time a folder holds skills, Plato asks once whether to import a copy.
+It copies the skill into `~/.plato/skills`, or into `.plato/skills` in the
+project, and runs the copy. It never reads the original folder again; an update
+is a choice you make on `/skills`. The question does not block you: it waits
+above the composer, and `/skills` shows every folder and every skill, with
+import, decline, enable, disable, update and remove.
+
+A skill whose text runs shell commands is not imported, because Plato does not
+run those yet. A field Plato does not use yet, such as `allowed-tools` or
+`hooks`, stays in the file and is named on the skill's card.
+
+Type `/name` to run a skill, with arguments after it. The model can also load a
+skill when the task calls for it. A skill's text is instructions to the model;
+Plato still asks before it changes files or runs commands.
+
 ## Install
 
 Install from the Visual Studio Marketplace:

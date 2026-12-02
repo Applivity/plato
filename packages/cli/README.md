@@ -182,8 +182,8 @@ In the interactive terminal:
 | `↑` / `↓` | prompt history |
 
 Slash commands: `/mode`, `/model`, `/team`, `/gitignore`, `/compact`, `/title`,
-`/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`, `/help`,
-`/exit`.
+`/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`, `/skills`,
+`/help`, `/exit`.
 
 Type `/` to list them. Typing after the slash filters the list, `↑`/`↓` move,
 `Tab` fills the command in, and `Enter` runs a command that takes no
@@ -298,6 +298,33 @@ project.
 A terminal shows no image thumbnails, and an image pasted into a terminal does
 not arrive as bytes. Plato does not pretend otherwise. A pasted PATH is text,
 and works as an `@` mention.
+
+### Skills
+
+Plato can use skills: folders with a `SKILL.md` that give the model
+instructions for a task. It looks in `~/.claude/skills` and `~/.agents/skills`,
+and in `.claude/skills`, `.agents/skills`, `.github/skills` and
+`.gemini/skills` in the project.
+
+The first time a folder holds skills, Plato asks once, above the composer:
+press `i` to import a copy, or `n` for not now. The keys act only while the
+composer is empty, so a normal message is never swallowed. Plato copies the
+skill into `~/.plato/skills`, or into `.plato/skills` in the project, and runs
+the copy. It never reads the original folder again; an update is a choice you
+make on `/skills`, which shows every folder and every skill, with import,
+decline, enable, disable, update and remove.
+
+A skill whose text runs shell commands is not imported, because Plato does not
+run those yet. A field Plato does not use yet, such as `allowed-tools` or
+`hooks`, stays in the file and is named on the skill's card.
+
+Type `/name` to run a skill, with arguments after it: `/grill-me the plan`.
+The model can also load a skill when the task calls for it. A skill's text is
+instructions to the model; Plato still asks before it changes files or runs
+commands.
+
+The full-screen terminal carries skills. The plain renderer (`--plain`) and
+`plato --acp` do not carry them yet.
 
 ### Teams
 
@@ -434,6 +461,9 @@ them apart.
 | `~/.plato/sessions/` | Saved conversations |
 | `~/.plato/mcp.json` | MCP servers |
 | `~/.plato/DUO.yaml`, `ACADEMY.yaml` | Teams |
+| `~/.plato/skills/` | Imported skills from the home folder |
+| `<repo>/.plato/skills/` | Imported skills from the project |
+| `~/.plato/skills-state.json` | Import questions and answers |
 
 `PLATO_CONFIG_DIR`, `PLATO_DATA_DIR`, and `PLATO_HOME` override the first three
 roots. On Windows, the config and data roots above are `%APPDATA%\Plato` and

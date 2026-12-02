@@ -9915,3 +9915,99 @@ founder's decision.**
   once against that same older package and correctly failed, because it
   accepted the .docx as a 10 B text chip. It is to be re-run on the 0.31.18
   package, where it must pass.
+
+## A skill is copied once, after one consent, and only the copy runs (2026-12-02)
+
+**D49gd — A skill is copied from one of six folders into Plato's own space after
+one decision per (scope, source), the copy is what runs, a clashing skill keeps
+a qualified name, and the argument rules are Claude's exactly.**
+
+- **One decision per (scope, source).** There are six sources: `~/.claude/skills`
+  and `~/.agents/skills` in the home folder, and `.claude/skills`,
+  `.agents/skills`, `.github/skills` and `.gemini/skills` in the project. Each
+  (scope, source) pair has one state: not asked, imported or declined. There is
+  no fourth state. An explicit Not now is a decision and is respected across
+  versions; an unanswered question is not, and returns once per version of the
+  host that asked it. A switch between the terminal and an editor is not a
+  version change, because each host keeps its own version entry, and VS Code and
+  Visual Studio share one, since they run the same extension. A declined source
+  returns only when the set of skill names in it changes. An imported source is
+  never asked again. The launch question is one per launch, in source order,
+  never a wall: the terminal's `i` and `n` act only while the composer is empty,
+  so a normal message is never swallowed, and `/skills` always shows every
+  source. The reason is the founder's rule: an answered question must not nag,
+  and an unanswered one must not vanish.
+- **The copy is the thing that runs.** An import copies the whole skill folder
+  byte for byte into `~/.plato/skills/<folder>` (home) or
+  `<repo>/.plato/skills/<folder>` (project), and adds one file, `origin.json`,
+  which records the source, the scope, the origin path, the skill's file hash
+  and the fields Plato preserved but did not use. Plato never reads the foreign
+  folder after the import. A change to that folder changes nothing until the
+  person chooses Update; a removed source leaves the copy in place and marks it
+  "Source missing"; a refused skill leaves no folder at all. For project scope
+  the origin path is repository-relative, so a committed copy carries no home
+  path and no user name, and the ledger that records consents stays in the home
+  folder and is never committed. Project copies are committed for the same
+  reason `AGENTS.md` and `CLAUDE.md` are read from the repository: what the team
+  agreed to is visible in review, while a clone never inherits a personal
+  decision.
+- **Why a copy and not a live read.** The founder's two positions set this. The
+  full feature set stays on the roadmap — plugins, shell through the approval
+  card, and the honoured fields (`allowed-tools`, `hooks`, `context: fork`,
+  `agent`, `model`, `paths` and the rest) — and the import preserves what phase 1
+  ignores so that a later phase needs no re-import. The copy holds every byte of
+  the original, so a later version of Plato can honour those fields from the
+  same copy. A copy also gives the consent a stable object: the person agreed to
+  a folder as it was, and the hash is what tells them it has since changed.
+- **What is refused and what is ignored.** Only an inline shell block refuses a
+  skill in phase 1: `!` + backtick + text, or a fence that opens with
+  ```` ```! ````, found with Claude's own scanner, which blanks ordinary code
+  spans first. Plato does not run those commands yet, so a skill that depends on
+  them cannot work and is not half-imported. Every other unsupported field is
+  preserved and ignored, and the skill's card carries one line naming the fields
+  that are present. The scanning rule does not look for prompt injection: no
+  scan can detect intent, and a warning people learn to ignore would make the
+  real question — whether to trust this folder — less visible. The controls are
+  the consent, the visible copy and the ordinary tool gates.
+- **The names.** A skill owns the bare `/name` with its source tag in the menu
+  unless a built-in command holds that name or another skill outranks it. The
+  order is Claude's own: home `claude`, home `agents`, project `claude`, project
+  `agents`, project `github`, project `gemini`. Every loser keeps a
+  deterministic `/scope-source:name`, so a clash never hides a skill. Home
+  outranking the project matches Claude, and the tag makes a personal skill
+  shadowing a team skill visible.
+- **The arguments are Claude's, exactly.** `$0` is the first argument and `$1`
+  is the second; `$ARGUMENTS` is the string as typed; a named placeholder comes
+  from the `arguments` list; an out-of-range indexed placeholder stays in the
+  text, while an out-of-range named one becomes empty; with arguments and no
+  placeholder that received one, a blank line and `ARGUMENTS: <text>` are
+  appended at column 0; a backslash escapes a `$`; an inserted value is literal
+  and is not expanded again; `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}` and
+  `${CLAUDE_SESSION_ID}` are substituted. A person who moves a skill between
+  Claude and Plato must get the same text, so the substitution order and the
+  exact append bytes were taken from Claude's own implementation and pinned by
+  tests.
+- **The Skill tool ships, so skills chain.** The model can load a skill by name
+  with the same arguments a typed line uses, and three counters bound it: the
+  same skill with the same arguments once per turn, three model-initiated loads
+  per turn, and six loads per run counting the person's own. A body over 128,000
+  characters is refused, and so is a body that would not fit in the context that
+  is left. A `disable-model-invocation` skill is refused to the model and still
+  runs when typed. The counters are the whole guard because a skill body is text
+  in the conversation; there is no stack to return from.
+- **The listing is capped.** The model sees a description for each enabled,
+  model-invocable skill, cut at 1,536 characters per skill and 12,000 characters
+  in total — about 3,000 tokens — with project scope first. A skill beyond the
+  cap stays in the menu and on `/skills`, which names how many are not offered.
+  The listing rides every turn, so its cost must be bounded; the corpus run put
+  35 model-invocable skills at 12,830 characters and a 472-skill collection at
+  154,049, so the cap is a real boundary and not a formality.
+- **The evidence.** Core **1,297 passed and 1 skipped in 59 files**, run by the
+  Docs lane at the phase-1 commit. The import rules were measured on 594
+  candidate skills across five public corpora: 592 import, with zero refusals on
+  Matt Pocock's 40, and the two refusals are real inline shell blocks. A plain
+  search would have refused eight innocent awesome-copilot skills that hold
+  their examples in code spans; Claude's scanner refuses none of them. 472
+  skills copied byte for byte in 0.67 s. Field cases 52 and 53, which drive the
+  consent card and the version rule in a real window, are the next step and are
+  not yet in the tree.
