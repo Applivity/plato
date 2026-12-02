@@ -10010,5 +10010,12 @@ a qualified name, and the argument rules are Claude's exactly.**
   search would have refused eight innocent awesome-copilot skills that hold
   their examples in code spans; Claude's scanner refuses none of them. 472
   skills copied byte for byte in 0.67 s. Field cases 52 and 53, which drive the
-  consent card and the version rule in a real window, are the next step and are
-  not yet in the tree.
+  consent card and the version rule in a real window, are in the tree. Their
+  first run on 0.31.19 failed at the card gate: the card was posted before the
+  webview's restore, whose render clears the transcript, and the offer was
+  recorded before the card was drawn, so an early close consumed it for that
+  version. `1a4cf3e6` posts the card after the restore and records the offer
+  only when it is drawn, with a new test that holds the catalog ahead of
+  `ready`; the VS Code suite is **17 files, 17 passing**, and the render suites
+  pass. The cases are to be re-run on 0.31.20, and the 0.31.19 and 0.5.19
+  packages are discarded.
