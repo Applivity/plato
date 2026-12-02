@@ -906,6 +906,34 @@ export class Field {
     throw new Error('no live mode card to answer');
   }
 
+  /** Waits for a mode card drawn outside a run (a typed skill's plan gate). */
+  async waitModeCard(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = await this.modeRequestState();
+      if (state !== null) return state;
+      await this.driver.sleep(150);
+    }
+    return null;
+  }
+
+  /** Waits for an approval card drawn outside a run (a typed skill's command). */
+  async waitApprovalCard(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const info = await this.openCardInfo();
+      if (info !== null) return info;
+      await this.driver.sleep(150);
+    }
+    return null;
+  }
+
+  /** The live approval card's whole text — its preview names the command. */
+  async approvalCardText() {
+    const cards = await this.driver.findElements(By.css('.card.approval-card:not(.answered)'));
+    return cards.length === 0 ? '' : (await cards[0].getText()).trim();
+  }
+
   /**
    * D49aw: answers the stuck card the way a person does.
    *

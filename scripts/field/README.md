@@ -33,22 +33,29 @@ attach with no run), **and 52 with the skills consent import** (a seeded
 copy and an `origin.json`, and `/demo-skill hello world` reaches the model with
 the body and the `ARGUMENTS:` line), **and 53 with the skills consent rules**
 (a dismissed question returns only on a version change of this host, a declined
-one only on a set change, and a host switch never fires) — see the table below.
-**The scripted suite is 51 cases in 68 runs:** the 41 table cases in `cases.mjs`
-(whose runs add to 58) plus the ten single-run tests 37–41 and 49–53. **Case 43 is
+one only on a set change, and a host switch never fires), **and 55 with a skill's
+shell blocks** (the per-skill import line, a read-only block running in plan
+with its output in the task, the write block's mode card and Not now, approve →
+edit → the ordinary shell card, edit asking per command, auto running with no
+card, a failing command, `disallowed-tools` removing `web_fetch` and refusing a
+direct call, and a model-loaded shell skill in plan getting the block sentence
+and `request_mode`) — see the table below.
+**The scripted suite is 52 cases in 69 runs:** the 41 table cases in `cases.mjs`
+(whose runs add to 58) plus the eleven single-run tests 37–41, 49–53 and 55. **Case 43 is
 numbered last and runs before case 29**, because case 29 closes the chat panel
 and nothing after it can reach into the window. **Two further cases (30, 31)
 cover the queue
 and the pause against a REAL model** and run only under `PLATO_FIELD_REAL=1`;
 they are not part of the scripted suite and need the founder's key file.
 
-**Cases 52 and 53 own their HOME.** Both observe the skills question at launch,
-so a previous case's `newChat()` would remove the card they look for; and the
-six skill sources include `~/.claude/skills`, which must never be the founder's
-own folder. `run-field.mjs` therefore does three things when `FIELD_CASES` names
-52 or 53: it re-creates `tmp/field/home`, seeds
-`~/.claude/skills/demo-skill/SKILL.md` there, and points `HOME` (and so core's
-`homedir()`) at that folder. `PLATO_HOME` already defaults inside it, so the
+**Cases 52, 53 and 55 own their HOME.** They observe the skills question at
+launch, so a previous case's `newChat()` would remove the card they look for;
+and the six skill sources include `~/.claude/skills`, which must never be the
+founder's own folder. `run-field.mjs` therefore does three things when
+`FIELD_CASES` names 52, 53 or 55: it re-creates `tmp/field/home`, seeds
+`~/.claude/skills/demo-skill/SKILL.md` there (55 also seeds five fixtures:
+read-only, write, two-command, failing and `disallowed-tools: web_fetch`), and
+points `HOME` (and so core's `homedir()`) at that folder. `PLATO_HOME` already defaults inside it, so the
 ledger a case edits is `tmp/field/home/.plato/skills-state.json`. The real home
 is kept for the "we never wrote there" checks. Case 52 runs first and consumes
 the launch offer; case 53 clears the ledger and copies, then reloads for its own
@@ -58,6 +65,7 @@ launch-time question. Run them together or one at a time:
 FIELD_CASES=52,53 node scripts/field/run-field.mjs
 FIELD_CASES=52 node scripts/field/run-field.mjs
 FIELD_CASES=53 node scripts/field/run-field.mjs
+FIELD_CASES=55 node scripts/field/run-field.mjs
 ```
 
 Case 53's "relaunch" is VS Code's own **Developer: Reload Window**: the

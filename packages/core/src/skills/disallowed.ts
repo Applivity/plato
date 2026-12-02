@@ -34,12 +34,27 @@ const CLAUDE_TO_PLATO: Readonly<Record<string, readonly string[]>> = {
   send_to_session: ['send_to_session'],
 };
 
+/**
+ * Names are matched with case and separators ignored, so BOTH spellings a
+ * person may write work: Claude's `WebFetch` and Plato's `web_fetch` are the
+ * same tool, and the field addendum itself names `disallowed-tools: web_fetch`.
+ * Without this, the documented spelling removed nothing (found by field case
+ * 55).
+ */
+function toolKey(name: string): string {
+  return name.trim().toLowerCase().replace(/[_-]/g, '');
+}
+
+const BY_KEY: ReadonlyMap<string, readonly string[]> = new Map(
+  Object.entries(CLAUDE_TO_PLATO).map(([key, value]) => [toolKey(key), value]),
+);
+
 /** Map the names this build knows; drop the rest. Order and dedup preserved. */
 export function mappedDisallowedTools(raw: readonly string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const name of raw) {
-    const mapped = CLAUDE_TO_PLATO[name.trim().toLowerCase()];
+    const mapped = BY_KEY.get(toolKey(name));
     if (mapped === undefined) continue;
     for (const tool of mapped) {
       if (seen.has(tool)) continue;

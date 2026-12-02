@@ -4588,6 +4588,253 @@ describe('Plato field tests — real VS Code', function () {
   }
 
   /**
+   * Case 55 (phase 2, D49gd): a typed skill's shell blocks follow the mode and
+   * each command's approval card. It runs alone like 52/53 — its first check is
+   * the launch-time consent card — and run-field.mjs seeds the throwaway HOME
+   * with `demo-skill` plus the five fixtures this case drives.
+   *
+   * The model is scripted: the flow under test is the HOST's mode rule and card,
+   * not the model's judgement, so a stub makes every step deterministic. The
+   * real-model gate on the final artifacts is a separate run.
+   */
+  if (only.includes(55)) {
+    it('case 55 — a skill\'s shell blocks follow the mode and the approval card', async () => {
+      if (process.env['PLATO_FIELD_USER_HOME'] === undefined) {
+        throw new Error('HARNESS: case 55 needs a skills run — FIELD_CASES=55 node scripts/field/run-field.mjs');
+      }
+      const waitForLog = async (text, timeoutMs = 15000) => {
+        const deadline = Date.now() + timeoutMs;
+        let log = await field.logText();
+        while (!log.includes(text) && Date.now() < deadline) {
+          await driver.sleep(200);
+          log = await field.logText();
+        }
+        return log;
+      };
+      const fresh = (before) => field.transcripts().filter((f) => !before.has(f));
+      const headerTask = (file) =>
+        String(JSON.parse(readFileSync(file, 'utf8').split('\n')[0] || '{}').task || '');
+      const oneTask = (before) => {
+        const files = fresh(before);
+        if (files.length !== 1) throw new Error(`RUN: expected one new transcript, saw ${files.length}`);
+        return headerTask(files[0]);
+      };
+      const PROBE = join(DEMO_REPO, 'shell-probe.txt');
+      const ONE = join(DEMO_REPO, 'shell-probe-one.txt');
+      const TWO = join(DEMO_REPO, 'shell-probe-two.txt');
+      const DECLINED = 'Plato did not run this skill: the command was not approved.';
+      const FAILED = 'Plato stopped this skill: the command failed. The skill text was not sent.';
+
+      // 1. The launch card, Import, and the line on the skill's own card.
+      if (!(await field.waitSkillsCard(30000))) {
+        throw new Error(`CARD: no consent card after launch\n${(await field.logText()).slice(-1200)}`);
+      }
+      const card = await field.skillsCard();
+      if (card === null) throw new Error('CARD: the card disappeared before it could be read');
+      const wantBody = '~/.claude/skills holds 6 skills. Import a copy into ~/.plato/skills?';
+      if (card.body !== wantBody) throw new Error(`CARD: body is "${card.body}", not "${wantBody}"`);
+      if (card.importLabel !== 'Import 6 skills') {
+        throw new Error(`CARD: the Import button is "${card.importLabel}"`);
+      }
+      await field.shot('case-55-card');
+      await field.answerSkillsCard('import');
+      const imported = 'Imported 6 skills from ~/.claude/skills.';
+      if (!(await waitForLog(imported)).includes(imported)) {
+        throw new Error(`IMPORT: the line "${imported}" did not appear`);
+      }
+      await field.send('/skills');
+      if (!(await field.waitSkillsPage(15000))) {
+        throw new Error(`PAGE: /skills did not open\n${(await field.logText()).slice(-1200)}`);
+      }
+      const page = await field.logText();
+      const ONE_LINE =
+        'This skill runs 1 shell command; each one follows the current mode and its approval card.';
+      const TWO_LINE =
+        'This skill runs 2 shell commands; each one follows the current mode and its approval card.';
+      if (!page.includes(ONE_LINE)) throw new Error(`PAGE: missing "${ONE_LINE}"`);
+      if (!page.includes(TWO_LINE)) throw new Error(`PAGE: missing "${TWO_LINE}"`);
+      await field.shot('case-55-page');
+      await closeSkillsPage();
+
+      // 2. Plan + a read-only block: no card, the output is in the task.
+      await field.setMode('plan');
+      await setScript([{ match: 'READY', text: 'READY' }]);
+      let before = new Set(field.transcripts());
+      await field.send('/read-only-skill ');
+      await field.waitRunEnd(before, { tag: 'case 55 read-only', timeoutMs: 60000 });
+      const readTask = oneTask(before);
+      if (!readTask.includes(DEMO_REPO)) {
+        throw new Error(`READ-ONLY: the task does not carry the pwd output\n${readTask}`);
+      }
+      if (readTask.includes('!`pwd`')) throw new Error('READ-ONLY: the raw block survived into the task');
+      await field.shot('case-55-read-only');
+
+      // 3. Plan + a write block, Not now: the card names the command, the
+      // declined sentence appears, and nothing runs.
+      await field.newChat();
+      await field.setMode('plan');
+      before = new Set(field.transcripts());
+      await field.send('/write-skill ');
+      const planCard = await field.waitModeCard(15000);
+      if (planCard === null) throw new Error('PLAN: the write block drew no mode card');
+      if (planCard.mode !== 'edit') throw new Error(`PLAN: the card targets "${planCard.mode}"`);
+      if (!planCard.text.includes('echo hello > shell-probe.txt')) {
+        throw new Error(`PLAN: the card does not name the command\n${planCard.text}`);
+      }
+      await field.shot('case-55-plan-card');
+      await field.answerModeRequest(false);
+      if (!(await waitForLog(DECLINED)).includes(DECLINED)) {
+        throw new Error(`DECLINED: the sentence "${DECLINED}" did not appear`);
+      }
+      if (fresh(before).length !== 0) throw new Error('DECLINED: a run started');
+      if (existsSync(PROBE)) throw new Error('DECLINED: the file was written');
+      await field.shot('case-55-declined');
+
+      // 4. Approve: edit, the ordinary shell card, and the command runs.
+      await field.newChat();
+      await field.setMode('plan');
+      rmSync(PROBE, { force: true });
+      await setScript([{ match: 'WRITTEN', text: 'WRITTEN' }]);
+      before = new Set(field.transcripts());
+      await field.send('/write-skill ');
+      const switchCard = await field.waitModeCard(15000);
+      if (switchCard === null) throw new Error('APPROVE: no mode card');
+      await field.answerModeRequest(true);
+      const shellCard = await field.waitApprovalCard(15000);
+      if (shellCard === null) throw new Error('APPROVE: the ordinary shell card did not appear');
+      const shellText = await field.approvalCardText();
+      if (!shellText.includes('echo hello > shell-probe.txt')) {
+        throw new Error(`APPROVE: the shell card does not name the command\n${shellText}`);
+      }
+      await field.shot('case-55-shell-card');
+      await field.decide('allow');
+      await field.waitRunEnd(before, { tag: 'case 55 write approved', timeoutMs: 60000 });
+      if (!existsSync(PROBE)) throw new Error('APPROVE: the command did not write the file');
+      if ((await field.modeLabel()) !== 'edit') throw new Error('APPROVE: the picker is not edit');
+      await field.shot('case-55-written');
+
+      // 5. Edit asks for each command.
+      await field.newChat();
+      await field.setMode('edit');
+      rmSync(ONE, { force: true });
+      rmSync(TWO, { force: true });
+      await setScript([{ match: 'Run both', text: 'BOTH' }]);
+      before = new Set(field.transcripts());
+      await field.send('/two-command-skill ');
+      for (const index of [1, 2]) {
+        const approval = await field.waitApprovalCard(15000);
+        if (approval === null) throw new Error(`EDIT: command ${index} drew no approval card`);
+        await field.decide('allow');
+      }
+      await field.waitRunEnd(before, { tag: 'case 55 edit per command', timeoutMs: 60000 });
+      if (!existsSync(ONE) || !existsSync(TWO)) throw new Error('EDIT: not both commands ran');
+      await field.shot('case-55-edit-per-command');
+
+      // 6. Auto runs with no card.
+      await field.newChat();
+      await field.setMode('auto');
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([{ match: 'WRITTEN', text: 'WRITTEN' }]);
+      before = new Set(field.transcripts());
+      await field.send('/write-skill ');
+      if ((await field.waitModeCard(1000)) !== null) throw new Error('AUTO: a mode card appeared');
+      if ((await field.waitApprovalCard(1000)) !== null) throw new Error('AUTO: an approval card appeared');
+      await field.waitRunEnd(before, { tag: 'case 55 auto', timeoutMs: 60000 });
+      if (!existsSync(PROBE)) throw new Error('AUTO: the command did not run');
+      await field.shot('case-55-auto');
+
+      // 7. A failing command stops the skill and sends no body.
+      await field.newChat();
+      await field.setMode('auto');
+      before = new Set(field.transcripts());
+      await field.send('/failing-skill ');
+      if (!(await waitForLog(FAILED)).includes(FAILED)) {
+        throw new Error(`FAILED: the sentence "${FAILED}" did not appear`);
+      }
+      if (fresh(before).length !== 0) throw new Error('FAILED: a run started');
+      await field.shot('case-55-failed');
+
+      // 8. disallowed-tools: web_fetch is not offered, and a direct call is refused.
+      await field.newChat();
+      await field.setMode('auto');
+      await setScript([
+        { calls: [{ tool: 'web_fetch', args: { url: 'https://example.com' } }] },
+        { text: 'done' },
+      ]);
+      const logBefore = (await stubLog()).log.length;
+      before = new Set(field.transcripts());
+      await field.send('/disallowed-skill ');
+      const disallowed = await field.waitRunEnd(before, { tag: 'case 55 disallowed', timeoutMs: 60000 });
+      // Only THIS run's requests: the stub log is not reset between runs.
+      const runLog = (await stubLog()).log.slice(logBefore);
+      const asked = runLog.filter((r) => r.toolsOffered > 0);
+      if (asked.length === 0) throw new Error('DISALLOWED: the model was never called');
+      if (asked.some((r) => (r.toolNames || []).includes('web_fetch'))) {
+        throw new Error('DISALLOWED: web_fetch was offered to the model');
+      }
+      if (!disallowed.some((e) =>
+        e.type === 'tool-event' && e.tool === 'web_fetch' && e.phase === 'refused' && e.reason === 'disallowed-tool')) {
+        throw new Error('DISALLOWED: the direct call was not refused');
+      }
+      const refusalSeen = runLog
+        .flatMap((r) => r.toolResults || [])
+        .some((t) =>
+          String(t.head).includes(
+            'The skill disallowed-skill does not allow the web_fetch tool. Continue without it.',
+          ));
+      if (!refusalSeen) throw new Error('DISALLOWED: the model never saw the refusal sentence');
+      await field.shot('case-55-disallowed');
+
+      // 9. A model-loaded shell skill in plan: the block sentence, then
+      // request_mode, then the reload in edit writes the file.
+      await field.newChat();
+      await field.setMode('plan');
+      rmSync(PROBE, { force: true });
+      await setScript([
+        { calls: [{ tool: 'skill', args: { name: 'write-skill' } }] },
+        { calls: [{ tool: 'request_mode', args: { mode: 'edit', reason: 'Plan mode blocks the skill command; switch to edit.' } }] },
+        { calls: [{ tool: 'skill', args: { name: 'write-skill' } }] },
+        { text: 'done' },
+      ]);
+      before = new Set(field.transcripts());
+      await field.send('Load the skill named write-skill with the skill tool, then follow it.');
+      const loaded = await field.waitRunEnd(before, {
+        tag: 'case 55 model load', timeoutMs: 120000, plan: 'all', modeAnswers: ['allow'],
+      });
+      if (!loaded.some((e) => e.type === 'mode-requested' && e.to === 'edit' && e.approved === true)) {
+        throw new Error('MODEL LOAD: no approved plan→edit request was recorded');
+      }
+      const blockedLoad = loaded.some((e) =>
+        e.type === 'tool-event' && e.tool === 'skill' && e.phase === 'done' && e.ok === false);
+      const reload = loaded.some((e) =>
+        e.type === 'tool-event' && e.tool === 'skill' && e.phase === 'done' && e.ok === true);
+      if (!blockedLoad) throw new Error('MODEL LOAD: the plan-blocked load is not in the record');
+      if (!reload) throw new Error('MODEL LOAD: the reload after the switch did not succeed');
+      if (!existsSync(PROBE)) throw new Error('MODEL LOAD: the reload did not run the command');
+      const blockSeen = (await stubLog()).log
+        .flatMap((r) => r.toolResults || [])
+        .some((t) => String(t.head).includes('Call request_mode'));
+      if (!blockSeen) throw new Error('MODEL LOAD: the block sentence did not reach the model');
+      await field.shot('case-55-model-load');
+
+      MANIFEST.push({
+        case: 55,
+        run: 1,
+        mode: 'plan',
+        orchestration: 'solo',
+        title: "A skill's shell blocks follow the mode and each command's approval card",
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log(
+        '  case 55: import line, read-only, plan card/decline, approve→shell, edit per command, auto, failure, disallowed, model load — all as specified',
+      );
+    });
+  }
+
+  /**
    * D49at: the manifest is written even when a case FAILS — mocha runs `after`
    * either way — so a failing acceptance run still reports which clauses passed
    * and which did not, rather than reporting nothing at all.

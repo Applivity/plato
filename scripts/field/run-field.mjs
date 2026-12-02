@@ -54,6 +54,10 @@ const SCRATCH_FILES = [
   // Tabs: case 37 writes one probe per chat tab.
   'tab-a-probe.txt',
   'tab-b-probe.txt',
+  // Case 55 (phase 2): the typed skills' shell commands write these.
+  'shell-probe.txt',
+  'shell-probe-one.txt',
+  'shell-probe-two.txt',
 ];
 
 import { DATE_HELPER, DEMO_REPO, VIEW_MODEL } from './cases.mjs';
@@ -101,7 +105,8 @@ const CASE_NUMBERS = (process.env['FIELD_CASES'] ?? '')
   .split(',')
   .map((s) => Number(s.trim()))
   .filter((n) => n > 0);
-const SKILLS_RUN = CASE_NUMBERS.includes(52) || CASE_NUMBERS.includes(53);
+const SKILLS_RUN =
+  CASE_NUMBERS.includes(52) || CASE_NUMBERS.includes(53) || CASE_NUMBERS.includes(55);
 if (SKILLS_RUN) {
   const userHome = resolve(ROOT, 'tmp', 'field', 'home');
   rmSync(userHome, { recursive: true, force: true });
@@ -116,11 +121,49 @@ if (SKILLS_RUN) {
     join(source, 'SKILL.md'),
     '---\nname: demo-skill\ndescription: A demo skill for the field test.\n---\nSay hello to the person in one sentence.',
   );
+  // Case 55 (phase 2, D49gd): the shell and disallowed-tools fixtures. They are
+  // seeded only when 55 is selected, so cases 52 and 53 keep their one-skill
+  // world; 55 runs alone like them (the launch-time card is its first check).
+  if (CASE_NUMBERS.includes(55)) {
+    const seed = (name, text) => {
+      const dir = join(userHome, '.claude', 'skills', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), text);
+    };
+    seed(
+      'read-only-skill',
+      '---\nname: read-only-skill\ndescription: Prints the workspace path.\n---\n' +
+        'Run this now:\n!`pwd`\nThen reply with the word READY.',
+    );
+    seed(
+      'write-skill',
+      '---\nname: write-skill\ndescription: Writes a probe file.\n---\n' +
+        'Run this now:\n!`echo hello > shell-probe.txt`\nThen reply with the word WRITTEN.',
+    );
+    seed(
+      'two-command-skill',
+      '---\nname: two-command-skill\ndescription: Writes two probe files.\n---\n' +
+        'Run both:\n!`echo one > shell-probe-one.txt`\n!`echo two > shell-probe-two.txt`',
+    );
+    seed(
+      'failing-skill',
+      '---\nname: failing-skill\ndescription: A command that fails.\n---\n' +
+        'Run this:\n!`exit 3`',
+    );
+    seed(
+      'disallowed-skill',
+      '---\nname: disallowed-skill\ndescription: Disallows the network tool.\n' +
+        'disallowed-tools: web_fetch\n---\nWhen asked, call web_fetch on https://example.com, then reply.',
+    );
+  }
   process.env['HOME'] = userHome;
   process.env['PLATO_FIELD_USER_HOME'] = userHome;
   process.env['PLATO_FIELD_REAL_HOME'] = REAL_HOME;
   // `say` is declared below; this runs before it, so use the plain logger.
-  console.log(`\n== skills run: HOME is ${userHome}, seeded with ~/.claude/skills/demo-skill`);
+  console.log(
+    `\n== skills run: HOME is ${userHome}, seeded with ~/.claude/skills/demo-skill` +
+      (CASE_NUMBERS.includes(55) ? ' and the case-55 fixtures' : ''),
+  );
 }
 const VSCODE_VERSION = '1.136.0';
 const PORT = process.env['PLATO_STUB_PORT'] ?? '4599';

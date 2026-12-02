@@ -1292,6 +1292,17 @@ describe('disallowed-tools (phase 2, D49gd)', () => {
     ]);
   });
 
+  it('accepts both the Claude and the Plato spelling of a name', () => {
+    expect(mappedDisallowedTools(['WebFetch'])).toEqual(['web_fetch']);
+    expect(mappedDisallowedTools(['web_fetch'])).toEqual(['web_fetch']);
+    expect(mappedDisallowedTools(['WebFetch', 'web_fetch'])).toEqual(['web_fetch']);
+    expect(mappedDisallowedTools(['request_mode'])).toEqual(['request_mode']);
+    expect(mappedDisallowedTools(['list_sessions', 'send_to_session'])).toEqual([
+      'list_sessions',
+      'send_to_session',
+    ]);
+  });
+
   it('Write and Edit also remove apply_patch, and Read also removes read_image', () => {
     expect(mappedDisallowedTools(['Write', 'Edit'])).toEqual([
       'write_file',
