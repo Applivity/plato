@@ -1458,7 +1458,9 @@ export function CardView({
       borderColor={
         card.kind === 'approval'
           ? 'yellow'
-          : card.kind === 'mode' || card.kind === 'outside'
+          : card.kind === 'mode' ||
+              card.kind === 'invocation' ||
+              card.kind === 'outside'
             ? 'magenta'
             : 'cyan'
       }
@@ -1535,6 +1537,18 @@ export function CardView({
           <Text dimColor>Plato is in {card.current} mode now.</Text>
           <OptionList options={card.options} selected={card.selected} />
           <Text dimColor>↑↓ move · Enter picks · Esc stays in {card.current}</Text>
+        </>
+      ) : null}
+
+      {card.kind === 'invocation' ? (
+        <>
+          <Text bold>Run this skill's command in edit mode?</Text>
+          <Text>The skill {card.skill} needs this command:</Text>
+          <Text dimColor>{card.command}</Text>
+          <Text dimColor>{MODE_MEANING.edit}</Text>
+          <Text dimColor>Plato is in plan mode now.</Text>
+          <OptionList options={card.options} selected={card.selected} />
+          <Text dimColor>↑↓ move · Enter picks · Esc stays in plan</Text>
         </>
       ) : null}
 

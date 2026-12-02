@@ -15,6 +15,7 @@
 import {
   editDistance,
   projectState,
+  shellCountLine,
   type ImportSummary,
   type SkillChange,
   type SkillCatalog,
@@ -280,6 +281,8 @@ export function buildSkillsPage(
         : [change === 'changed' ? 'Source changed' : 'Source missing']),
     ].join(' · ');
     lines.push(`${skill.typed} — ${skill.source} · ${skill.scope === 'home' ? 'home' : 'this project'} — ${state}`);
+    const shellLine = shellCountLine(skill.shellCount);
+    if (shellLine !== null) lines.push(`  ${shellLine}`);
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
       typed: skill.typed,

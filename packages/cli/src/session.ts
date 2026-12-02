@@ -2,18 +2,26 @@ import {
   IdleFold,
   RunController,
   SKILL_BODY_MAX_CHARS,
+  SKILL_SHELL_DECLINED,
   SkillRuntime,
+  SkillShellBlockedError,
+  SkillShellError,
   approvalAnswered,
   approvalAnsweredSession,
   approvalCancelled,
   approvalHeading,
+  buildApprovalPreview,
   createProvider,
+  createVault,
+  decideWithArgs,
   declineSource,
   detectSkillChanges,
   digestToolCall,
   estimateTokens,
-  expandSkillBody,
+  executeTool,
+  expandSkillBodyWithShell,
   historyTokens,
+  seedVault,
   importSource,
   inboundTask,
   isWriteTool,
@@ -37,7 +45,11 @@ import {
   type Mode,
   type NamedSkill,
   type OutsidePathCard,
+  type SecretVault,
+  type ShellCommandOutcome,
   type SkillCatalog,
+  type SkillCommandRequest,
+  type SkillCommandRunner,
   type SkillLoaderInput,
   type SkillChange,
   type SkillMenuRow,
@@ -140,6 +152,11 @@ export interface SessionOptions {
    * uses the real home directory, which is what `~/.claude/skills` names.
    */
   skillsHomeDir?: string;
+  /**
+   * A test seam for a skill's shell blocks. Production runs each command
+   * through the shell tool's executor, with its mode rule and approval card.
+   */
+  skillRunner?: SkillCommandRunner;
 }
 
 export type RowKind =
@@ -295,6 +312,21 @@ export interface ModeCard {
 }
 
 /**
+ * Skills phase 2 (D49gd): a typed skill in plan mode needs a command that
+ * would change files. The card names the skill and shows the actual command;
+ * its only switch is to edit, never to auto, and the switch happens before
+ * the command runs. It is not the model's `request_mode` card and does not
+ * count against the model's three requests.
+ */
+export interface InvocationCard {
+  kind: 'invocation';
+  skill: string;
+  command: string;
+  options: string[];
+  selected: number;
+}
+
+/**
  * A path outside the project — read or write. Core supplies the three answers
  * and their hints; the session remembers the wider one in memory only.
  */
@@ -337,6 +369,7 @@ export type Card =
   | StuckCard
   | RevealCard
   | ModeCard
+  | InvocationCard
   | OutsideCard
   | ModelCard
   | ResumeCard
@@ -853,18 +886,131 @@ export class Session {
       );
       return;
     }
-    const expanded = expandSkillBody({
-      body: skill.body,
-      args: argument,
-      names: skill.argumentsList,
-      skillDir: skill.dir,
-      projectDir: this.base.root,
-      sessionId: this.sessionId,
-    });
+    const expanded = await this.expandTypedSkill(skill, argument);
+    if (expanded === null) return;
     await this.submit(expanded.text, 'user', undefined, {
       initial: { name: skill.typed, args: argument },
       display: `/${skill.typed}${argument.length === 0 ? '' : ` ${argument}`}`,
     });
+  }
+
+  /**
+   * Phase 2 (D49gd): expand a typed skill, running any shell block through the
+   * shell gate. In plan mode a command that would change files needs the mode
+   * card first; the switch to edit happens before the command runs, and a
+   * declined command stops the skill with core's sentence and no run.
+   */
+  private async expandTypedSkill(
+    skill: NamedSkill,
+    argument: string,
+  ): Promise<{ text: string } | null> {
+    const runCommand = (command: string, index: number): Promise<ShellCommandOutcome> =>
+      this.runSkillCommand({ skill: skill.typed, command, index });
+    const expand = (): ReturnType<typeof expandSkillBodyWithShell> =>
+      expandSkillBodyWithShell({
+        name: skill.typed,
+        body: skill.body,
+        args: argument,
+        names: skill.argumentsList,
+        skillDir: skill.dir,
+        projectDir: this.base.root,
+        sessionId: this.sessionId,
+        runCommand,
+        beforeRun: (commands) => {
+          if (this.mode !== 'plan') return;
+          for (const command of commands) {
+            if (decideWithArgs('shell', 'plan', { command }, process.platform) === 'deny') {
+              throw new SkillShellBlockedError(command);
+            }
+          }
+        },
+      });
+    try {
+      try {
+        return await expand();
+      } catch (error) {
+        if (!(error instanceof SkillShellBlockedError)) throw error;
+        const choice = await this.present<number>({
+          kind: 'invocation',
+          skill: skill.typed,
+          command: error.command,
+          options: ['Stay in plan', 'Switch to edit and run'],
+          // Stay is the default: an unanswered card must not widen permission.
+          selected: 0,
+        });
+        if (choice !== 1) {
+          this.append('notice', SKILL_SHELL_DECLINED);
+          return null;
+        }
+        this.setMode('edit');
+        return await expand();
+      }
+    } catch (error) {
+      if (error instanceof SkillShellError) {
+        this.append(error.kind === 'declined' ? 'notice' : 'error', error.sentence);
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * One skill command, run exactly as the shell tool would run it: the mode
+   * rule first, the ordinary approval card when it asks (with one line naming
+   * the skill), then the shell executor with the session's secret map.
+   */
+  private async runSkillCommand(request: SkillCommandRequest): Promise<ShellCommandOutcome> {
+    const injected = this.base.skillRunner;
+    if (injected !== undefined) return injected(request);
+    const decision = decideWithArgs(
+      'shell',
+      this.mode,
+      { command: request.command },
+      process.platform,
+    );
+    if (decision === 'deny') return { kind: 'declined' };
+    const vault = await this.skillVault();
+    if (decision === 'ask') {
+      const preview = await buildApprovalPreview(
+        this.base.root,
+        'shell',
+        { command: request.command },
+        undefined,
+        vault,
+      );
+      const allowed = await this.askApproval({
+        tool: 'shell',
+        args: { command: request.command },
+        preview: `This command comes from the skill "${request.skill}".\n\n${preview}`,
+        // No run exists yet: a typed skill's commands run before it starts.
+        runId: this.sessionId,
+      });
+      if (!allowed) return { kind: 'declined' };
+    }
+    const outcome = await executeTool(
+      this.base.root,
+      'shell',
+      { command: request.command },
+      { vault },
+    );
+    if (outcome.timeout === true) return { kind: 'timeout' };
+    return outcome.ok ? { kind: 'ok', output: outcome.output } : { kind: 'failed' };
+  }
+
+  /** The session's secret map, built once and seeded like a run's map. */
+  private skillVaultPromise?: Promise<SecretVault>;
+
+  private skillVault(): Promise<SecretVault> {
+    this.skillVaultPromise ??= (async () => {
+      const vault = createVault();
+      try {
+        await seedVault(this.base.root, vault);
+      } catch {
+        // The executor still refuses a command that names a protected path.
+      }
+      return vault;
+    })();
+    return this.skillVaultPromise;
   }
 
   /** One run's skill runtime, or none when nothing may be loaded (S-C2). */
@@ -875,6 +1021,7 @@ export class Session {
       skills,
       projectDir: this.base.root,
       sessionId: this.sessionId,
+      runCommand: (request) => this.runSkillCommand(request),
     });
   }
 

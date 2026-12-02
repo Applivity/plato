@@ -2,7 +2,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ChatProvider, TurnRequest, TurnResponse } from '@applivity/plato-core';
+import type {
+  ChatProvider,
+  Mode,
+  SkillCommandRunner,
+  TurnRequest,
+  TurnResponse,
+} from '@applivity/plato-core';
 import type { PlatoConfig } from '../src/config.js';
 import { Session } from '../src/session.js';
 import { importedLine } from '../src/skills.js';
@@ -99,7 +105,7 @@ function setup(options: { source?: string; folder?: string; body?: string } = {}
 function session(
   workspace: ReturnType<typeof setup>,
   provider: ChatProvider,
-  extra: { skillsHomeDir?: string } = {},
+  extra: { skillsHomeDir?: string; mode?: Mode; skillRunner?: SkillCommandRunner } = {},
 ): Session {
   return new Session({
     root: workspace.root,
@@ -110,6 +116,8 @@ function session(
       throw new Error('offline');
     }) as unknown as typeof fetch,
     skillsHomeDir: extra.skillsHomeDir ?? workspace.home,
+    ...(extra.mode === undefined ? {} : { mode: extra.mode }),
+    ...(extra.skillRunner === undefined ? {} : { skillRunner: extra.skillRunner }),
   });
 }
 
@@ -315,6 +323,250 @@ describe('a typed skill run', () => {
   });
 });
 
+describe('a typed skill with shell blocks', () => {
+  const READ_ONLY = '---\nname: demo-skill\ndescription: A shell skill.\n---\nBefore.\n\n!`echo shell-ok`\n\nAfter.\n';
+  const WRITE = '---\nname: demo-skill\ndescription: A shell skill.\n---\nWrite.\n\n!`touch made.txt`\n\nDone.\n';
+
+  function tasksOf(requests: string[]): (request: TurnRequest) => void {
+    return (request) => {
+      const last = request.messages.filter((message) => message.role === 'user').at(-1);
+      const content = last?.content ?? [];
+      requests.push(
+        typeof content === 'string'
+          ? content
+          : content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+      );
+    };
+  }
+
+  it('runs a read-only command in plan mode without a card', async () => {
+    const workspace = setup({ body: READ_ONLY });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'plan',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill now');
+
+    expect(active.getSnapshot().card).toBeNull();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toContain('shell-ok');
+    expect(tasks[0]).not.toContain('!`');
+    expect(tasks[0]!.endsWith('\n\nARGUMENTS: now')).toBe(true);
+  });
+
+  it('draws the invocation card in plan and runs nothing when it is declined', async () => {
+    const workspace = setup({ body: WRITE });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'plan',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'invocation',
+      'the invocation card',
+    );
+    const card = active.getSnapshot().card;
+    expect(card?.kind).toBe('invocation');
+    if (card?.kind === 'invocation') {
+      expect(card.skill).toBe('demo-skill');
+      expect(card.command).toBe('touch made.txt');
+      expect(card.options).toEqual(['Stay in plan', 'Switch to edit and run']);
+      expect(card.selected).toBe(0);
+    }
+    active.cardConfirm();
+    await run;
+
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Plato did not run this skill: the command was not approved.',
+    );
+    expect(tasks).toHaveLength(0);
+    expect(existsSync(join(workspace.root, 'made.txt'))).toBe(false);
+    expect(active.getSnapshot().status.mode).toBe('plan');
+  });
+
+  it('switches to edit on approval, asks with the ordinary card, then runs', async () => {
+    const workspace = setup({ body: WRITE });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'plan',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'invocation',
+      'the invocation card',
+    );
+    active.cardMove(1);
+    active.cardConfirm();
+
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'approval',
+      'the shell approval card',
+    );
+    const approval = active.getSnapshot().card;
+    expect(approval?.kind).toBe('approval');
+    if (approval?.kind === 'approval') {
+      expect(approval.heading).toBe('Let Plato run this command?');
+      expect(approval.preview).toContain('This command comes from the skill "demo-skill".');
+    }
+    expect(active.getSnapshot().status.mode).toBe('edit');
+    active.cardMove(1);
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(workspace.root, 'made.txt'))).toBe(true);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toContain('Write.');
+    expect(tasks[0]).not.toContain('touch made.txt');
+  });
+
+  it('asks in edit mode, naming the skill, and a No stops the skill', async () => {
+    const workspace = setup({ body: WRITE });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'edit',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'approval',
+      'the edit approval card',
+    );
+    const approval = active.getSnapshot().card;
+    expect(approval?.kind).toBe('approval');
+    if (approval?.kind === 'approval') {
+      expect(approval.preview).toContain('This command comes from the skill "demo-skill".');
+    }
+    active.cardConfirm();
+    await run;
+
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Plato did not run this skill: the command was not approved.',
+    );
+    expect(tasks).toHaveLength(0);
+    expect(existsSync(join(workspace.root, 'made.txt'))).toBe(false);
+  });
+
+  it('runs without a card in auto mode', async () => {
+    const workspace = setup({ body: WRITE });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'auto',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill');
+
+    expect(active.getSnapshot().card).toBeNull();
+    expect(existsSync(join(workspace.root, 'made.txt'))).toBe(true);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toContain('Write.');
+    expect(tasks[0]).not.toContain('touch made.txt');
+  });
+
+  it('stops with the failed sentence when the command fails', async () => {
+    const workspace = setup({
+      body: '---\nname: demo-skill\ndescription: A shell skill.\n---\nFail.\n\n!`false`\n',
+    });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'auto',
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill');
+
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Plato stopped this skill: the command failed. The skill text was not sent.',
+    );
+    expect(tasks).toHaveLength(0);
+  });
+
+  it('stops with the timeout sentence when the command times out', async () => {
+    const workspace = setup({ body: READ_ONLY });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'auto',
+      skillRunner: async () => ({ kind: 'timeout' }),
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill');
+
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Plato stopped this skill: the command took too long and was stopped. The skill text was not sent.',
+    );
+    expect(tasks).toHaveLength(0);
+  });
+
+  it('stops with the too-long sentence when the output pushes past the cap', async () => {
+    const workspace = setup({ body: READ_ONLY });
+    const tasks: string[] = [];
+    const active = session(workspace, scripted([{ text: 'done' }], tasksOf(tasks)), {
+      mode: 'auto',
+      // The shell tool caps its own stdout at 8k, so a cap test needs a large
+      // output from the runner itself; the final-text cap is core's.
+      skillRunner: async () => ({ kind: 'ok', output: 'x'.repeat(130_000) }),
+    });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill');
+
+    expect(
+      active
+        .getSnapshot()
+        .rows.some((row) => /^Skill "demo-skill" is too long to load \(\d+ characters\)\.$/.test(row.text)),
+    ).toBe(true);
+    expect(tasks).toHaveLength(0);
+  });
+
+  it('runs a shell block the model loads through the skill tool', async () => {
+    const workspace = setup({ body: READ_ONLY });
+    const toolResults: string[] = [];
+    const active = session(
+      workspace,
+      scripted(
+        [
+          { tool: { name: 'skill', input: { name: 'demo-skill', args: 'chained' } } },
+          { text: 'Chained.' },
+        ],
+        (request) => {
+          const last = request.messages[request.messages.length - 1]!;
+          for (const block of last.content) {
+            if (block.type === 'tool_result' && typeof block.content === 'string') {
+              toolResults.push(block.content);
+            }
+          }
+        },
+      ),
+      { mode: 'edit' },
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    await active.submit('ask the model to chain');
+
+    const result = toolResults.find((text) => text.includes('Base directory for this skill:'));
+    expect(result).toBeDefined();
+    expect(result).toContain('shell-ok');
+    expect(result).not.toContain('!`');
+    expect(result!.endsWith('\n\nARGUMENTS: chained')).toBe(true);
+  });
+});
+
 describe('the /skills page', () => {
   it('shows the source and its skill, and disabling removes it from the menu', async () => {
     const workspace = setup();
@@ -354,6 +606,27 @@ describe('the /skills page', () => {
 
     // A disabled skill is absent from the menu (S-E11).
     expect(active.getSnapshot().skillRows).toEqual([]);
+  });
+
+  it('names the shell commands a skill will run', async () => {
+    const workspace = setup({
+      body: '---\nname: demo-skill\ndescription: A demo skill for the tests.\n---\nRun the check:\n\n!`echo hello`\n',
+    });
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    const card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).toContain(
+        'This skill runs 1 shell command; each one follows the current mode and its approval card.',
+      );
+    }
+    active.cardCancel();
+    await page;
   });
 
   it('imports and updates from the page', async () => {
