@@ -633,6 +633,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         await ctx.workspaceState.update(tabTitleKey(tabId), undefined);
         await ctx.workspaceState.update(tabModeKey(tabId), undefined);
         await ctx.workspaceState.update(tabChatIdKey(tabId), undefined);
+        await ctx.workspaceState.update(tabSkillsPageKey(tabId), undefined);
         closing.delete(tabId);
       })();
     });
@@ -1012,6 +1013,12 @@ const tabModeKey = (id: string): string => `plato.chat.${id}.mode`;
  * a restored conversation cannot archive itself again.
  */
 const tabChatIdKey = (id: string): string => `plato.chat.${id}.chatId`;
+/**
+ * 2026-12-02: whether `/skills` was open when the panel last drew it. The page
+ * is a view of the catalog, not part of the transcript, so a reload rebuilds
+ * it from the catalog rather than storing a stale copy.
+ */
+const tabSkillsPageKey = (id: string): string => `plato.chat.${id}.skillsPage`;
 
 interface TabRecord {
   id: string;
@@ -1576,6 +1583,8 @@ class ChatHost {
   private pageReady = false;
   /** The `/skills` page as the webview holds it, so an answer can be matched. */
   private skillsPageOpen: SkillsPage | null = null;
+  /** Whether the page was open when the panel last drew it; a reload reopens it. */
+  private skillsPageWanted = false;
   /**
    * D49dl: the idle clock. One per chat; every condition is re-read when it
    * fires, so turning the setting off (or a newer message) means the pending
@@ -1841,6 +1850,9 @@ class ChatHost {
     // The link survives a reload too, which is what stops a restored
     // conversation from archiving itself as a second History entry on close.
     this.linkedChatId = ctx.workspaceState.get<string>(tabChatIdKey(tabId), '');
+    // The `/skills` page survives a reload as an intent: the page itself is
+    // rebuilt from a fresh catalog, so the rows cannot be stale.
+    this.skillsPageWanted = ctx.workspaceState.get<boolean>(tabSkillsPageKey(tabId), false) === true;
     // D49bj: and the mode survives them too. Validated on the way in because
     // this value comes off disk — the picker is the only writer and offers only
     // the three, but a stored file is a boundary, and an unrecognised value
@@ -2819,6 +2831,10 @@ class ChatHost {
           // After the restore, never before it: the restore clears and rebuilds
           // the transcript, so this is the first moment a card survives.
           void this.postSkillsCard();
+          // The same ordering for the `/skills` page: it was closed by the
+          // restore, and is reopened once the catalog this build loaded is
+          // ready. It is rebuilt, not replayed, so its rows are current.
+          void this.restoreSkillsPage();
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -4388,7 +4404,20 @@ class ChatHost {
       // A ledger that cannot be written does not close the page.
     }
     await this.reloadSkillsPage();
+    this.skillsPageWanted = true;
+    await this.ctx.workspaceState.update(tabSkillsPageKey(this.tabId), true);
     void this.postSlashMeta();
+  }
+
+  /**
+   * Reopen the page a reload closed. The catalog load is awaited first, because
+   * a panel can be ready before its background scan finishes; the intent is
+   * checked after that, so a page closed while the load ran stays closed.
+   */
+  private async restoreSkillsPage(): Promise<void> {
+    await this.skillsReady;
+    if (!this.skillsPageWanted || this.skillsState === undefined) return;
+    await this.reloadSkillsPage();
   }
 
   /** Recompute the page's "Source changed" / "Source missing" and redraw it. */
@@ -4408,8 +4437,18 @@ class ChatHost {
 
   /** The card was dismissed; an answer to it is now inert. */
   private closeSkillsPage(): void {
-    this.skillsPageOpen = null;
+    this.forgetSkillsPage();
     this.send('skills-page-done');
+  }
+
+  /**
+   * The page belongs to the transcript it was opened in. A reload reopens it;
+   * a close, a New Chat or an opened History conversation drops it.
+   */
+  private forgetSkillsPage(): void {
+    this.skillsPageOpen = null;
+    this.skillsPageWanted = false;
+    void this.ctx.workspaceState.update(tabSkillsPageKey(this.tabId), false);
   }
 
   /**
@@ -5906,6 +5945,7 @@ class ChatHost {
     this.log.length = 0;
     this.log.push(...s.log.slice(-LOG_MAX));
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    this.forgetSkillsPage();
     // D40: resuming adopts the archived session's title.
     this.chatTitle = s.title || '';
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), this.chatTitle);
@@ -6764,6 +6804,7 @@ class ChatHost {
   private async discardCurrentChat(): Promise<void> {
     this.log.length = 0;
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    this.forgetSkillsPage();
     // D40: a fresh chat gets a fresh title.
     this.chatTitle = '';
     this.titleManuallySet = false;

@@ -5990,6 +5990,10 @@ export function chatHtml(
           try { vsapi.setState({ tabId: m.tabId }); } catch { /* not a panel */ }
         }
         render(m.log);
+        // The restore rebuilt the transcript, so a page card that was open is
+        // gone from the page. The host re-posts it when it should reopen, and
+        // that post must draw a fresh card rather than the detached one.
+        openSkillsPageCard = null;
         // D40: restore the conversation title with the log.
         if (typeof m.title === 'string') setTitle(m.title);
         // D39: restore the chat's prior model selection. If the value
