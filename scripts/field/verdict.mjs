@@ -1279,6 +1279,27 @@ const RULES = {
     },
   ],
 
+  // 51 — the orientation transform and the attach-time refusal (2026-12-02).
+  // The stored copy's header and the on-screen sentence are witnessed in
+  // field.test.mjs; the record's half is the same three checks.
+  51: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no approval card was raised for the image message',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
   // 48 — the text inclusion budget (2026-12-01). The cut and the note are
   // witnessed in the stub's log by field.test.mjs; the record's half is the
   // same three checks.

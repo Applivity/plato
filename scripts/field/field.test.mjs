@@ -22,6 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -149,6 +150,48 @@ function pngOf(width, height) {
     pngChunk('IDAT', deflateSync(rows)),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
+}
+
+/** A raw little-endian TIFF block carrying one EXIF orientation tag (0x0112). */
+function tiffOf(orientation) {
+  const tiff = Buffer.alloc(26);
+  tiff.write('II', 0, 'latin1');
+  tiff.writeUInt16LE(42, 2);
+  tiff.writeUInt32LE(8, 4);
+  tiff.writeUInt16LE(1, 8);
+  tiff.writeUInt16LE(0x0112, 10);
+  tiff.writeUInt16LE(3, 12);
+  tiff.writeUInt32LE(1, 14);
+  tiff.writeUInt16LE(orientation, 18);
+  tiff.writeUInt32LE(0, 22);
+  return tiff;
+}
+
+/** `pngOf` plus an `eXIf` chunk (bare TIFF) directly after IHDR. */
+function pngWithOrientation(width, height, orientation) {
+  const base = pngOf(width, height);
+  const ihdrEnd = 8 + 12 + base.readUInt32BE(8);
+  return Buffer.concat([
+    base.subarray(0, ihdrEnd),
+    pngChunk('eXIf', tiffOf(orientation)),
+    base.subarray(ihdrEnd),
+  ]);
+}
+
+/** The width/height a PNG's IHDR declares, or null when the bytes are not a PNG. */
+function pngSize(bytes) {
+  if (bytes.length < 24 || bytes.readUInt32BE(12) !== 0x49484452 /* IHDR */) return null;
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/**
+ * Where the host stores a normalised image: `<home>/attachments/<key>/<sha>.<ext>`,
+ * key = sha1(root) first 8 hex (the same key the run records use).
+ */
+function storedImagePath(home, root, bytes, ext) {
+  const key = createHash('sha1').update(root).digest('hex').slice(0, 8);
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  return join(home, 'attachments', key, `${sha}.${ext}`);
 }
 
 /** The webview's own byte formatting, so a mismatch is the product's, not the test's. */
@@ -4033,6 +4076,150 @@ describe('Plato field tests — real VS Code', function () {
         console.log(
           `  case 50: preview "${live.size}" live and "${saved.size}" after resume; ` +
           `requests sent ${JSON.stringify(bytes1)} then ${JSON.stringify(bytes2)} bytes, normalised is ${SENT}`,
+        );
+      } finally {
+        rmSync(join(DEMO_REPO, FILE), { force: true });
+      }
+    });
+  }
+
+  /**
+   * 2026-12-02 (image edges round): the two fixes that reach the window.
+   *
+   * Part 1 — a 200x100 PNG carrying EXIF orientation 6 is attached and sent.
+   * The orientation is a real transform, so the copy that leaves is 100x200:
+   *  - the STORE: the copy under the Plato home reads 100x200 from its PNG
+   *    header, and is byte-for-byte what core's normaliseImage produces. This is
+   *    the orientation proof the screen cannot give — no surface prints pixel
+   *    dimensions, so the preview's own "size" is the byte count (as case 50);
+   *  - the WIRE: the request carries that normalised byte count and nothing
+   *    larger;
+   *  - the ROW: the hover preview names the same normalised byte size.
+   *
+   * Part 2 — a cut-off JPEG is refused AT ATTACH, before any run: the host's
+   * own sentence is drawn in the chat, no chip appears, and no transcript is
+   * written (the attach path validates the image while the user is still
+   * looking at the picker).
+   */
+  if (only.length === 0 || only.includes(51)) {
+    it('case 51 — an orientation-tagged PNG is sent upright, and a cut-off JPEG is refused at attach', async () => {
+      const FILE = 'orientation-check.png';
+      const P1 = 'ORIENTROUND: which way up is this picture?';
+      const TRUNC = '/tmp/plato-image-fixtures/truncated-60pct.jpg';
+      const REFUSAL = 'this JPEG is incomplete; the file is cut off — download or copy it again';
+      const source = pngWithOrientation(200, 100, 6);
+      writeFileSync(join(DEMO_REPO, FILE), source);
+      const expected = await normaliseImage(source);
+      if (!expected.ok) throw new Error(`HARNESS: core refused its own fixture (${expected.reason})`);
+      if (expected.image.width !== 100 || expected.image.height !== 200) {
+        throw new Error(`HARNESS: core normalised the fixture to ${expected.image.width}x${expected.image.height}, not 100x200`);
+      }
+      const SENT = expected.image.bytes.length;
+      const SIZE = fmtBytes(SENT);
+
+      const turnsFor = async (prompt) => {
+        const log = await stubLog();
+        return (log.log ?? []).filter((e) => {
+          if (Number(e.toolsOffered) <= 0) return false;
+          const texts = (e.userTexts || []).map(String).filter((t) => t.length > 0);
+          return texts.some((t) => t.includes(prompt));
+        });
+      };
+      const previewOf = async () => {
+        const markers = await field.attachMarkers();
+        const marker = markers.find((m) => m.count === 1);
+        if (marker === undefined) {
+          throw new Error(`ROW: no bubble marks the image (markers: ${JSON.stringify(markers)})`);
+        }
+        const preview = await field.hoverAttachMarker(markers.indexOf(marker));
+        return preview === null ? null : preview.items[0];
+      };
+
+      await setScript([{ match: P1, text: 'The picture is upright now.' }]);
+      await field.newChat();
+      field.cardsSeen = [];
+      field.decisions = [];
+      await field.setMode('auto');
+      try {
+        const chips = await field.attachPaths([join(DEMO_REPO, FILE)]);
+        if (chips.length !== 1) {
+          throw new Error(`ATTACH: ${chips.length} chip(s) after attaching the oriented PNG (${chips.join(', ') || 'none'})`);
+        }
+
+        // The stored copy is the upright image. Read the PNG header, which is
+        // the one real witness of the orientation — width and height swapped.
+        const storedPath = storedImagePath(PLATO_HOME, DEMO_REPO, expected.image.bytes, 'png');
+        if (!existsSync(storedPath)) throw new Error(`STORE: no stored copy at ${storedPath}`);
+        const stored = readFileSync(storedPath);
+        const dims = pngSize(stored);
+        if (dims === null) throw new Error('STORE: the stored copy is not a PNG');
+        if (dims.width !== 100 || dims.height !== 200) {
+          throw new Error(`STORE: the stored copy reads ${dims.width}x${dims.height}, not 100x200`);
+        }
+        if (!stored.equals(expected.image.bytes)) {
+          throw new Error('STORE: the stored copy is not the normalised bytes');
+        }
+
+        const before = new Set(field.transcripts());
+        await field.send(P1);
+        const events = await field.waitRunEnd(before, { tag: 'case 51 run 1' });
+        if (!events.some((e) => e.type === 'run-completed' && e.reason === 'complete')) {
+          throw new Error(`RUN: the run ended ${JSON.stringify(events.filter((e) => e.type && String(e.type).startsWith('run-'))) }`);
+        }
+        const turns = await turnsFor(P1);
+        const turn = turns[turns.length - 1];
+        if (turn === undefined) throw new Error('WIRE: the stub logged no request for the message');
+        const bytes = (turn.imageBytes ?? []).map(Number);
+        if ((turn.imageParts ?? 0) < 1 || bytes.length < 1) {
+          throw new Error(`WIRE: the request carried ${turn.imageParts ?? 0} image part(s)`);
+        }
+        if (!bytes.every((b) => b === SENT)) {
+          throw new Error(`WIRE: the request sent image bytes ${JSON.stringify(bytes)}, not the normalised ${SENT}`);
+        }
+        const live = await previewOf();
+        if (live === null) throw new Error('ROW: hovering the marker opened no preview');
+        if (live.size !== SIZE) {
+          throw new Error(`ROW: the preview names "${live.size}", not the normalised "${SIZE}" (${SENT} bytes)`);
+        }
+        await field.shot('case-51-orientation');
+
+        // Part 2: the cut-off JPEG is refused at attach; no run may start.
+        const runsBefore = field.transcripts().length;
+        const logBefore = await field.logText();
+        const refusedChips = await field.attachPaths([TRUNC], 4000);
+        if (refusedChips.length !== 0) {
+          throw new Error(`ATTACH: the cut-off JPEG drew ${refusedChips.length} chip(s) (${refusedChips.join(', ')})`);
+        }
+        let logAfter = await field.logText();
+        const arrived = Date.now() + 5000;
+        while (!logAfter.includes(REFUSAL) && Date.now() < arrived) {
+          await field.driver.sleep(200);
+          logAfter = await field.logText();
+        }
+        if (logBefore.includes(REFUSAL)) {
+          throw new Error('ATTACH: the refusal sentence was already on screen before the attach');
+        }
+        if (!logAfter.includes(REFUSAL)) {
+          throw new Error(`ATTACH: the refusal sentence did not appear\n${logAfter}`);
+        }
+        if (field.transcripts().length !== runsBefore) {
+          throw new Error('ATTACH: a run transcript was written, so a run started');
+        }
+        await field.shot('case-51-refusal');
+
+        MANIFEST.push({
+          case: 51,
+          run: 1,
+          mode: 'auto',
+          orchestration: 'solo',
+          title: 'A 200x100 PNG tagged orientation 6 is sent as 100x200; a cut-off JPEG is refused at attach',
+          transcript: field.lastTranscript,
+          transcriptOk: true,
+          screenFailures: [],
+        });
+        console.log(
+          `  case 51: stored copy ${dims.width}x${dims.height}, preview "${live.size}", ` +
+          `request ${JSON.stringify(bytes)} bytes (normalised ${SENT}); refusal drawn, no run started`,
         );
       } finally {
         rmSync(join(DEMO_REPO, FILE), { force: true });

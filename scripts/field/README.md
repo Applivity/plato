@@ -25,9 +25,12 @@ and the same run continues in the approved mode), **and 37–41 with tabs, sessi
 messaging, the title-bar mark, the chat header's mark and the activity-bar
 chat**, **and 49 with the send receipt in a real VS Code window**, **and 50 with
 the normalised image** (a 4000×3000 screenshot is sent at 2000×1500 on the first
-message and replayed at that size on a later one) — see the table below.
-**The scripted suite is 48 cases in 65 runs:** the 41 table cases in `cases.mjs`
-(whose runs add to 58) plus the seven single-run tests 37–41, 49 and 50. **Case 43 is
+message and replayed at that size on a later one), **and 51 with orientation and
+the attach-time refusal** (a 200×100 PNG tagged EXIF orientation 6 is sent as
+100×200, proven from the stored copy's PNG header; a cut-off JPEG is refused at
+attach with no run) — see the table below.
+**The scripted suite is 49 cases in 66 runs:** the 41 table cases in `cases.mjs`
+(whose runs add to 58) plus the eight single-run tests 37–41, 49, 50 and 51. **Case 43 is
 numbered last and runs before case 29**, because case 29 closes the chat panel
 and nothing after it can reach into the window. **Two further cases (30, 31)
 cover the queue
