@@ -149,6 +149,38 @@ describe('read_file paging (D49c)', () => {
   });
 });
 
+describe('read_file refuses Office containers (2026-12-02)', () => {
+  const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00]);
+  const WORD = 'this is a Word document, which Plato cannot read; save it as PDF and attach that';
+  const WORD_ENC =
+    'this Word document is encrypted or in an old format, which Plato cannot read; save it as PDF and attach that';
+
+  it('refuses a synthetic .docx with the conversion sentence, not mojibake', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'report.docx'), ZIP);
+    const r = await executeTool(root, 'read_file', { path: 'report.docx' });
+    expect(r.ok).toBe(false);
+    expect(r.output).toBe(WORD);
+  });
+
+  it('refuses an OLE .docx as encrypted or legacy', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'old.docx'), OLE);
+    const r = await executeTool(root, 'read_file', { path: 'old.docx' });
+    expect(r.ok).toBe(false);
+    expect(r.output).toBe(WORD_ENC);
+  });
+
+  it('still reads a .txt beside the container', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'notes.txt'), 'hello\n');
+    const r = await executeTool(root, 'read_file', { path: 'notes.txt' });
+    expect(r.ok).toBe(true);
+    expect(r.output).toBe('hello\n');
+  });
+});
+
 /** A real 1×1 PNG. The bytes decide the type; the name is never trusted. */
 const PNG_1PX = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

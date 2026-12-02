@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { open, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { resolveInRoot } from '../security/paths.js';
 import { isSecretPath, mentionsSecretPath } from '../security/secrets.js';
@@ -25,6 +25,7 @@ import {
   unknownPlaceholderRefusal,
 } from '../runtime/secretCopy.js';
 import { normaliseImage } from '../runtime/imageNormalise.js';
+import { officeRefusalReason } from '../runtime/office.js';
 import type { ImageMime } from '../providers/types.js';
 import { isGitignored, listWorkspace, type WorkspaceListing } from './files.js';
 import { shellInvocation } from './shellPlatform.js';
@@ -378,6 +379,24 @@ async function readImageTool(
   };
 }
 
+/**
+ * The first bytes of a file, for a signature check. Null when it cannot be
+ * read, so the normal path below reports the failure it always did.
+ */
+async function readSignature(abs: string): Promise<Buffer | null> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(abs, 'r');
+    const head = Buffer.alloc(8);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    return head.subarray(0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => undefined);
+  }
+}
+
 async function readFileTool(
   root: string,
   args: ToolArgs,
@@ -391,6 +410,13 @@ async function readFileTool(
   });
   if ('err' in target) return fail(target.err);
   const { abs, rel, secret } = target;
+
+  // Office guard (2026-12-02): a .docx/.xlsx/.pptx is a ZIP or OLE container,
+  // not text. Refuse with the conversion hint BEFORE any UTF-8 decode, so the
+  // model gets a sentence instead of replacement characters.
+  const head = await readSignature(abs);
+  const office = head === null ? null : officeRefusalReason(head, rel);
+  if (office !== null) return fail(office);
 
   // D49bb: a protected file is readable, and its values are not. The mask runs
   // before the read window below, because the window is a byte-count on text the
