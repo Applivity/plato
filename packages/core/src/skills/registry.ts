@@ -33,6 +33,10 @@ export interface SkillRecord {
   userInvocable: boolean;
   /** The body after frontmatter (S-A1). */
   body: string;
+  /** Shell blocks in the body (phase 2, D49gd); 0 means none. */
+  shellCount: number;
+  /** `disallowed-tools`, mapped to Plato's names (phase 2, D49gd). */
+  disallowedTools: string[];
   ignored: string[];
   /** False when the person disabled it (S-E11). */
   enabled: boolean;
@@ -179,7 +183,7 @@ export function listingOverflowSentence(count: number): string {
 
 /** The one line above the Skills page list (S-G5). */
 export const SKILLS_PAGE_NOTICE =
-  "A skill's text is instructions to the model. Plato still asks before it changes files or runs commands.";
+  "A skill's text is instructions to the model. Its changes and commands follow your mode and approvals.";
 
 /**
  * What a person is told when they type the name of a `user-invocable: false`

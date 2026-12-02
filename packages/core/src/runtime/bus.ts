@@ -48,7 +48,7 @@ export type ToolPhase =
  * arrived from another session, or a message that is empty or too long, is
  * refused before the plan-mode card can ask about it.
  */
-export type RefusalReason = 'secret' | 'containment' | 'relay';
+export type RefusalReason = 'secret' | 'containment' | 'relay' | 'disallowed-tool';
 
 export type AgentEvent =
   // D49bj: the mode the run STARTED in. Required, not optional, so an emitter

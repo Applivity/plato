@@ -17,8 +17,8 @@ import { realpath, readFile, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import {
+  collectShellCommands,
   deriveCommandName,
-  hasShellBlock,
   parseSkillFile,
   SKILL_FILE,
   SKILL_FOLDER_MAX_BYTES,
@@ -51,6 +51,8 @@ export interface SkillCandidate {
   sourceName: string;
   frontmatter: SkillFrontmatter;
   body: string;
+  /** Shell blocks in the body, for the import card's line (phase 2). */
+  shellCount: number;
   /** Sum of copied file sizes in bytes. */
   bytes: number;
 }
@@ -320,13 +322,8 @@ export async function scanSource(def: SkillSourceDef): Promise<SourceScan> {
         return;
       }
       const command = commandOf(parsed.skill.frontmatter, folder);
-      if (hasShellBlock(parsed.skill.body)) {
-        refused.push({
-          name: command,
-          sentence: `Not imported: ${command} runs shell commands in its text, which Plato does not run yet.`,
-        });
-        return;
-      }
+      // Phase 2 (D49gd): shell blocks no longer refuse the skill. The body is
+      // copied byte for byte; the count feeds the card's one-line note.
       candidates.push({
         scope: def.scope,
         source: def.source,
@@ -336,6 +333,7 @@ export async function scanSource(def: SkillSourceDef): Promise<SourceScan> {
         sourceName: parsed.skill.frontmatter.name ?? folder,
         frontmatter: parsed.skill.frontmatter,
         body: parsed.skill.body,
+        shellCount: collectShellCommands(parsed.skill.body).length,
         bytes: facts.bytes,
       });
     } catch {

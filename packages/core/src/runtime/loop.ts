@@ -1024,6 +1024,16 @@ async function runLoop(
     }
   }
 
+  // Phase 2 (D49gd): the run's skill runtime gets the live mode, the platform,
+  // and the universe of offered tools. The universe is what stops a
+  // `disallowed-tools` list from removing every tool; the mode is what lets a
+  // plan-blocked load name request_mode instead of failing silently.
+  opts.skills?.bindRun({
+    getMode: opts.getMode,
+    platform: opts.platform ?? process.platform,
+    toolUniverse: allTools.map((t) => t.name),
+  });
+
   // Generous default, clamped to the model's hard provider cap: asking
   // above it is a 400 error (e.g. Haiku 3.5 tops out at 8192).
   const bareModel = splitModelRef(opts.model)?.model ?? opts.model;
@@ -1082,6 +1092,11 @@ async function runLoop(
     }
     // S-C6.2: the per-turn skill counter and duplicate set start fresh here.
     opts.skills?.beginTurn();
+    // Phase 2 (D49gd): a skill loaded earlier in this run may have subtracted
+    // tools. The list is built once (allTools); each request filters it, so a
+    // disallowed tool is gone from the model's next request and a direct call
+    // is also refused at the gate below.
+    const offeredTools = opts.skills?.filterOffered(allTools) ?? allTools;
     bus.emit({ type: 'turn-started', runId, turn });
 
     // D37: emit the live context estimate before this turn goes out so
@@ -1091,7 +1106,7 @@ async function runLoop(
     // model the connection said nothing about leaves this null and the trip
     // below assumes DEFAULT_CONTEXT_WINDOW.
     const maxCtx = resolveMaxContext(opts.advertised?.context);
-    const breakDown = promptBreakdown(currentSystem, messages, allTools);
+    const breakDown = promptBreakdown(currentSystem, messages, offeredTools);
     bus.emit({
       type: 'context',
       runId,
@@ -1127,7 +1142,7 @@ async function runLoop(
           model: opts.model,
           system: currentSystem,
           messages,
-          tools: allTools,
+          tools: offeredTools,
         });
         // The summariser call used tokens; fold them into the run totals
         // honestly so the done-card cost is accurate — whether or not the
@@ -1157,7 +1172,7 @@ async function runLoop(
           const afterBreakdown = promptBreakdown(
             currentSystem,
             messages,
-            allTools,
+            offeredTools,
           );
           bus.emit({
             type: 'context-compacted',
@@ -1215,7 +1230,7 @@ async function runLoop(
           return client.completeTurn({
             model: opts.model,
             system: currentSystem,
-            tools: allTools,
+            tools: offeredTools,
             messages,
             maxTokens,
             reasoning: opts.reasoning,
@@ -1516,6 +1531,29 @@ async function runLoop(
         // A guard refusal is deterministic text, so repeating it IS a loop. It
         // is not a tool FAILURE though, so it never counts toward no-progress.
         judge(name, args, refusal, 'blocked');
+        continue;
+      }
+
+      // Phase 2 (D49gd): a skill loaded in this run may have subtracted tools.
+      // The next request no longer offers it, and a direct call is refused here
+      // too, naming the skill — the model's tool result says so.
+      const skillRefusal = opts.skills?.disallowedRefusal(name) ?? null;
+      if (skillRefusal !== null) {
+        bus.emit({
+          type: 'tool-event',
+          runId,
+          tool: name,
+          phase: 'refused',
+          args,
+          reason: 'disallowed-tool',
+        });
+        results.push({
+          type: 'tool_result',
+          toolUseId: call.id,
+          content: skillRefusal,
+          isError: true,
+        });
+        judge(name, args, skillRefusal, 'blocked');
         continue;
       }
 

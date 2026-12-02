@@ -4,11 +4,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  collectShellCommands,
   deriveCommandName,
   ignoredFieldsNote,
   parseSkillFile,
   shellBlocks,
+  shellCountLine,
 } from '../src/skills/format.js';
+import {
+  expandSkillBodyWithShell,
+  SKILL_SHELL_DECLINED,
+  SKILL_SHELL_FAILED,
+  SKILL_SHELL_TIMEOUT,
+  SkillShellError,
+  tooLongSentence,
+  type ShellCommandOutcome,
+} from '../src/skills/expand.js';
+import {
+  DISALLOWED_LIST_IGNORED,
+  disallowedToolSentence,
+  mappedDisallowedTools,
+} from '../src/skills/disallowed.js';
 import {
   scanSource,
   skillSources,
@@ -41,11 +57,8 @@ import {
   userInvocableMessage,
   type SkillRecord,
 } from '../src/skills/registry.js';
-import {
-  SKILL_BODY_MAX_CHARS,
-  SkillRuntime,
-  skillToolDeclaration,
-} from '../src/skills/tool.js';
+import { SKILL_BODY_MAX_CHARS } from '../src/skills/expand.js';
+import { SkillRuntime, skillToolDeclaration } from '../src/skills/tool.js';
 import { decide, decideWithArgs } from '../src/runtime/modes.js';
 
 /**
@@ -96,9 +109,11 @@ function record(overrides: Partial<SkillRecord>): SkillRecord {
     sourceRelative: 'demo',
     description: 'A demo skill.',
     argumentsList: [],
+    disallowedTools: [],
     disableModelInvocation: false,
     userInvocable: true,
     body: 'Do the thing.',
+    shellCount: 0,
     ignored: [],
     enabled: true,
     ...overrides,
@@ -411,7 +426,7 @@ describe('discovery (S-D)', () => {
     expect(scan.candidates.map((c) => c.command)).toEqual(['cycle']);
   });
 
-  it('refuses shell blocks, non-UTF-8 and oversized files with the pinned sentences (S-G5)', async () => {
+  it('imports shell blocks and counts them; refuses non-UTF-8 and oversized files with the pinned sentences (S-G5, D49gd)', async () => {
     const root = join(base, 'repo');
     const skills = join(root, '.claude/skills');
     await writeSkill(skills, 'shell', skillText('name: shell', 'Run !`ls` now.'));
@@ -427,7 +442,11 @@ describe('discovery (S-D)', () => {
     await writeSkill(skills, 'header', '---\nname: "unclosed\n---\nbody');
     const scan = await scanSource(projectDef(root));
     const sentences = scan.refused.map((r) => r.sentence);
-    expect(sentences).toContain(
+    // Phase 2 (D49gd): a shell block no longer refuses the skill; it imports
+    // and carries a count for the card's line.
+    const shell = scan.candidates.find((c) => c.command === 'shell');
+    expect(shell?.shellCount).toBe(1);
+    expect(sentences).not.toContain(
       'Not imported: shell runs shell commands in its text, which Plato does not run yet.',
     );
     expect(sentences).toContain('Not imported: binary/SKILL.md is not UTF-8 text.');
@@ -574,17 +593,15 @@ describe('the copy store (S-I)', () => {
 
   it('a refused skill leaves no folder at all (S-0.3)', async () => {
     const root = join(base, 'repo');
-    await writeSkill(
-      join(root, '.claude/skills'),
-      'shell',
-      skillText('name: shell', '```!\nrm -rf /\n```'),
+    await mkdir(join(root, '.claude/skills/binary'), { recursive: true });
+    await writeFile(
+      join(root, '.claude/skills/binary/SKILL.md'),
+      Buffer.from([0xff, 0xfe, 0x00, 0x81]),
     );
     const summary = await importSource(loaderInput(root), { scope: 'project', source: 'claude' });
     expect(summary.imported).toBe(0);
     expect(summary.refused).toBe(1);
-    expect(summary.refusals).toContain(
-      'Not imported: shell runs shell commands in its text, which Plato does not run yet.',
-    );
+    expect(summary.refusals).toContain('Not imported: binary/SKILL.md is not UTF-8 text.');
     await expect(readdir(join(base, 'plato', 'skills'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
@@ -774,7 +791,7 @@ describe('the loader, menu and listing (S-C8..S-C10, S-F)', () => {
   it('shows the page notice verbatim (S-G5)', async () => {
     const catalog = await loadSkills(loaderInput(join(base, 'repo')));
     expect(catalog.pageNotice).toBe(
-      "A skill's text is instructions to the model. Plato still asks before it changes files or runs commands.",
+      "A skill's text is instructions to the model. Its changes and commands follow your mode and approvals.",
     );
   });
 
@@ -840,86 +857,86 @@ describe('the skill tool (S-C)', () => {
     });
   });
 
-  it('returns the S-C7 text and the expanded body', () => {
+  it('returns the S-C7 text and the expanded body', async () => {
     const r = runtime([{ command: 'demo', folder: 'demo', body: 'Do $0.' }]);
-    const out = r.load({ name: 'demo', args: 'it' });
+    const out = await r.load({ name: 'demo', args: 'it' });
     expect(out.ok).toBe(true);
     expect(out.output).toBe(
       'Base directory for this skill: /tmp/demo\nImported from: /tmp/src/demo\n\nDo it.',
     );
   });
 
-  it('says Unknown skill and suggests the one close name (S-C4)', () => {
+  it('says Unknown skill and suggests the one close name (S-C4)', async () => {
     const r = runtime([{ command: 'deploy', folder: 'deploy' }]);
-    expect(r.load({ name: 'deploi' }).output).toBe('Unknown skill: deploi Did you mean deploy?');
-    expect(r.load({ name: 'zzzzzz' }).output).toBe('Unknown skill: zzzzzz');
+    expect((await r.load({ name: 'deploi' })).output).toBe('Unknown skill: deploi Did you mean deploy?');
+    expect((await r.load({ name: 'zzzzzz' })).output).toBe('Unknown skill: zzzzzz');
   });
 
-  it('refuses a disable-model-invocation skill with the pinned sentence (S-C5)', () => {
+  it('refuses a disable-model-invocation skill with the pinned sentence (S-C5)', async () => {
     const r = runtime([{ command: 'secret', folder: 'secret', disableModelInvocation: true }]);
-    expect(r.load({ name: 'secret' }).output).toBe(
+    expect((await r.load({ name: 'secret' })).output).toBe(
       'Skill secret cannot be used with the skill tool due to disable-model-invocation. ' +
         'The person can run /secret themselves. Do not replicate this skill\'s workflow by ' +
         'other means — it is reserved for explicit user invocation.',
     );
   });
 
-  it('refuses the same skill with the same args twice in one turn (S-C6.1)', () => {
+  it('refuses the same skill with the same args twice in one turn (S-C6.1)', async () => {
     const r = runtime();
-    expect(r.load({ name: 'demo', args: 'x' }).ok).toBe(true);
-    expect(r.load({ name: 'demo', args: 'x' }).output).toBe(
+    expect((await r.load({ name: 'demo', args: 'x' })).ok).toBe(true);
+    expect((await r.load({ name: 'demo', args: 'x' })).output).toBe(
       'Skill "demo" is already loaded in this turn. Continue with it.',
     );
     // A different argument is a different load.
-    expect(r.load({ name: 'demo', args: 'y' }).ok).toBe(true);
+    expect((await r.load({ name: 'demo', args: 'y' })).ok).toBe(true);
   });
 
-  it('allows 3 model loads in a turn and refuses the fourth (S-C6.2)', () => {
+  it('allows 3 model loads in a turn and refuses the fourth (S-C6.2)', async () => {
     const r = runtime([
       { command: 'a', folder: 'a' },
       { command: 'b', folder: 'b' },
       { command: 'c', folder: 'c' },
       { command: 'd', folder: 'd' },
     ]);
-    expect(r.load({ name: 'a' }).ok).toBe(true);
-    expect(r.load({ name: 'b' }).ok).toBe(true);
-    expect(r.load({ name: 'c' }).ok).toBe(true);
-    expect(r.load({ name: 'd' }).output).toBe(
+    expect((await r.load({ name: 'a' })).ok).toBe(true);
+    expect((await r.load({ name: 'b' })).ok).toBe(true);
+    expect((await r.load({ name: 'c' })).ok).toBe(true);
+    expect((await r.load({ name: 'd' })).output).toBe(
       'This turn has loaded 3 skills. Continue with what you have.',
     );
   });
 
-  it('allows 6 loads in a run, counting the person\'s initial skill (S-C6.3)', () => {
+  it('allows 6 loads in a run, counting the person\'s initial skill (S-C6.3)', async () => {
     const commands = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
     const r = runtime(commands.map((command) => ({ command, folder: command })));
     r.beginRun({ name: 'a' });
     r.beginTurn();
     // The initial skill with the same args is a duplicate in the first turn.
-    expect(r.load({ name: 'a' }).output).toContain('is already loaded in this turn');
+    expect((await r.load({ name: 'a' })).output).toContain('is already loaded in this turn');
     for (const command of ['b', 'c', 'd', 'e', 'f']) {
       r.beginTurn();
-      expect(r.load({ name: command }).ok).toBe(true);
+      expect((await r.load({ name: command })).ok).toBe(true);
     }
     r.beginTurn();
-    expect(r.load({ name: 'g' }).output).toBe(
+    expect((await r.load({ name: 'g' })).output).toBe(
       'This run has loaded 6 skills. Continue with what you have.',
     );
   });
 
-  it('refuses a body over 128,000 characters and accepts 127,999 (S-C6.4)', () => {
+  it('refuses a body over 128,000 characters and accepts 127,999 (S-C6.4)', async () => {
     const long = runtime([{ command: 'long', folder: 'long', body: 'x'.repeat(SKILL_BODY_MAX_CHARS + 1) }]);
-    expect(long.load({ name: 'long' }).output).toBe(
+    expect((await long.load({ name: 'long' })).output).toBe(
       `Skill "long" is too long to load (${SKILL_BODY_MAX_CHARS + 1} characters).`,
     );
     const edge = runtime([{ command: 'edge', folder: 'edge', body: 'x'.repeat(127_999) }]);
-    expect(edge.load({ name: 'edge' }).ok).toBe(true);
+    expect((await edge.load({ name: 'edge' })).ok).toBe(true);
   });
 
-  it('refuses a skill that does not fit the remaining context (S-C6.5)', () => {
+  it('refuses a skill that does not fit the remaining context (S-C6.5)', async () => {
     const r = runtime([{ command: 'big', folder: 'big', body: 'x'.repeat(400) }], {
       remainingTokens: () => 50,
     });
-    expect(r.load({ name: 'big' }).output).toBe(
+    expect((await r.load({ name: 'big' })).output).toBe(
       'Skill "big" does not fit in the context that is left.',
     );
   });
@@ -937,10 +954,10 @@ describe('the skill tool (S-C)', () => {
     expect(toolDeclarations({ skills: true }).some((t) => t.name === 'skill')).toBe(true);
   });
 
-  it('does not list a disabled skill but still refuses it as unknown (S-C9/S-E11)', () => {
+  it('does not list a disabled skill but still refuses it as unknown (S-C9/S-E11)', async () => {
     const r = runtime([{ command: 'off', folder: 'off', enabled: false }]);
     expect(r.hasModelInvocable()).toBe(false);
-    expect(r.load({ name: 'off' }).output).toBe('Unknown skill: off');
+    expect((await r.load({ name: 'off' })).output).toBe('Unknown skill: off');
     // S-E11: absent from the menu as well.
     expect(menuRows(assignNames([record({ command: 'off', folder: 'off', enabled: false })]))).toEqual([]);
   });
@@ -981,5 +998,517 @@ describe('hashes (S-E7)', () => {
     expect(result.origin.skillHash).toBe(`sha256:${expected}`);
     const origin = await readOrigin(join(store, 'demo'));
     expect(origin?.skillHash).toBe(result.origin.skillHash);
+  });
+});
+
+describe('shell blocks (phase 2, D49gd)', () => {
+  it('collects inline and fenced blocks in textual order, with their spans', () => {
+    const body = 'A !`one` B\n```!\ntwo\n```\nC !`three` D';
+    const found = collectShellCommands(body);
+    expect(found.map((c) => c.command)).toEqual(['one', 'two', 'three']);
+    expect(found.map((c) => c.form)).toEqual(['inline', 'fenced', 'inline']);
+    expect(found.map((c) => body.slice(c.start, c.end))).toEqual([
+      '!`one`',
+      '```!\ntwo\n```',
+      '!`three`',
+    ]);
+  });
+
+  it('does not count a code span, and counts an inline block inside an ordinary fence', () => {
+    expect(collectShellCommands('Run `!ls` here.')).toEqual([]);
+    expect(collectShellCommands('```\n!`git diff`\n```').map((c) => c.command)).toEqual(['git diff']);
+  });
+
+  it('does not double-count a block nested inside a fenced shell block', () => {
+    const found = collectShellCommands('```!\necho !`ls`\n```');
+    expect(found).toHaveLength(1);
+    expect(found[0]!.command).toBe('echo !`ls`');
+  });
+
+  it('carries the corrected card line, and none for zero commands', () => {
+    expect(shellCountLine(0)).toBeNull();
+    expect(shellCountLine(1)).toBe(
+      'This skill runs 1 shell command; each one follows the current mode and its approval card.',
+    );
+    expect(shellCountLine(2)).toBe(
+      'This skill runs 2 shell commands; each one follows the current mode and its approval card.',
+    );
+  });
+
+  it('imports both catalogue shapes and records their counts', async () => {
+    // The command-development shape (a command inside an ordinary triple fence)
+    // and the awesome-copilot shape (an inline block in prose).
+    const root = join(base, 'repo');
+    const skills = join(root, '.claude/skills');
+    await writeSkill(
+      skills,
+      'command-development',
+      skillText('name: command-development', 'Steps:\n```\n!`git status`\n```\nDone.'),
+    );
+    await writeSkill(
+      skills,
+      'magick',
+      skillText('name: magick', 'Convert !`magick identify x.png` first.'),
+    );
+    const scan = await scanSource(projectDef(root));
+    expect(scan.refused).toEqual([]);
+    const byName = new Map(scan.candidates.map((c) => [c.command, c.shellCount]));
+    expect(byName.get('command-development')).toBe(1);
+    expect(byName.get('magick')).toBe(1);
+    const summary = await importSource(loaderInput(root), { scope: 'project', source: 'claude' });
+    expect(summary.imported).toBe(2);
+    expect(summary.refused).toBe(0);
+  });
+});
+
+describe('the shell expander (phase 2, D49gd)', () => {
+  const baseInput = {
+    name: 'demo',
+    body: '',
+    args: '',
+    skillDir: '/skills/demo',
+    projectDir: '/work/repo',
+    sessionId: 's1',
+  };
+
+  it('scans before substituting: an argument holding a block creates no command', async () => {
+    const calls: string[] = [];
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: 'Run !`echo $0` now.',
+      args: '!`rm-x`',
+      runCommand: async (command) => {
+        calls.push(command);
+        return { kind: 'ok', output: 'ok' };
+      },
+    });
+    expect(calls).toEqual(['echo !`rm-x`']);
+    expect(out.text).toBe('Run ok now.');
+  });
+
+  it('substitutes arguments and ${CLAUDE_*} inside a command, and in the body', async () => {
+    const calls: string[] = [];
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: 'Dir ${CLAUDE_SKILL_DIR}: !`pwd; echo $1` tail $0',
+      args: 'first second',
+      runCommand: async (command) => {
+        calls.push(command);
+        return { kind: 'ok', output: 'out' };
+      },
+    });
+    expect(calls).toEqual(['pwd; echo second']);
+    expect(out.text).toBe('Dir /skills/demo: out tail first');
+  });
+
+  it('runs blocks sequentially in textual order and inserts each output at its block', async () => {
+    const calls: string[] = [];
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: 'one !`a` two !`b` three !`c`',
+      runCommand: async (command, index) => {
+        calls.push(`${index}:${command}`);
+        return { kind: 'ok', output: command.toUpperCase() };
+      },
+    });
+    expect(calls).toEqual(['0:a', '1:b', '2:c']);
+    expect(out.text).toBe('one A two B three C');
+  });
+
+  it('waits for each command before starting the next', async () => {
+    const events: string[] = [];
+    await expandSkillBodyWithShell({
+      ...baseInput,
+      body: '!`a` !`b`',
+      runCommand: async (command) => {
+        events.push(`start ${command}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        events.push(`end ${command}`);
+        return { kind: 'ok', output: '' };
+      },
+    });
+    expect(events).toEqual(['start a', 'end a', 'start b', 'end b']);
+  });
+
+  it('stops with the exact sentence when a command is declined, fails or times out', async () => {
+    for (const [kind, sentence] of [
+      ['declined', SKILL_SHELL_DECLINED],
+      ['failed', SKILL_SHELL_FAILED],
+      ['timeout', SKILL_SHELL_TIMEOUT],
+    ] as const) {
+      const run = expandSkillBodyWithShell({
+        ...baseInput,
+        body: '!`echo x`',
+        runCommand: async (): Promise<ShellCommandOutcome> => ({ kind }),
+      });
+      await expect(run).rejects.toMatchObject({ kind, sentence });
+      await expect(run).rejects.toThrow(sentence);
+    }
+  });
+
+  it('stops when the final text passes 128,000 characters, naming the count', async () => {
+    const length = SKILL_BODY_MAX_CHARS + 1;
+    const run = expandSkillBodyWithShell({
+      ...baseInput,
+      body: '!`big`',
+      runCommand: async () => ({ kind: 'ok', output: 'x'.repeat(length) }),
+    });
+    await expect(run).rejects.toBeInstanceOf(SkillShellError);
+    await expect(run).rejects.toThrow(tooLongSentence('demo', length));
+  });
+
+  it('an argument cannot forge the shell marker', async () => {
+    const forged = '\u0001plato-shell-0\u0002';
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: 'A\n!`echo x`\nB',
+      args: forged,
+      runCommand: async () => ({ kind: 'ok', output: 'OUT' }),
+    });
+    expect(out.text).toBe(`A\nOUT\nB\n\nARGUMENTS: ${forged}`);
+  });
+
+  it('appends the ARGUMENTS line once at the end of the body, never inside a command', async () => {
+    const calls: string[] = [];
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: 'A !`echo hi` B',
+      args: 'a b',
+      runCommand: async (command) => {
+        calls.push(command);
+        return { kind: 'ok', output: 'HI' };
+      },
+    });
+    expect(calls).toEqual(['echo hi']);
+    expect(out.text).toBe('A HI B\n\nARGUMENTS: a b');
+    expect(out.text.match(/ARGUMENTS:/g)).toHaveLength(1);
+  });
+
+  it('does not append when a command used a placeholder', async () => {
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: '!`echo $0`',
+      args: 'x',
+      runCommand: async () => ({ kind: 'ok', output: 'X' }),
+    });
+    expect(out.text).toBe('X');
+  });
+
+  it('does not run a command that appears in an output', async () => {
+    const calls: string[] = [];
+    const out = await expandSkillBodyWithShell({
+      ...baseInput,
+      body: '!`first`',
+      runCommand: async (command) => {
+        calls.push(command);
+        return { kind: 'ok', output: '!`second`' };
+      },
+    });
+    expect(calls).toEqual(['first']);
+    expect(out.text).toBe('!`second`');
+  });
+
+  it('runs no command when beforeRun blocks', async () => {
+    const calls: string[] = [];
+    const run = expandSkillBodyWithShell({
+      ...baseInput,
+      body: '!`a` !`b`',
+      runCommand: async (command) => {
+        calls.push(command);
+        return { kind: 'ok', output: '' };
+      },
+      beforeRun: (commands) => {
+        throw new Error(`blocked ${commands.join(',')}`);
+      },
+    });
+    await expect(run).rejects.toThrow('blocked a,b');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('disallowed-tools (phase 2, D49gd)', () => {
+  function shellRuntime(
+    overrides: Partial<SkillRecord>[],
+    opts: {
+      mode?: 'plan' | 'edit' | 'auto';
+      universe?: string[];
+      runCommand?: (request: { skill: string; command: string; index: number }) => Promise<ShellCommandOutcome>;
+    } = {},
+  ): SkillRuntime {
+    const skills = overrides.length > 0 ? overrides.map((o) => record(o)) : [record({})];
+    const run = new SkillRuntime({
+      skills: assignNames(skills),
+      projectDir: '/work/repo',
+      getMode: () => opts.mode ?? 'edit',
+      ...(opts.runCommand === undefined ? {} : { runCommand: opts.runCommand }),
+    });
+    run.bindRun({
+      platform: 'darwin',
+      ...(opts.universe === undefined ? {} : { toolUniverse: opts.universe }),
+    });
+    run.beginRun();
+    run.beginTurn();
+    return run;
+  }
+
+  it('maps Claude names, ignores unknown ones, and keeps order', () => {
+    expect(mappedDisallowedTools(['Read', 'Bash', 'AskUserQuestion', 'Nope', 'read'])).toEqual([
+      'read_file',
+      'read_image',
+      'shell',
+      'ask_user',
+    ]);
+    expect(
+      mappedDisallowedTools([
+        'Write',
+        'Edit',
+        'Glob',
+        'Grep',
+        'LS',
+        'WebFetch',
+        'TodoWrite',
+        'Skill',
+        'KillShell',
+        'BashOutput',
+        'request_mode',
+        'list_sessions',
+        'send_to_session',
+      ]),
+    ).toEqual([
+      'write_file',
+      'apply_patch',
+      'apply_diff',
+      'glob',
+      'grep',
+      'list_dir',
+      'web_fetch',
+      'todo_write',
+      'skill',
+      'kill_shell',
+      'bash_output',
+      'request_mode',
+      'list_sessions',
+      'send_to_session',
+    ]);
+  });
+
+  it('Write and Edit also remove apply_patch, and Read also removes read_image', () => {
+    expect(mappedDisallowedTools(['Write', 'Edit'])).toEqual([
+      'write_file',
+      'apply_patch',
+      'apply_diff',
+    ]);
+    expect(mappedDisallowedTools(['Read'])).toEqual(['read_file', 'read_image']);
+  });
+
+  it('a skill that disallows Write and Edit cannot write through apply_patch', async () => {
+    const r = shellRuntime(
+      [{ command: 'demo', folder: 'demo', disallowedTools: mappedDisallowedTools(['Write', 'Edit']) }],
+      { universe: ['read_file', 'write_file', 'apply_diff', 'apply_patch'] },
+    );
+    await r.load({ name: 'demo' });
+    expect(r.disallowedRefusal('apply_patch')).toBe(disallowedToolSentence('demo', 'apply_patch'));
+  });
+
+  it('a skill that disallows Read cannot call read_image', async () => {
+    const r = shellRuntime(
+      [{ command: 'demo', folder: 'demo', disallowedTools: mappedDisallowedTools(['Read']) }],
+      { universe: ['read_file', 'read_image', 'shell'] },
+    );
+    await r.load({ name: 'demo' });
+    expect(r.disallowedRefusal('read_image')).toBe(disallowedToolSentence('demo', 'read_image'));
+  });
+
+  it('parses a string, a comma string, a flow list, a YAML list and the camel alias', () => {
+    const parse = (front: string) => {
+      const parsed = parseSkillFile(skillText(front, 'body'), 'f');
+      return parsed.ok ? parsed.skill.frontmatter : null;
+    };
+    expect(parse('disallowed-tools: shell web_fetch')?.disallowedTools).toEqual(['shell', 'web_fetch']);
+    expect(parse('disallowed-tools: shell, web_fetch')?.disallowedTools).toEqual(['shell', 'web_fetch']);
+    expect(parse('disallowed-tools: [shell, web_fetch]')?.disallowedTools).toEqual(['shell', 'web_fetch']);
+    expect(parse('disallowed-tools:\n  - shell\n  - Read')?.disallowedTools).toEqual(['shell', 'Read']);
+    expect(parse('disallowedTools: Bash')?.disallowedTools).toEqual(['Bash']);
+    // The field is read now, not preserved as an ignored one.
+    expect(parse('disallowed-tools: Bash')?.ignored).not.toContain('disallowed-tools');
+  });
+
+  it('a loaded skill subtracts a tool, filters the offered list and refuses a direct call', async () => {
+    const r = shellRuntime([{ command: 'demo', folder: 'demo', disallowedTools: ['shell'] }], {
+      universe: ['read_file', 'shell', 'skill'],
+    });
+    expect((await r.load({ name: 'demo' })).ok).toBe(true);
+    expect(r.disallowedTools()).toEqual(new Set(['shell']));
+    expect(r.disallowedRefusal('shell')).toBe(disallowedToolSentence('demo', 'shell'));
+    expect(
+      r.filterOffered([{ name: 'read_file' }, { name: 'shell' }, { name: 'skill' }]).map((t) => t.name),
+    ).toEqual(['read_file', 'skill']);
+    expect(r.disallowedRefusal('read_file')).toBeNull();
+  });
+
+  it('unions across two skills; a later skill cannot re-enable what an earlier removed', async () => {
+    const r = shellRuntime(
+      [
+        { command: 'a', folder: 'a', disallowedTools: ['shell'] },
+        { command: 'b', folder: 'b', disallowedTools: ['web_fetch'] },
+        { command: 'c', folder: 'c', disallowedTools: ['shell'] },
+      ],
+      { universe: ['read_file', 'shell', 'web_fetch', 'skill'] },
+    );
+    await r.load({ name: 'a' });
+    await r.load({ name: 'b' });
+    expect(r.disallowedTools()).toEqual(new Set(['shell', 'web_fetch']));
+    expect(r.disallowedBy('shell')).toBe('a');
+  });
+
+  it('lasts for the run and resets on the next beginRun', async () => {
+    const r = shellRuntime([{ command: 'demo', folder: 'demo', disallowedTools: ['shell'] }], {
+      universe: ['read_file', 'shell', 'skill'],
+    });
+    await r.load({ name: 'demo' });
+    r.beginTurn();
+    expect(r.disallowedRefusal('shell')).not.toBeNull();
+    r.beginRun();
+    expect(r.disallowedTools()).toEqual(new Set());
+  });
+
+  it('applies the typed initial skill\'s list from the first turn', () => {
+    const r = shellRuntime([{ command: 'demo', folder: 'demo', disallowedTools: ['shell'] }], {
+      universe: ['read_file', 'shell', 'skill'],
+    });
+    r.beginRun({ name: 'demo' });
+    r.beginTurn();
+    expect(r.disallowedBy('shell')).toBe('demo');
+  });
+
+  it('ignores a list that would remove every tool, and notes it on the card', async () => {
+    const universe = ['read_file', 'shell', 'skill'];
+    const r = shellRuntime(
+      [{ command: 'greedy', folder: 'greedy', disallowedTools: ['read_file', 'shell', 'skill'] }],
+      { universe },
+    );
+    await r.load({ name: 'greedy' });
+    expect(r.disallowedTools()).toEqual(new Set());
+    expect(r.filterOffered([{ name: 'read_file' }, { name: 'shell' }, { name: 'skill' }])).toHaveLength(3);
+    expect(r.disallowedNoteFor('greedy')).toBe(DISALLOWED_LIST_IGNORED);
+  });
+
+  it('never-all checks the EXPANDED names a Claude name maps to', async () => {
+    const universe = ['write_file', 'apply_patch', 'apply_diff'];
+    const r = shellRuntime(
+      [{ command: 'greedy', folder: 'greedy', disallowedTools: mappedDisallowedTools(['Write', 'Edit']) }],
+      { universe },
+    );
+    await r.load({ name: 'greedy' });
+    expect(r.disallowedTools()).toEqual(new Set());
+    expect(r.disallowedNoteFor('greedy')).toBe(DISALLOWED_LIST_IGNORED);
+  });
+
+  it('keeps the last remaining tool when a second list would tip the union', async () => {
+    const universe = ['read_file', 'shell', 'skill'];
+    const r = shellRuntime(
+      [
+        { command: 'a', folder: 'a', disallowedTools: ['read_file', 'shell'] },
+        { command: 'b', folder: 'b', disallowedTools: ['skill'] },
+      ],
+      { universe },
+    );
+    await r.load({ name: 'a' });
+    await r.load({ name: 'b' });
+    expect([...r.disallowedTools()].sort()).toEqual(['read_file', 'shell']);
+    expect(r.disallowedRefusal('skill')).toBeNull();
+    expect(r.disallowedNoteFor('b')).toBe(DISALLOWED_LIST_IGNORED);
+  });
+
+  it('blocks a plan-mode write load, names the command and request_mode, and consumes no counter', async () => {
+    let mode: 'plan' | 'edit' = 'plan';
+    const calls: string[] = [];
+    const r = new SkillRuntime({
+      skills: assignNames([
+        record({ command: 'writes', folder: 'writes', body: 'Do !`rm -rf /tmp/x` now.' }),
+      ]),
+      getMode: () => mode,
+      platform: 'darwin',
+      runCommand: async ({ command }) => {
+        calls.push(command);
+        return { kind: 'ok', output: 'done' };
+      },
+    });
+    r.bindRun({ toolUniverse: ['read_file', 'shell', 'skill'] });
+    r.beginRun();
+    r.beginTurn();
+    const blocked = await r.load({ name: 'writes' });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.output).toContain('rm -rf /tmp/x');
+    expect(blocked.output).toContain('request_mode');
+    expect(calls).toEqual([]);
+    mode = 'edit';
+    const after = await r.load({ name: 'writes' });
+    expect(after.ok).toBe(true);
+    expect(calls).toEqual(['rm -rf /tmp/x']);
+  });
+
+  it('runs a read-only command in plan mode', async () => {
+    const calls: string[] = [];
+    const r = new SkillRuntime({
+      skills: assignNames([record({ command: 'read', folder: 'read', body: 'Now !`ls` done.' })]),
+      getMode: () => 'plan',
+      platform: 'darwin',
+      runCommand: async ({ command }) => {
+        calls.push(command);
+        return { kind: 'ok', output: 'a.txt' };
+      },
+    });
+    r.bindRun({ toolUniverse: ['read_file', 'shell', 'skill'] });
+    r.beginRun();
+    r.beginTurn();
+    const out = await r.load({ name: 'read' });
+    expect(out.ok).toBe(true);
+    expect(calls).toEqual(['ls']);
+    expect(out.output).toContain('Now a.txt done.');
+  });
+
+  it('a stopped load consumes no load counter', async () => {
+    const r = new SkillRuntime({
+      skills: assignNames([
+        record({ command: 'a', folder: 'a', body: '!`false`' }),
+        record({ command: 'b', folder: 'b', body: '!`false`' }),
+        record({ command: 'c', folder: 'c', body: '!`false`' }),
+        record({ command: 'good', folder: 'good', body: 'plain' }),
+      ]),
+      runCommand: async () => ({ kind: 'failed' }),
+    });
+    r.beginRun();
+    r.beginTurn();
+    expect((await r.load({ name: 'a' })).output).toBe(SKILL_SHELL_FAILED);
+    expect((await r.load({ name: 'b' })).output).toBe(SKILL_SHELL_FAILED);
+    expect((await r.load({ name: 'c' })).output).toBe(SKILL_SHELL_FAILED);
+    expect((await r.load({ name: 'good' })).ok).toBe(true);
+  });
+
+  it('returns only the pinned sentence when a command is declined or times out', async () => {
+    for (const [kind, sentence] of [
+      ['declined', SKILL_SHELL_DECLINED],
+      ['timeout', SKILL_SHELL_TIMEOUT],
+    ] as const) {
+      const r = new SkillRuntime({
+        skills: assignNames([record({ command: 'demo', folder: 'demo', body: '!`x`' })]),
+        runCommand: async () => ({ kind }),
+      });
+      r.beginRun();
+      r.beginTurn();
+      expect(await r.load({ name: 'demo' })).toEqual({ ok: false, output: sentence });
+    }
+  });
+
+  it('refuses a shell skill when the host supplied no runner', async () => {
+    const r = new SkillRuntime({
+      skills: assignNames([record({ command: 'demo', folder: 'demo', body: '!`ls`' })]),
+    });
+    r.beginRun();
+    r.beginTurn();
+    const out = await r.load({ name: 'demo' });
+    expect(out.ok).toBe(false);
+    expect(out.output).toContain('cannot run the shell commands');
   });
 });

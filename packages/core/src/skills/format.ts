@@ -28,7 +28,6 @@ export const COMMAND_MAX_CHARS = 64;
  */
 export const IGNORED_FIELDS = [
   'allowed-tools',
-  'disallowed-tools',
   'hooks',
   'context',
   'agent',
@@ -48,6 +47,12 @@ export interface SkillFrontmatter {
   argumentHint?: string;
   /** The `arguments` list, whitespace-split or YAML list, in order (S-B8). */
   argumentsList: string[];
+  /**
+   * `disallowed-tools` (or `disallowedTools`), as written: a space- or
+   * comma-separated string or a YAML list. Raw Claude names; unknown names are
+   * ignored at mapping time (phase 2, D49gd).
+   */
+  disallowedTools: string[];
   disableModelInvocation: boolean;
   userInvocable: boolean;
   license?: string;
@@ -276,6 +281,23 @@ function parseYaml(lines: readonly string[]): ParsedLine[] {
       out.push({ key, value: items });
       continue;
     }
+    if (key === 'disallowed-tools' || key === 'disallowedTools') {
+      // Phase 2 (D49gd): a YAML list or an indented string. Tolerant on
+      // purpose — a form we cannot read removes nothing rather than refusing a
+      // valid skill, because the field can only take tools away.
+      const items: string[] = [];
+      if (significant.length === 0) {
+        out.push({ key, value: '' });
+        continue;
+      }
+      for (const line of significant) {
+        if (line === '-') continue;
+        if (line.startsWith('- ')) items.push(scalar(line.slice(1)));
+        else items.push(...splitToolNames(scalar(line)));
+      }
+      out.push({ key, value: items });
+      continue;
+    }
     // Everything else is preserved and not interpreted (S-A7): nested maps, a
     // list of maps, deeper maps, and indented comments are all valid YAML and
     // all pass. Four real awesome-copilot skills need exactly this.
@@ -294,6 +316,38 @@ function boolOf(value: YamlValue, key: string): boolean {
   if (['true', 'yes', 'on', '1'].includes(text)) return true;
   if (['false', 'no', 'off', '0'].includes(text)) return false;
   throw new HeaderError(`${key} is not a boolean`);
+}
+
+/** Split a tool-name string on spaces or commas, trimming (D49gd). */
+function splitToolNames(text: string): string[] {
+  return text
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * `disallowed-tools`: a space- or comma-separated string, a flow list, or a
+ * YAML list (D49gd). Duplicates are dropped, order kept.
+ */
+function disallowedOf(value: YamlValue | undefined): string[] {
+  if (value === undefined) return [];
+  let items: string[];
+  if (Array.isArray(value)) {
+    items = value.map((s) => s.trim()).filter((s) => s.length > 0);
+  } else {
+    const text = stringOf(value, 'disallowed-tools').trim();
+    if (text.startsWith('[') && text.endsWith(']')) {
+      items = text
+        .slice(1, -1)
+        .split(',')
+        .map((s) => scalar(s).trim())
+        .filter((s) => s.length > 0);
+    } else {
+      items = splitToolNames(text);
+    }
+  }
+  return [...new Set(items)];
 }
 
 /** `arguments` is a whitespace-separated string or a YAML list (S-B8). */
@@ -343,6 +397,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
     // S-A6: no frontmatter is not an error. The whole file is the body.
     frontmatter = {
       argumentsList: [],
+      disallowedTools: [],
       disableModelInvocation: false,
       userInvocable: true,
       ignored: [],
@@ -365,6 +420,8 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
       'when_to_use',
       'argument-hint',
       'arguments',
+      'disallowed-tools',
+      'disallowedTools',
       'disable-model-invocation',
       'user-invocable',
       'license',
@@ -402,6 +459,12 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
           ? {}
           : { argumentHint: optional('argument-hint')! }),
         argumentsList: argsValue === undefined ? [] : argumentsOf(argsValue),
+        disallowedTools: [
+          ...new Set([
+            ...disallowedOf(values.get('disallowed-tools')),
+            ...disallowedOf(values.get('disallowedTools')),
+          ]),
+        ],
         disableModelInvocation: flag('disable-model-invocation', false),
         userInvocable: flag('user-invocable', true),
         ...(optional('license') === undefined ? {} : { license: optional('license')! }),
@@ -517,8 +580,56 @@ export function shellBlocks(body: string): { inline: string[]; fenced: string[] 
   return { inline, fenced };
 }
 
-/** True when the body holds any shell block phase 1 refuses (S-G3). */
+/** True when the body holds any shell block (S-G3). */
 export function hasShellBlock(body: string): boolean {
   const blocks = shellBlocks(body);
   return blocks.inline.length > 0 || blocks.fenced.length > 0;
+}
+
+/** One shell block, with the span its output replaces (phase 2, D49gd). */
+export interface ShellCommand {
+  /** The command text, trimmed; empty blocks are omitted. */
+  command: string;
+  /** Start offset of the whole block in the body. */
+  start: number;
+  /** Offset just past the block. */
+  end: number;
+  form: 'inline' | 'fenced';
+}
+
+/**
+ * Every shell block in TEXTUAL order (D49gd): the scan runs on the ORIGINAL
+ * body, so an argument substituted later cannot create a command. A block nested
+ * inside a fenced shell block is part of that command, not a second one.
+ */
+export function collectShellCommands(body: string): ShellCommand[] {
+  const fenced: ShellCommand[] = [];
+  const fenceRe = /```!\s*\n?([\s\S]*?)\n?```/g;
+  for (const m of body.matchAll(fenceRe)) {
+    const command = (m[1] ?? '').trim();
+    if (command.length === 0) continue;
+    const start = m.index ?? 0;
+    fenced.push({ command, start, end: start + m[0].length, form: 'fenced' });
+  }
+  const inline: ShellCommand[] = [];
+  const inlineRe = /(?<=^|\s)!`([^`]+)`/gm;
+  for (const m of blankCodeSpans(body).matchAll(inlineRe)) {
+    const command = (m[1] ?? '').trim();
+    if (command.length === 0) continue;
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (fenced.some((f) => start >= f.start && end <= f.end)) continue;
+    inline.push({ command, start, end, form: 'inline' });
+  }
+  return [...fenced, ...inline].sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The one line an import card carries for a skill with shell blocks (phase 2,
+ * corrected copy): true in every mode, unlike "Plato asks before it runs each
+ * one" — auto runs without a card. Null when there are no commands.
+ */
+export function shellCountLine(count: number): string | null {
+  if (count <= 0) return null;
+  return `This skill runs ${count} shell command${count === 1 ? '' : 's'}; each one follows the current mode and its approval card.`;
 }

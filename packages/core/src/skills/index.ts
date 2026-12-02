@@ -10,6 +10,7 @@ export * from './discover.js';
 export * from './store.js';
 export * from './state.js';
 export * from './expand.js';
+export * from './disallowed.js';
 export * from './registry.js';
 export * from './tool.js';
 export * from './load.js';

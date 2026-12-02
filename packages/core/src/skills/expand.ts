@@ -19,6 +19,9 @@
  * bytes.
  */
 
+import { randomUUID } from 'node:crypto';
+import { collectShellCommands } from './format.js';
+
 /** The word characters a `$name` placeholder and a named argument use. */
 const NAME = /^[A-Za-z0-9_]+$/;
 
@@ -168,21 +171,21 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Apply the S-B10 algorithm. The function is pure: the same input always gives
- * the same bytes, which is what lets a test pin the append exactly.
+ * Apply the S-B10 argument steps to one text. Pure; no `ARGUMENTS:` append and
+ * no `${CLAUDE_*}` pass — the callers decide those, because the shell expansion
+ * must append once to the body and never to a command (phase 2).
  */
-export function expandSkillBody(input: ExpandInput): ExpandResult {
+export function substituteArguments(
+  text: string,
+  input: ExpandInput,
+): { text: string; substituted: boolean } {
   const args = input.args ?? '';
 
-  // S-B4.3: with no arguments at all, the body is unchanged and no
-  // `ARGUMENTS:` line is appended. The path variables still apply (S-B7).
-  if (args.length === 0) {
-    const plain = protectEscapes(input.body).split(PROTECTED).join('$');
-    return { text: applyVariables(input, plain), substituted: false };
-  }
+  // S-B4.3: with no arguments at all, the text is unchanged.
+  if (args.length === 0) return { text, substituted: false };
 
   const tokens = splitArguments(args);
-  let text = protectEscapes(input.body);
+  let out = protectEscapes(text);
   let substituted = false;
 
   // An inserted value is LITERAL (S-B6): its `$` cannot start a placeholder in
@@ -196,14 +199,14 @@ export function expandSkillBody(input: ExpandInput): ExpandResult {
     const re = new RegExp(`\\$${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'g');
     const index = names.indexOf(name);
     const value = tokens[index];
-    text = text.replace(re, () => {
+    out = out.replace(re, () => {
       if (value !== undefined) substituted = true;
       return literal(value ?? '');
     });
   }
 
   // 3. $ARGUMENTS[N]. An index that received no token stays in the text.
-  text = text.replace(/\$ARGUMENTS\[(\d+)\]/g, (whole, digits: string) => {
+  out = out.replace(/\$ARGUMENTS\[(\d+)\]/g, (whole, digits: string) => {
     const value = tokens[Number(digits)];
     if (value === undefined) return whole;
     substituted = true;
@@ -211,7 +214,7 @@ export function expandSkillBody(input: ExpandInput): ExpandResult {
   });
 
   // 4. $N, the same index (0 is the first argument).
-  text = text.replace(/\$(\d+)(?!\d)/g, (whole, digits: string) => {
+  out = out.replace(/\$(\d+)(?!\d)/g, (whole, digits: string) => {
     const value = tokens[Number(digits)];
     if (value === undefined) return whole;
     substituted = true;
@@ -219,22 +222,32 @@ export function expandSkillBody(input: ExpandInput): ExpandResult {
   });
 
   // 5. $ARGUMENTS, the full string as typed, including quotes (S-B3).
-  text = text.replace(/\$ARGUMENTS(?!\[)/g, () => {
+  out = out.replace(/\$ARGUMENTS(?!\[)/g, () => {
     substituted = true;
     return literal(args);
   });
 
-  // 6. No placeholder received a value: the exact append is a newline, a
-  //    newline, then `ARGUMENTS:` at column 0 (S-B4.4).
-  if (!substituted) {
+  // Restore the protected $ characters.
+  return { text: out.split(PROTECTED).join('$'), substituted };
+}
+
+/**
+ * Apply the S-B10 algorithm. The function is pure: the same input always gives
+ * the same bytes, which is what lets a test pin the append exactly.
+ */
+export function expandSkillBody(input: ExpandInput): ExpandResult {
+  const args = input.args ?? '';
+  const pass = substituteArguments(input.body, input);
+  let text = pass.text;
+
+  // S-B4.4: with no placeholder substituted and arguments non-empty, append a
+  // blank line and `ARGUMENTS:` at column 0.
+  if (!pass.substituted && args.length > 0) {
     text = text + `\n\nARGUMENTS: ${args}`;
   }
 
-  // 7. Restore the protected $ characters.
-  text = text.split(PROTECTED).join('$');
-
-  // 8. ${CLAUDE_*}; the two with no Plato equivalent stay literal.
-  return { text: applyVariables(input, text), substituted };
+  // ${CLAUDE_*}; the two with no Plato equivalent stay literal.
+  return { text: applyVariables(input, text), substituted: pass.substituted };
 }
 
 function applyVariables(input: ExpandInput, text: string): string {
@@ -248,4 +261,156 @@ function applyVariables(input: ExpandInput, text: string): string {
     if (value !== undefined) out = out.split(token).join(value);
   }
   return out;
+}
+
+/** A skill body over this many characters is refused (S-C6.4; phase 2 final check). */
+export const SKILL_BODY_MAX_CHARS = 128_000;
+
+/** What the host's shell runner reports for one command (phase 2, D49gd). */
+export type ShellCommandOutcome =
+  | { kind: 'ok'; output: string }
+  | { kind: 'declined' }
+  | { kind: 'failed' }
+  | { kind: 'timeout' };
+
+/**
+ * Run one already-substituted command exactly as the shell tool would run it,
+ * including its approval card. Core never spawns; the host supplies this.
+ */
+export type RunCommand = (command: string, index: number) => Promise<ShellCommandOutcome>;
+
+/** The pinned sentences for a stopped skill (phase 2, corrected copy). */
+export const SKILL_SHELL_DECLINED =
+  'Plato did not run this skill: the command was not approved.';
+export const SKILL_SHELL_FAILED =
+  'Plato stopped this skill: the command failed. The skill text was not sent.';
+export const SKILL_SHELL_TIMEOUT =
+  'Plato stopped this skill: the command took too long and was stopped. The skill text was not sent.';
+
+/** `Skill "<name>" is too long to load (<n> characters).` */
+export function tooLongSentence(name: string, length: number): string {
+  return `Skill "${name}" is too long to load (${length} characters).`;
+}
+
+/** A command stopped the skill, or the final text was over the cap. */
+export class SkillShellError extends Error {
+  constructor(
+    readonly kind: 'declined' | 'failed' | 'timeout' | 'tooLong',
+    readonly sentence: string,
+  ) {
+    super(sentence);
+    this.name = 'SkillShellError';
+  }
+}
+
+/** Plan mode blocked a command before anything ran (the model calls request_mode). */
+export class SkillShellBlockedError extends Error {
+  constructor(readonly command: string) {
+    super(`plan mode blocks the command: ${command}`);
+    this.name = 'SkillShellBlockedError';
+  }
+}
+
+export interface ShellExpandInput extends ExpandInput {
+  /** The skill's typed name, for the too-long sentence. */
+  name: string;
+  /** The host's shell runner (core never spawns). */
+  runCommand: RunCommand;
+  /** Final-text cap; defaults to SKILL_BODY_MAX_CHARS. */
+  maxChars?: number;
+  /**
+   * Called once with every substituted command, after substitution and before
+   * anything runs. A throw here (the runtime's plan-mode gate) stops the skill
+   * with no command executed.
+   */
+  beforeRun?: (commands: readonly string[]) => void;
+}
+
+/**
+ * A marker no expander step touches, and no argument can forge: the nonce is
+ * generated per expansion and is not in the text an argument could know. A
+ * fixed marker was reproducibly forgeable by an argument value (D49gd review).
+ */
+function shellMarker(nonce: string, index: number): string {
+  return `\u0001plato-shell-${nonce}-${index}\u0002`;
+}
+
+/**
+ * Expand a body that holds shell blocks (phase 2, D49gd).
+ *
+ * Scan first, then substitute: the blocks come from the ORIGINAL body, so an
+ * argument value holding `!`cmd`` cannot become a command. Arguments and
+ * `${CLAUDE_*}` are applied to the body and to each command. The commands run
+ * SEQUENTIALLY through the host's runner and each output replaces its block.
+ * The `ARGUMENTS:` line is appended once at the end of the body, never inside a
+ * command. The final text is checked against the cap after the outputs land.
+ *
+ * A decline, a failure, a timeout, a blocked command, or an over-cap final text
+ * throws a typed error; the caller sends no body.
+ */
+export async function expandSkillBodyWithShell(
+  input: ShellExpandInput,
+): Promise<ExpandResult> {
+  const blocks = collectShellCommands(input.body);
+  if (blocks.length === 0) return expandSkillBody(input);
+
+  // Mask each block before the body pass. The markers survive the escape and
+  // variable passes, so the body's own substitutions cannot touch a command or
+  // move a block boundary. The nonce makes a marker an argument cannot forge.
+  const nonce = randomUUID();
+  let masked = '';
+  let cursor = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    masked += input.body.slice(cursor, block.start) + shellMarker(nonce, i);
+    cursor = block.end;
+  }
+  masked += input.body.slice(cursor);
+
+  const bodyPass = substituteArguments(masked, input);
+  let substituted = bodyPass.substituted;
+
+  const commands: string[] = [];
+  for (const block of blocks) {
+    const pass = substituteArguments(block.command, input);
+    substituted = substituted || pass.substituted;
+    commands.push(applyVariables(input, pass.text));
+  }
+
+  input.beforeRun?.(commands);
+
+  const outputs: string[] = [];
+  for (let i = 0; i < commands.length; i++) {
+    let outcome: ShellCommandOutcome;
+    try {
+      outcome = await input.runCommand(commands[i]!, i);
+    } catch {
+      // A runner that throws is a failure, not a different kind of outcome.
+      outcome = { kind: 'failed' };
+    }
+    if (outcome.kind === 'declined') {
+      throw new SkillShellError('declined', SKILL_SHELL_DECLINED);
+    }
+    if (outcome.kind === 'failed') {
+      throw new SkillShellError('failed', SKILL_SHELL_FAILED);
+    }
+    if (outcome.kind === 'timeout') {
+      throw new SkillShellError('timeout', SKILL_SHELL_TIMEOUT);
+    }
+    outputs.push(outcome.output);
+  }
+
+  let text = bodyPass.text;
+  const args = input.args ?? '';
+  if (!substituted && args.length > 0) text += `\n\nARGUMENTS: ${args}`;
+  text = applyVariables(input, text);
+  for (let i = 0; i < outputs.length; i++) {
+    text = text.split(shellMarker(nonce, i)).join(outputs[i]!);
+  }
+
+  const max = input.maxChars ?? SKILL_BODY_MAX_CHARS;
+  if (text.length > max) {
+    throw new SkillShellError('tooLong', tooLongSentence(input.name, text.length));
+  }
+  return { text, substituted };
 }

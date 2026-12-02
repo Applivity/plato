@@ -6,6 +6,8 @@ import { runAgentLoop, resolveRecommended } from '../src/runtime/loop.js';
 import { AgentBus, RunController } from '../src/runtime/bus.js';
 import { createVault, placeholder } from '../src/security/mask.js';
 import { isWindows } from '../src/tools/shellPlatform.js';
+import { SkillRuntime } from '../src/skills/tool.js';
+import { assignNames, type SkillRecord } from '../src/skills/registry.js';
 import { LONG_RUNNING, nodeCommand, readMatching } from './portable.js';
 import type {
   ChatProvider,
@@ -3241,5 +3243,73 @@ describe('read_image reaches the model, never the record (D49cd)', () => {
     expect(record).not.toContain(B64.slice(0, 24));
     expect(record).not.toContain('image/png');
     expect(record).not.toContain('iVBOR');
+  });
+});
+
+describe('skills in the run (phase 2, D49gd)', () => {
+  it('a loaded skill removes a tool from the next request and refuses a direct call in the same turn', async () => {
+    const skill: SkillRecord = {
+      command: 'demo',
+      sourceName: 'demo',
+      source: 'claude',
+      scope: 'home',
+      folder: 'demo',
+      dir: '/tmp/demo',
+      sourcePath: '/tmp/src/demo',
+      sourceRelative: 'demo',
+      description: 'A demo skill.',
+      argumentsList: [],
+      disallowedTools: ['shell'],
+      disableModelInvocation: false,
+      userInvocable: true,
+      body: 'Use the tools.',
+      shellCount: 0,
+      ignored: [],
+      enabled: true,
+    };
+    const runtime = new SkillRuntime({ skills: assignNames([skill]), projectDir: '/work' });
+    runtime.beginRun();
+
+    const seenTools: string[][] = [];
+    const seenMessages: string[] = [];
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [
+          { type: 'tool_use', id: 'call-skill', name: 'skill', input: { name: 'demo' } },
+          { type: 'tool_use', id: 'call-shell', name: 'shell', input: { command: 'ls' } },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seenTools.push(req.tools.map((t) => t.name));
+        seenMessages.push(JSON.stringify(req.messages));
+        return turns[i++]!;
+      },
+    };
+    const bus = new AgentBus();
+    const refusals: Array<{ tool: string; phase: string; reason?: string }> = [];
+    bus.on((e) => {
+      if (e.type === 'tool-event' && e.phase === 'refused') {
+        refusals.push({ tool: e.tool, phase: e.phase, ...(e.reason === undefined ? {} : { reason: e.reason }) });
+      }
+    });
+
+    const r = await runAgentLoop({ ...BASE, provider: p, bus, skills: runtime });
+    expect(r.reason).toBe('complete');
+    // The first request offered the shell; the second did not.
+    expect(seenTools[0]).toContain('shell');
+    expect(seenTools[1]).not.toContain('shell');
+    expect(refusals).toEqual([{ tool: 'shell', phase: 'refused', reason: 'disallowed-tool' }]);
+    expect(seenMessages[1]).toContain('The skill demo does not allow the shell tool. Continue without it.');
   });
 });

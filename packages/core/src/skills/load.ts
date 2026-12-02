@@ -11,7 +11,8 @@
  */
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { firstNonEmptyLine, parseSkillFile } from './format.js';
+import { collectShellCommands, firstNonEmptyLine, parseSkillFile } from './format.js';
+import { mappedDisallowedTools } from './disallowed.js';
 import {
   scanSource,
   skillProjectKey,
@@ -180,9 +181,11 @@ async function recordOf(copy: {
     ...(fm.whenToUse === undefined ? {} : { whenToUse: fm.whenToUse }),
     ...(fm.argumentHint === undefined ? {} : { argumentHint: fm.argumentHint }),
     argumentsList: fm.argumentsList,
+    disallowedTools: mappedDisallowedTools(fm.disallowedTools),
     disableModelInvocation: fm.disableModelInvocation,
     userInvocable: fm.userInvocable,
     body: parsed.skill.body,
+    shellCount: collectShellCommands(parsed.skill.body).length,
     ignored: fm.ignored,
     enabled: isSkillEnabled(state, copy.origin.command),
   };
@@ -347,9 +350,11 @@ function provisionalRecord(candidate: SkillCandidate): SkillRecord {
     ...(fm.whenToUse === undefined ? {} : { whenToUse: fm.whenToUse }),
     ...(fm.argumentHint === undefined ? {} : { argumentHint: fm.argumentHint }),
     argumentsList: fm.argumentsList,
+    disallowedTools: mappedDisallowedTools(fm.disallowedTools),
     disableModelInvocation: fm.disableModelInvocation,
     userInvocable: fm.userInvocable,
     body: candidate.body,
+    shellCount: collectShellCommands(candidate.body).length,
     ignored: fm.ignored,
     enabled: true,
   };
