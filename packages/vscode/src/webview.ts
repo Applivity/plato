@@ -433,6 +433,33 @@ export function chatHtml(
   .card button.no { background:var(--vscode-button-secondaryBackground,
                                     #3a3d41);
                     color:var(--vscode-button-secondaryForeground, #ddd); }
+  /* 2026-12-02 (skills): the consent card and the /skills page share a card
+     shape; the card is an invitation, not a warning, so it takes the focus
+     colour like the mode and undo cards. The close is the × every other card
+     answers with. */
+  .card.skills-card, .card.skills-page {
+    border-left:2px solid var(--vscode-focusBorder,#007fd4); }
+  .card.skills-card.answered, .card.skills-page.answered {
+    opacity:.75; border-left-color:var(--pl-border); }
+  .card.skills-card.answered .actions,
+  .card.skills-page.answered .actions { display:none; }
+  .card .skills-close { margin-left:auto; flex:none; background:transparent;
+                        color:inherit; font-size:15px; line-height:1;
+                        padding:2px 6px; opacity:.75; }
+  /* The glyph is drawn by the rule, not typed into the heading: the card's h3
+     textContent is then exactly its heading, which is what a reader, a screen
+     reader and the field driver all expect. */
+  .card .skills-close::before { content:"\u00d7"; }
+  .card .skills-close:hover { opacity:1; }
+  .card .skills-body { padding:8px 10px 0; font-size:12.5px; line-height:1.5; }
+  .card .skills-foot { padding:6px 10px 0; font-size:11.5px; line-height:1.45;
+                       color:var(--pl-muted); }
+  .card .skills-foot:last-child { padding-bottom:8px; }
+  .card.skills-page .sp-line { padding:2px 10px 0; font-size:12px; line-height:1.45; }
+  .card.skills-page .sp-line:first-of-type { padding-top:8px; }
+  .card.skills-page .sp-line.sp-note { color:var(--pl-muted); font-size:11.5px; }
+  .card.skills-page .actions { flex-wrap:wrap; }
+  .card.skills-page .actions button { font-size:11.5px; padding:4px 10px; }
   /* D49dk: each outside answer is its label with core's one-line hint under it.
      A squeezed column rather than a sentence: the hint is why the answer is
      different from its neighbours, and the page never writes it. */
@@ -1915,6 +1942,9 @@ export function chatHtml(
    * was gone, and a click answered nothing while writing an echo row.
    */
   let openApprovalCard = null;
+  /** 2026-12-02 (skills): the source question, and the /skills page card. */
+  let openSkillsCard = null;
+  let openSkillsPageCard = null;
   // D37 state. The caption + ring + pill all read from here.
   let lastMaxContext = null;
   let lastThreshold = 0.8;
@@ -4876,7 +4906,12 @@ export function chatHtml(
   slashPop.className = 'popover';
   slashPop.dataset.trigger = 'q';
   slashPop.setAttribute('role', 'listbox');
-  let slashCommands = [];       // slash-meta rows from the host
+  let slashCommands = [];       // slash-meta built-in rows from the host
+  // 2026-12-02 (skills): the imported skills ride the same menu but are not
+  // commands — picking one puts its name in the box so arguments can follow.
+  // They are kept apart so a typed /name args never runs before the host has
+  // expanded it (S-F4, S-B9).
+  let skillCommands = [];
   // D49ba: tool names in the words a user reads. Populated by the host at ready
   // (tool-words); the fallback is generic on purpose, so a tool this view has
   // never heard of reads as "a tool call" rather than as its identifier.
@@ -4895,7 +4930,7 @@ export function chatHtml(
   // parse). Token detection is therefore pure string logic.
   const isTokCh = (ch) => typeof ch === 'string' && ch.length > 0 &&
     ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-     (ch >= '0' && ch <= '9') || ch === '-');
+     (ch >= '0' && ch <= '9') || ch === '-' || ch === ':');
   function slashTokenAt() {
     const up = q.value.slice(0, q.selectionStart);
     const nxt = q.value[q.selectionStart];
@@ -4937,6 +4972,33 @@ export function chatHtml(
       slashPop.appendChild(row);
       slashRows.push(row);
     }
+    // S-F4: a skill row shows its name, its source tag and its description.
+    // Picking it inserts /name and a space, and leaves the caret after it, so the
+    // arguments — and the argument hint (S-B9) — are the next thing typed.
+    for (const c of skillCommands) {
+      if (filter && c.id.indexOf(filter) !== 0) { continue; }
+      const row = el('div', 'popover-row slash-row');
+      row.setAttribute('role', 'option');
+      row.dataset.id = c.id;
+      row.dataset.kind = 'skill';
+      row.appendChild(el('span', 'pr-name', c.label));
+      // S-B9: the argument hint rides after the tag, where the person reads
+      // what the skill expects before choosing it.
+      row.appendChild(el('span', 'pr-meta', (c.meta || '') + (c.hint ? ' · ' + c.hint : '')));
+      row.appendChild(el('span', 'pr-sub', c.sub || ''));
+      row.addEventListener('click', () => { pickSkill(c); });
+      slashPop.appendChild(row);
+      slashRows.push(row);
+    }
+  }
+  /** Insert a skill's typed name, ready for arguments; never run it from here. */
+  function pickSkill(c) {
+    q.value = '/' + c.id + ' ';
+    closeCmdPop();
+    q.focus();
+    try { q.setSelectionRange(q.value.length, q.value.length); } catch (e) { /* old engines */ }
+    paintFooter();
+    paintParkNote();
   }
   function cycleSlash(dir) {
     if (slashRows.length === 0) { return; }
@@ -4960,7 +5022,8 @@ export function chatHtml(
     if (hit) {
       const body = q.value.slice(hit.start, hit.wordEnd).slice(1).toLowerCase();
       const match = body === '' ||
-        slashCommands.some((c) => c.id.indexOf(body) === 0);
+        slashCommands.some((c) => c.id.indexOf(body) === 0) ||
+        skillCommands.some((c) => c.id.indexOf(body) === 0);
       if (match) { return { filter: body, viaToken: true }; }
     } else if (slashButtonMode) {
       return { filter: '', viaToken: false };
@@ -5537,7 +5600,12 @@ export function chatHtml(
         e.preventDefault();
         const active = slashPop.querySelector('.popover-row.active');
         if (active && active.dataset.id) {
-          runSlash(active.dataset.id, payloadFor(active.dataset.id));
+          if (active.dataset.kind === 'skill') {
+            const skill = skillCommands.find((c) => c.id === active.dataset.id);
+            if (skill) { pickSkill(skill); }
+          } else {
+            runSlash(active.dataset.id, payloadFor(active.dataset.id));
+          }
         }
         return;
       }
@@ -5859,7 +5927,16 @@ export function chatHtml(
       case 'run': showRun(m); break;
       case 'title': setTitle(String(m.text || '')); break;
       case 'tool-words': toolWords = m.words || {}; break;
-      case 'slash-meta': slashCommands = m.commands || []; break;
+      case 'slash-meta': {
+        // 2026-12-02 (skills): built-ins and skills share one menu but not one
+        // behaviour. A skill row is inserted; a command row is run. A repost
+        // while the menu is open redraws it, so an import shows up at once.
+        const rows = Array.isArray(m.commands) ? m.commands : [];
+        slashCommands = rows.filter((c) => c && c.kind !== 'skill');
+        skillCommands = rows.filter((c) => c && c.kind === 'skill');
+        if (slashPop.classList.contains('open')) { syncCmdPop(); }
+        break;
+      }
       case 'proj-files': {
         // D45a-2: empty-composer answer — noRoot or a present rule file hides
         // the secondary "Set up this project's rules" card.
@@ -6089,6 +6166,28 @@ export function chatHtml(
         break;
       case 'outside-read-done':
         dismissOutsideRead();
+        break;
+      // 2026-12-02 (skills, S-H.2): the source question. It sits at the end of
+      // the transcript, does not block the composer, and goes away on an
+      // answer or a dismiss.
+      case 'skills-card':
+        showSkillsCard(m);
+        break;
+      case 'skills-card-done':
+        dismissSkillsCard();
+        break;
+      // S-E8/S-E10/S-E11: the /skills page. A repost after an action updates
+      // the same card in place, so one visit never stacks cards.
+      case 'skills-page':
+        showSkillsPage(m);
+        break;
+      case 'skills-page-done':
+        dismissSkillsPage();
+        break;
+      // S-H.4: the line after an answer, in the transcript.
+      case 'skills-line':
+        flushToolBuffer();
+        addMsg('sys', 'Plato', String(m.text || ''));
         break;
       // D49dm: the view preference, from the setting or a toggle. The reveal
       // is reset, so a setting change shows the state the setting means.
@@ -7633,6 +7732,167 @@ export function chatHtml(
       openModeRequestCard = null;
     }
     clearStatus();
+  }
+
+  // ---- 2026-12-02: skills (S-H.2, S-E8, S-E10, S-E11) -------------------
+
+  /**
+   * The source question. It is a card at the end of the transcript: no status
+   * line, no disabled composer, and it leaves on an answer, a dismiss or the
+   * panel closing (S-H.2).
+   */
+  function showSkillsCard(m) {
+    flushToolBuffer();
+    const card = document.createElement('div');
+    card.className = 'card skills-card';
+    card.dataset.source = String(m.source || '');
+    card.dataset.scope = String(m.scope || '');
+
+    const h = document.createElement('h3');
+    h.textContent = String(m.heading || 'Skills found');
+    const close = document.createElement('button');
+    close.className = 'skills-close';
+    close.type = 'button';
+    close.title = 'Dismiss';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', () => answer('dismiss'));
+    h.appendChild(close);
+    card.appendChild(h);
+
+    const body = document.createElement('div');
+    body.className = 'skills-body';
+    body.textContent = String(m.body || '');
+    card.appendChild(body);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const yes = document.createElement('button');
+    yes.textContent = String(m.importLabel || 'Import');
+    yes.addEventListener('click', () => answer('import'));
+    const no = document.createElement('button');
+    no.className = 'no';
+    no.textContent = String(m.declineLabel || 'Not now');
+    no.addEventListener('click', () => answer('decline'));
+    actions.appendChild(yes);
+    actions.appendChild(no);
+    card.appendChild(actions);
+
+    const foot = document.createElement('div');
+    foot.className = 'skills-foot';
+    foot.textContent = String(m.footer || '');
+    card.appendChild(foot);
+    if (m.more) {
+      const more = document.createElement('div');
+      more.className = 'skills-foot skills-more';
+      more.textContent = String(m.more);
+      card.appendChild(more);
+    }
+    if (m.updated) {
+      const updated = document.createElement('div');
+      updated.className = 'skills-foot skills-updated';
+      updated.textContent = String(m.updated);
+      card.appendChild(updated);
+    }
+
+    // Only import and decline are answers; every other value is a dismiss,
+    // and the host applies the same rule on its side (S-H.2).
+    function answer(value) {
+      vsapi.postMessage({ type: 'skills-answer', value: value });
+      card.classList.add('answered');
+      if (actions.parentNode) { actions.remove(); }
+      if (openSkillsCard === card) { openSkillsCard = null; }
+    }
+
+    if (openSkillsCard) { openSkillsCard.remove(); }
+    openSkillsCard = card;
+    log.appendChild(card);
+    scroll();
+  }
+
+  /** The question is settled or the host closed it. */
+  function dismissSkillsCard() {
+    if (openSkillsCard) {
+      openSkillsCard.classList.add('answered');
+      const actions = openSkillsCard.querySelector('.actions');
+      if (actions) actions.remove();
+      openSkillsCard = null;
+    }
+  }
+
+  /**
+   * The /skills page (S-E8, S-E10, S-E11): the notice, the overflow sentence,
+   * one line per source and per skill, and a button per action. A repost after
+   * an action updates this same card, so the page keeps its place.
+   */
+  function showSkillsPage(m) {
+    flushToolBuffer();
+    const card = openSkillsPageCard || document.createElement('div');
+    if (!openSkillsPageCard) {
+      card.className = 'card skills-page';
+      log.appendChild(card);
+      openSkillsPageCard = card;
+    }
+    card.textContent = '';
+    card.classList.remove('answered');
+
+    const h = document.createElement('h3');
+    h.textContent = String(m.title || 'Skills');
+    const close = document.createElement('button');
+    close.className = 'skills-close';
+    close.type = 'button';
+    close.title = 'Close';
+    close.setAttribute('aria-label', 'Close');
+    close.addEventListener('click', () => { closeSkillsPage(); });
+    h.appendChild(close);
+    card.appendChild(h);
+
+    for (const line of Array.isArray(m.lines) ? m.lines : []) {
+      const d = document.createElement('div');
+      const text = String(line);
+      d.className = text.charAt(0) === ' ' ? 'sp-line sp-note' : 'sp-line';
+      d.textContent = text.replace(/^ +/, '');
+      card.appendChild(d);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const list = Array.isArray(m.actions) ? m.actions : [];
+    for (const action of list) {
+      if (!action || !action.kind) { continue; }
+      const b = document.createElement('button');
+      if (action.kind !== 'enable' && action.kind !== 'import') { b.className = 'no'; }
+      b.textContent = String(action.label || action.kind);
+      b.addEventListener('click', () => {
+        const send = { kind: String(action.kind), scope: String(action.scope || ''),
+                       source: String(action.source || '') };
+        if (action.typed !== undefined) { send.typed = String(action.typed); }
+        if (action.command !== undefined) { send.command = String(action.command); }
+        if (action.folder !== undefined) { send.folder = String(action.folder); }
+        vsapi.postMessage({ type: 'skills-page-answer', action: send });
+      });
+      actions.appendChild(b);
+    }
+    if (actions.children.length > 0) { card.appendChild(actions); }
+    scroll();
+  }
+
+  function closeSkillsPage() {
+    vsapi.postMessage({ type: 'skills-page-close' });
+    if (openSkillsPageCard) {
+      openSkillsPageCard.classList.add('answered');
+      const actions = openSkillsPageCard.querySelector('.actions');
+      if (actions) actions.remove();
+      openSkillsPageCard = null;
+    }
+  }
+
+  function dismissSkillsPage() {
+    if (openSkillsPageCard) {
+      openSkillsPageCard.classList.add('answered');
+      const actions = openSkillsPageCard.querySelector('.actions');
+      if (actions) actions.remove();
+      openSkillsPageCard = null;
+    }
   }
 
   /**
