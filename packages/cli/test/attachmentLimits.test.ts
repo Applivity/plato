@@ -65,6 +65,15 @@ function pdfFile(dir: string, name: string, bytes: number): string {
   return path;
 }
 
+/** A ZIP or OLE container: the signature, then bytes to stand in for entries. */
+function containerFile(dir: string, name: string, signature: number[]): string {
+  const path = join(dir, name);
+  writeFileSync(path, Buffer.concat([Buffer.from(signature), Buffer.alloc(64)]));
+  return path;
+}
+
+const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
+
 describe('the attachment limits', () => {
   it('refuses the twenty-first file with the count sentence', async () => {
     const root = tempDir('plato-limits-root-');
@@ -282,6 +291,41 @@ describe('the attachment limits', () => {
     expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
       `Attached shot.png — ${humanBytes(normal.image.bytes.length)}.`,
     );
+  });
+
+  it('refuses a Word document with the Word sentence', async () => {
+    const root = tempDir('plato-limits-root-');
+    const path = containerFile(root, 'proposal.docx', ZIP_SIGNATURE);
+    const attached = await taskAttachments(`@${path} read this`, root, storeFor(root));
+    expect(attached.stored).toEqual([]);
+    expect(attached.rejected[0]?.reason).toBe(
+      'this is a Word document, which Plato cannot read; save it as PDF and attach that',
+    );
+    expect(attached.task).not.toContain('[attachment:');
+  });
+
+  it('refuses an Excel workbook with the Excel sentence', async () => {
+    const root = tempDir('plato-limits-root-');
+    const path = containerFile(root, 'budget.xlsx', ZIP_SIGNATURE);
+    const attached = await taskAttachments(`@${path}`, root, storeFor(root));
+    expect(attached.stored).toEqual([]);
+    expect(attached.rejected[0]?.reason).toBe(
+      'this is an Excel workbook, which Plato cannot read; save it as CSV and attach that',
+    );
+  });
+
+  it('still attaches a text file beside an Office file', async () => {
+    const root = tempDir('plato-limits-root-');
+    const docx = containerFile(root, 'proposal.docx', ZIP_SIGNATURE);
+    const text = join(root, 'notes.txt');
+    writeFileSync(text, 'plain words');
+    const attached = await taskAttachments(`@${docx} @${text}`, root, storeFor(root));
+    expect(attached.rejected).toHaveLength(1);
+    expect(attached.rejected[0]?.path).toBe(docx);
+    expect(attached.stored).toEqual([
+      { kind: 'text', path: text, name: 'notes.txt', size: 11, body: 'plain words' },
+    ]);
+    expect(attached.task).toContain('[attachment: notes.txt]');
   });
 
   it('prints the HEIC sentence and attaches nothing', async () => {

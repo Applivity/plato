@@ -13,6 +13,7 @@ import {
   loadImageFile,
   looksLikeImage,
   normaliseImage,
+  officeRefusalReason,
   readErrorReason,
   readStoredImage,
   storeNormalisedImage,
@@ -289,6 +290,15 @@ export async function taskAttachments(
       bytes = await readFile(raw);
     } catch (error) {
       rejected.push({ path: raw, kind: 'file', reason: readErrorReason(error) });
+      continue;
+    }
+
+    // An Office or OpenDocument file is a ZIP or OLE container, not text; the
+    // bytes decide the container and the extension names the type. It gets a
+    // sentence, not a UTF-8 decode (2026-12-02).
+    const officeReason = officeRefusalReason(bytes, raw);
+    if (officeReason !== null) {
+      rejected.push({ path: raw, kind: 'file', reason: officeReason });
       continue;
     }
 
