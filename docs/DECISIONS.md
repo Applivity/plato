@@ -9941,10 +9941,11 @@ a qualified name, and the argument rules are Claude's exactly.**
   byte for byte into `~/.plato/skills/<folder>` (home) or
   `<repo>/.plato/skills/<folder>` (project), and adds one file, `origin.json`,
   which records the source, the scope, the origin path, the skill's file hash
-  and the fields Plato preserved but did not use. Plato never reads the foreign
-  folder after the import. A change to that folder changes nothing until the
-  person chooses Update; a removed source leaves the copy in place and marks it
-  "Source missing"; a refused skill leaves no folder at all. For project scope
+  and the fields Plato preserved but did not use. Plato runs only the copy. It
+  reads the source folder to notice a change and shows that on `/skills`; a
+  change there does not affect what runs until the person chooses Update. A
+  removed source leaves the copy in place and marks it "Source missing"; a
+  refused skill leaves no folder at all. For project scope
   the origin path is repository-relative, so a committed copy carries no home
   path and no user name, and the ledger that records consents stays in the home
   folder and is never committed. Project copies are committed for the same

@@ -310,9 +310,10 @@ The first time a folder holds skills, Plato asks once, above the composer:
 press `i` to import a copy, or `n` for not now. The keys act only while the
 composer is empty, so a normal message is never swallowed. Plato copies the
 skill into `~/.plato/skills`, or into `.plato/skills` in the project, and runs
-the copy. It never reads the original folder again; an update is a choice you
-make on `/skills`, which shows every folder and every skill, with import,
-decline, enable, disable, update and remove.
+the copy. Plato runs only the copy: it reads the source folder to notice a
+change and shows that on `/skills`, and a change there does not affect what
+runs until you choose Update. `/skills` also shows every folder and every
+skill, with import, decline, enable, disable, update and remove.
 
 A skill whose text runs shell commands is not imported, because Plato does not
 run those yet. A field Plato does not use yet, such as `allowed-tools` or

@@ -73,10 +73,11 @@ and in `.claude/skills`, `.agents/skills`, `.github/skills` and
 
 The first time a folder holds skills, Plato asks once whether to import a copy.
 It copies the skill into `~/.plato/skills`, or into `.plato/skills` in the
-project, and runs the copy. It never reads the original folder again; an update
-is a choice you make on `/skills`. The question does not block you: it waits
-above the composer, and `/skills` shows every folder and every skill, with
-import, decline, enable, disable, update and remove.
+project, and runs the copy. Plato runs only the copy: it reads the source
+folder to notice a change and shows that on `/skills`, and a change there does
+not affect what runs until you choose Update. The question does not block you:
+it waits above the composer, and `/skills` shows every folder and every skill,
+with import, decline, enable, disable, update and remove.
 
 A skill whose text runs shell commands is not imported, because Plato does not
 run those yet. A field Plato does not use yet, such as `allowed-tools` or
