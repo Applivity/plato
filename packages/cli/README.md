@@ -285,8 +285,9 @@ metadata, and never resizes it. Plato keeps that copy for every later turn. A
 text file may be up to 1 MB, of which Plato sends 400,000 characters. One
 message holds 10 MB and 20 files. A HEIC photo is refused with a sentence that
 says to save it as JPEG. A JPEG that is cut off is refused: "this JPEG is
-incomplete; the file is cut off — download or copy it again". A protected file
-is refused by name.
+incomplete; the file is cut off — download or copy it again". A Word, Excel or
+PowerPoint file is refused with a sentence that says to save it as PDF, or as
+CSV for Excel, and attach that. A protected file is refused by name.
 
 A read that a TOOL asks for, outside the project, asks you first: allow once,
 allow this folder for this session, or deny. A denial is a result the model

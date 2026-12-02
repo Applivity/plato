@@ -104,8 +104,10 @@ You supply the key and pay the model provider.
   orientation, scaled down to 2,000 pixels on its long edge at most, and has
   its metadata removed, before it is sent; a GIF keeps its animation and loses
   only its comment and XMP metadata, and is never resized; a HEIC photo is
-  refused with a sentence that says to save it as JPEG; and a JPEG that is cut
-  off is refused with a sentence that says to download or copy it again.
+  refused with a sentence that says to save it as JPEG; a JPEG that is cut off
+  is refused with a sentence that says to download or copy it again; and a
+  Word, Excel or PowerPoint file is refused with a sentence that says to save
+  it as PDF — or CSV for Excel — and attach that.
 
 Prompts go to the model provider you configure. A local model is possible; it is
 not the default.

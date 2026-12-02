@@ -9858,3 +9858,60 @@ source bytes, and a GIF loses only its comment and its XMP block.**
   100x200, the hover preview named the normalised 658 B, a cut-off JPEG drew
   its sentence at attach with no run started, and the screenshots show a tall
   thumbnail for a wide source.
+
+## An Office file is refused with the conversion that works (2026-12-02)
+
+**D49gc — A Word, Excel, PowerPoint or OpenDocument file is refused from its
+container signature with the sentence that names the conversion, in
+`read_file` and in every attach path, and extraction stays out by the
+founder's decision.**
+
+- **The rule.** A `.docx`, `.xlsx` or `.pptx` is a ZIP or OLE container, not
+  text. Attached as text it was decoded as UTF-8 and the model read
+  replacement characters; `read_file` did the same. The guard looks at the
+  first eight bytes and the name's extension, and it never decodes: a ZIP
+  (`50 4B 03 04`) or an OLE compound file (`D0 CF 11 E0 A1 B1 1A E1`) is
+  refused before any UTF-8 decode, so the model receives a sentence and no
+  mojibake. One core function, `officeRefusalReason`, decides; `read_file`
+  and the attach paths — the VS Code host, which the Visual Studio sidecar
+  runs unchanged behind its shim, and the CLI — all call it. The extension is
+  read case-insensitively from the last path segment.
+- **The sentences.** Word: "this is a Word document, which Plato cannot read;
+  save it as PDF and attach that". Excel: the same with "an Excel workbook"
+  and "save it as CSV". PowerPoint: "a PowerPoint presentation" and PDF. An
+  OpenDocument file: "this is an OpenDocument file, which Plato cannot read;
+  save it as PDF" for Writer and Impress, or "save it as CSV" for Calc. The
+  OpenDocument sentence names no application, because the container does not
+  tell Writer, Calc and Impress apart beyond the extension and the person only
+  needs the conversion.
+- **A ZIP with any other name is still refused.** The generic sentence is
+  "this is a compressed file, which Plato cannot read; unpack it and attach
+  the document, or save it as PDF", and it is what a ZIP with no known Office
+  extension, no extension or an unknown one receives. An OLE container with a
+  Word, Excel or PowerPoint extension is "encrypted or in an old format" with
+  its own conversion — that is what a password-protected or pre-2007 file is.
+  An OLE container with none of those extensions gets its own sentence: "this
+  file is in a binary format Plato cannot read; save it as PDF, CSV or plain
+  text and attach that". OLE also carries MSI installers and other binaries,
+  so that sentence makes no Office claim and does not tell the person to
+  unpack; the compressed-file sentence is now the ZIP fallback only. Text,
+  CSV, PDF and image bytes are left alone.
+- **Why it is a refusal and not extraction.** The provider's document block
+  accepts PDF and plain text only, so an Office file cannot be sent natively
+  in any form; PDFs are already native, so the conversion instruction is the
+  shortest road to a file Plato can carry. Extraction would lose images,
+  charts and layout, and an Excel date needs the workbook's style layer to
+  read correctly. A model-run converter — letting the model shell out to
+  LibreOffice or similar — is not the shape either: it would run an
+  unapproved program over the person's file to produce a worse copy.
+  **Extraction and the model-run converter are deferred to later R&D by the
+  founder's decision on 2026-12-02 — deferred, not rejected.**
+- **The evidence.** Core **1,211 passed and 1 skipped in 57 files** (it was
+  1,196 in 56) with the 15 new tests; the three `read_file` guard tests fail
+  on the old source for the expected reason — the old path returned the
+  container's bytes as text — and pass with the guard. The field case that
+  drives the attach refusal through a real window is case 51's third part; it
+  is written; parts 1 and 2 passed on the packaged 0.31.17, and part 3 ran
+  once against that same older package and correctly failed, because it
+  accepted the .docx as a 10 B text chip. It is to be re-run on the 0.31.18
+  package, where it must pass.
