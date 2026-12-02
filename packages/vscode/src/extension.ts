@@ -107,6 +107,10 @@ import {
   MAX_MESSAGE_ATTACH_FILES,
   textCutNote,
   looksLikeImage,
+  // 2026-12-02 (office guard): a Word, Excel, PowerPoint or OpenDocument file
+  // is a container, not text. Core decides from the first bytes and gives the
+  // sentence; the host refuses before the text path can decode mojibake.
+  officeRefusalReason,
   DEFAULT_PLATO_BODY,
   slashCommand,
   slashMenu,
@@ -3335,6 +3339,16 @@ class ChatHost {
         continue;
       }
 
+      // Office guard (2026-12-02): a Word, Excel, PowerPoint or OpenDocument
+      // file is a ZIP or OLE container. Read as text it reached the model as
+      // replacement characters; core names the conversion and the file is
+      // refused here, before the text path, without being decoded.
+      const office = await this.officeRefusal(abs, name);
+      if (office !== null) {
+        rejected.push({ path: stored, error: office, sentence: office });
+        continue;
+      }
+
       let body: string | null = null;
       let why = 'unreadable';
       if (absolute) {
@@ -3675,6 +3689,25 @@ class ChatHost {
       return bytesRead === head.length && head.toString('latin1') === PDF_MAGIC;
     } catch {
       return false;
+    } finally {
+      await fh?.close();
+    }
+  }
+
+  /**
+   * Office guard (2026-12-02): core's sentence for a Word, Excel, PowerPoint
+   * or OpenDocument container, or null when the bytes are not one. Only the
+   * signature bytes are read — the file is never decoded as text.
+   */
+  private async officeRefusal(abs: string, name: string): Promise<string | null> {
+    let fh: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      fh = await open(abs, 'r');
+      const head = Buffer.alloc(8);
+      const { bytesRead } = await fh.read(head, 0, head.length, 0);
+      return officeRefusalReason(head.subarray(0, bytesRead), name);
+    } catch {
+      return null;
     } finally {
       await fh?.close();
     }
