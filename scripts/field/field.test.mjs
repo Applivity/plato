@@ -4207,22 +4207,53 @@ describe('Plato field tests — real VS Code', function () {
         }
         await field.shot('case-51-refusal');
 
+        // Part 3: a Word container is refused AT ATTACH with the conversion
+        // sentence — the bytes only need the ZIP signature and a .docx name.
+        // Same witnesses as part 2: the sentence, no chip, no run.
+        const DOCX = 'office-check.docx';
+        const WORD_SENTENCE =
+          'this is a Word document, which Plato cannot read; save it as PDF and attach that';
+        writeFileSync(join(DEMO_REPO, DOCX), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00]));
+        const runsBeforeDoc = field.transcripts().length;
+        const logBeforeDoc = await field.logText();
+        const docChips = await field.attachPaths([join(DEMO_REPO, DOCX)], 4000);
+        if (docChips.length !== 0) {
+          throw new Error(`ATTACH: the Word container drew ${docChips.length} chip(s) (${docChips.join(', ')}) — the Office guard is not wired at attach`);
+        }
+        let logAfterDoc = await field.logText();
+        const docArrived = Date.now() + 5000;
+        while (!logAfterDoc.includes(WORD_SENTENCE) && Date.now() < docArrived) {
+          await field.driver.sleep(200);
+          logAfterDoc = await field.logText();
+        }
+        if (logBeforeDoc.includes(WORD_SENTENCE)) {
+          throw new Error('ATTACH: the Word refusal sentence was already on screen before the attach');
+        }
+        if (!logAfterDoc.includes(WORD_SENTENCE)) {
+          throw new Error(`ATTACH: the Word refusal sentence did not appear\n${logAfterDoc}`);
+        }
+        if (field.transcripts().length !== runsBeforeDoc) {
+          throw new Error('ATTACH: a run transcript was written, so a run started');
+        }
+        await field.shot('case-51-office-refusal');
+
         MANIFEST.push({
           case: 51,
           run: 1,
           mode: 'auto',
           orchestration: 'solo',
-          title: 'A 200x100 PNG tagged orientation 6 is sent as 100x200; a cut-off JPEG is refused at attach',
+          title: 'A 200x100 PNG tagged orientation 6 is sent as 100x200; a cut-off JPEG and a Word container are refused at attach',
           transcript: field.lastTranscript,
           transcriptOk: true,
           screenFailures: [],
         });
         console.log(
           `  case 51: stored copy ${dims.width}x${dims.height}, preview "${live.size}", ` +
-          `request ${JSON.stringify(bytes)} bytes (normalised ${SENT}); refusal drawn, no run started`,
+          `request ${JSON.stringify(bytes)} bytes (normalised ${SENT}); JPEG and Word refusals drawn, no run started`,
         );
       } finally {
         rmSync(join(DEMO_REPO, FILE), { force: true });
+        rmSync(join(DEMO_REPO, 'office-check.docx'), { force: true });
       }
     });
   }
