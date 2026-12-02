@@ -2103,7 +2103,12 @@ export class Field {
       const asked = finished === null ? await this.modeRequestState() : null;
       if (asked !== null) {
         const want = Array.isArray(modeAnswers) ? modeAnswers[this.modeRequests.length] : undefined;
-        this.modeRequests.push({ tag, mode: asked.mode, answer: want === 'allow' ? 'allow' : 'deny' });
+        // D49gd measurement (2026-12-02): keep the card's own words —
+        // the model's reason for asking lives only on the card, because the
+        // transcript strips tool args — and photograph it while it is live, so
+        // the evidence is the screen and not a reconstruction. No product change.
+        this.modeRequests.push({ tag, mode: asked.mode, answer: want === 'allow' ? 'allow' : 'deny', text: asked.text });
+        await this.shot(`mode-card-${asked.mode}`);
         if (want === 'allow' || want === 'deny') {
           this.log(`  mode card -> ${want} (${asked.mode})`);
         } else {

@@ -238,10 +238,17 @@ const REAL = process.env['PLATO_FIELD_REAL'] === '1';
 let stub = null;
 if (REAL) {
   say('real-model mode — no scripted model; a real provider answers');
-  // The founder's key file lives in the REAL home, which a skills run replaces.
-  process.env['PLATO_FIELD_KEY_FILE'] =
-    process.env['PLATO_FIELD_KEY_FILE'] ?? `${REAL_HOME}/Desktop/demo-creds.rtf`;
-  say(`key will be read from ${process.env['PLATO_FIELD_KEY_FILE']} at run time (never copied)`);
+  // Default: the login Keychain entry the CLI uses (service `plato`, account
+  // `deepseek`). A file is an explicit opt-in through PLATO_FIELD_KEY_FILE and
+  // is never a default — the Desktop demo-creds file must not be read unless it
+  // is named here. The key is read inside the test process at run time, typed
+  // into Plato's dialog, and never printed, logged or teed.
+  const keyFile = process.env['PLATO_FIELD_KEY_FILE'];
+  if (keyFile !== undefined && keyFile.length > 0) {
+    say(`key will be read from PLATO_FIELD_KEY_FILE (${keyFile}) at run time (never printed)`);
+  } else {
+    say('key will be read from the login Keychain (service "plato", account "deepseek") at run time (never printed)');
+  }
 } else {
   say('starting the scripted model');
   stub = spawn('node', [resolve(ROOT, 'scripts', 'field', 'stub-model.mjs')], {

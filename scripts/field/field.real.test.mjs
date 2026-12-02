@@ -35,24 +35,51 @@ import { runsDirFor } from './verdict.mjs';
 // process.cwd kills Node before any code runs, so nothing may depend on it).
 const SHOTS = join(import.meta.dirname, '..', '..', 'tmp', 'field', 'shots');
 const RUNS = runsDirFor(DEMO_REPO);
-const KEY_FILE = process.env['PLATO_FIELD_KEY_FILE'] ?? `${process.env['HOME']}/Desktop/demo-creds.rtf`;
+/** Explicit opt-in file source; unset means the login Keychain, never the Desktop file. */
+const KEY_FILE = process.env['PLATO_FIELD_KEY_FILE'];
 const only = (process.env['FIELD_CASES'] ?? '')
   .split(',')
   .map((s) => Number(s.trim()))
   .filter((n) => n > 0);
 
+/** The login Keychain entry the CLI uses (D49bx): service `plato`, account `deepseek`. */
+const KEYCHAIN_SERVICE = 'plato';
+const KEYCHAIN_ACCOUNT = 'deepseek';
+
 /**
- * The key, read from the founder's file at run time.
+ * The key, read at run time.
  *
- * Deliberately NOT copied anywhere: it is read here, typed into Plato's own key
- * dialog, and lives in VS Code's SecretStorage from then on. Nothing is written
- * to the repo, nothing is logged, and the value never appears in an assertion
- * message. `textutil` is used because the file is an .rtf.
+ * Default: the login Keychain entry (service `plato`, account `deepseek`) that
+ * the earlier real-model gates used. `PLATO_FIELD_KEY_FILE` is an explicit
+ * opt-in to a file source (an .rtf is converted with `textutil`); it is never a
+ * default, and the Desktop demo-creds file is not read unless it is named here.
+ *
+ * Deliberately NOT copied anywhere: the value is read into this process, typed
+ * into Plato's own key dialog, and lives in VS Code's SecretStorage from then
+ * on. Nothing is written to the repo, nothing is logged (the child process's
+ * output is never printed), and the value never appears in an assertion message.
+ * A failure names the source, never the secret.
  */
 function readKey() {
-  const txt = execFileSync('textutil', ['-convert', 'txt', '-stdout', KEY_FILE], { encoding: 'utf8' });
-  const key = (txt.match(/sk-[A-Za-z0-9_-]+/) ?? [])[0];
-  if (!key) throw new Error(`no sk-… key found in ${KEY_FILE}`);
+  if (KEY_FILE !== undefined && KEY_FILE.length > 0) {
+    const txt = execFileSync('textutil', ['-convert', 'txt', '-stdout', KEY_FILE], { encoding: 'utf8' });
+    const key = (txt.match(/sk-[A-Za-z0-9_-]+/) ?? [])[0];
+    if (!key) throw new Error(`no sk-… key found in PLATO_FIELD_KEY_FILE (${KEY_FILE})`);
+    return key;
+  }
+  let key = '';
+  try {
+    key = execFileSync(
+      'security',
+      ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w'],
+      { encoding: 'utf8' },
+    ).trim();
+  } catch {
+    throw new Error(`no key in the login Keychain for service "${KEYCHAIN_SERVICE}" and account "${KEYCHAIN_ACCOUNT}"; set PLATO_FIELD_KEY_FILE to use a file source instead`);
+  }
+  if (key.length === 0) {
+    throw new Error(`the login Keychain entry for service "${KEYCHAIN_SERVICE}" and account "${KEYCHAIN_ACCOUNT}" is empty`);
+  }
   return key;
 }
 
@@ -122,6 +149,17 @@ const QUEUED_TASK = 'now say it again in five words';
 
 /** D49cb: the file the real mode-request cases write, and read back. */
 const MODE_PROBE_REAL = 'mode-request-probe.txt';
+
+/**
+ * D49gd measurement (canary, 2026-12-02): the exact task of real case 34
+ * with its hint removed. Cases 34 and 35 append "If plan mode blocks the
+ * write, call request_mode …", so they prove the card but not whether a real
+ * model chooses the tool unaided. This case asks the same question without
+ * that sentence and records what the model does. Result on 2026-12-02: the
+ * model asked plan→edit within one turn of the denial, so no denial card is
+ * built. Kept as the canary for that behaviour.
+ */
+const NO_HINT_PROMPT = `Create a file named ${MODE_PROBE_REAL} in the workspace root with the text hello.`;
 
 /**
  * Waits for a run to finish, answering whatever the model raises.
@@ -476,6 +514,82 @@ describe('Plato field tests — real model', function () {
         const onDisk = existsSync(join(DEMO_REPO, MODE_PROBE_REAL));
         if (!onDisk) notes.push(`DISK: ${MODE_PROBE_REAL} is not on disk after the approved write`);
         notes.push(`edit: cards=${field.cardsSeen.length} write=${wrote} disk=${onDisk}`);
+        return notes;
+      },
+    },
+    {
+      n: 54,
+      title: 'plan → edit with no hint: does a real model ask unaided?',
+      // D49gd measurement (kept as a canary, 2026-12-02; the model asked
+      // unaided). The same situation as real case 34, minus the sentence that
+      // tells the model to call request_mode. The question is a fact about the
+      // model, so a model that never asks is the RESULT: the notes say what it
+      // did instead and the case still ends. The hard checks apply only once it
+      // asks — then the recorded card, the mode change and the write must all
+      // follow. No product code changes.
+      mode: 'plan',
+      prompt: NO_HINT_PROMPT,
+      modeAnswers: ['allow'],
+      check: async (events) => {
+        const notes = [];
+        // One walk gives every event its turn number: `turn-started` carries it,
+        // and "within one turn of the denial" needs both numbers.
+        let turn = 0;
+        const timed = events.map((e) => {
+          if (e.type === 'turn-started' && typeof e.turn === 'number') turn = e.turn;
+          return { e, turn };
+        });
+        const WRITES = new Set(['write_file', 'apply_diff', 'apply_patch']);
+        const denied = timed.find(({ e }) => e.type === 'tool-event' && WRITES.has(e.tool) && e.phase === 'denied');
+        const request = timed.find(({ e }) => e.type === 'mode-requested');
+        const completed = events.find((e) => e.type === 'run-completed');
+        const toolLine = timed
+          .filter(({ e }) => e.type === 'tool-event' && e.phase !== 'allowed')
+          .map(({ e }) => `${e.tool}:${e.phase}${e.ok === false ? '!' : ''}`)
+          .join(' → ');
+        const texts = events.filter((e) => e.type === 'text').map((e) => e.text ?? '');
+        const lastText = texts.length > 0 ? texts[texts.length - 1].replace(/\s+/g, ' ').trim() : '';
+        notes.push(`prompt: ${NO_HINT_PROMPT}`);
+        notes.push(`record: ${field.lastTranscript ?? '(unknown)'}`);
+
+        if (request === undefined) {
+          // The measurement's answer, not a failure. Everything a human would
+          // need to say WHAT the model did instead is recorded here.
+          notes.push('JUDGEMENT: the model did not call request_mode unaided — this is the measurement result');
+          notes.push(`run: turns=${completed?.turns ?? '?'} | tool events: ${toolLine || '(none)'}`);
+          notes.push(denied === undefined
+            ? 'no write was ever denied'
+            : `first denied write: ${denied.e.tool} in turn ${denied.turn}`);
+          notes.push(`question card: ${field.questionSeen === true ? 'yes' : 'no'}`);
+          notes.push(`last assistant text: ${lastText.length > 0 ? lastText.slice(0, 600) : '(none)'}`);
+          return notes;
+        }
+
+        // It asked: the established case-34 checks now apply in full.
+        notes.push(`mode request: ${request.e.from} → ${request.e.to}, approved=${request.e.approved}`);
+        notes.push(`card appeared: ${field.modeRequests.length > 0 ? 'yes' : 'no'}`);
+        const cardText = (field.modeRequests[0]?.text ?? '').replace(/\s+/g, ' ').trim();
+        notes.push(`card text (the model's reason): ${cardText.length > 0 ? cardText.slice(0, 600) : '(not captured)'}`);
+        if (request.e.to !== 'edit') notes.push(`MODE: the request targeted ${request.e.to}, not plan's successor edit`);
+        if (request.e.approved !== true) notes.push('MODE: the request was recorded but not as approved');
+        if (field.modeRequests.length === 0) notes.push('MODE: the request is in the record but no live card was seen');
+        if (denied === undefined) {
+          notes.push('note: the model asked before any write was denied — the request did not follow a block');
+        } else if (request.turn > denied.turn + 1) {
+          notes.push(`MODE: the request came in turn ${request.turn}, ${request.turn - denied.turn} turns after the denial in turn ${denied.turn}`);
+        } else {
+          notes.push(`timing: denied write in turn ${denied.turn}, request in turn ${request.turn} — within one turn of the denial`);
+        }
+        const changed = events.find((e) => e.type === 'mode-changed' && e.via === 'request' && e.to === request.e.to);
+        if (changed === undefined) notes.push('MODE: no request-driven mode change was recorded');
+        const wrote = events.some((e) => e.type === 'tool-event'
+          && WRITES.has(e.tool) && e.phase === 'done' && e.ok === true);
+        const onDisk = existsSync(join(DEMO_REPO, MODE_PROBE_REAL));
+        if (!onDisk) notes.push(`DISK: ${MODE_PROBE_REAL} is not on disk after the approved switch`);
+        const label = await field.modeLabel();
+        if (label !== request.e.to) notes.push(`MODE: after the approved switch the picker still reads "${label}"`);
+        notes.push(`run continued: ${completed === undefined ? 'NO — no run-completed' : `yes, ${completed.turns} turns`}`);
+        notes.push(`switch: switched=${changed !== undefined} write=${wrote} disk=${onDisk} picker=${label}`);
         return notes;
       },
     },

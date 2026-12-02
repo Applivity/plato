@@ -129,8 +129,8 @@ A shell block that would change files gets the mode card at invocation:
 - on cancel, one sentence and no run.
 
 For a model tool call that plan denies, the existing `request_mode` path stands.
-A card on the first denied call is added only if the unaided measurement fails;
-if the model asks by itself, no denial card is built. An approved switch
+The unaided measurement passed on 2026-12-02 — the model asked plan→edit within
+one turn of the denial — so no denial card is built. An approved switch
 persists, exactly as every other mode switch does.
 
 ### 5.4 The `shell` field — deferred 2026-12-02
