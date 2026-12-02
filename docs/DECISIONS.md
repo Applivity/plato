@@ -9796,3 +9796,65 @@ its header before any pixels are read.**
   D49fx's open item: resize-before-send is built, and the flat estimate no
   longer undercounts a 4K image; five images still replay, and ACP images stay
   open.
+
+## An image is upright in every format that can carry orientation, and a cut-off file is refused (2026-12-02)
+
+**D49gb — A PNG or WebP is turned upright from its EXIF orientation before the
+long edge is measured, a JPEG whose marker stream has no end is refused on its
+source bytes, and a GIF loses only its comment and its XMP block.**
+
+- **Orientation is applied before the resize, in all three formats.** A PNG
+  `eXIf` chunk and a WebP `EXIF` chunk are read with the same TIFF reader as
+  a JPEG's APP1, and an orientation of **2–8** turns the pixels so the long
+  edge is measured on the upright picture. This matters beyond neatness: a
+  4000 x 3000 photo tagged 6 is shown as 3000 x 4000, so its long edge is
+  4000 and it must shrink to 2,000; measuring the stored 3000 would let it
+  through untouched and send an image twice the intended height. Orientation
+  **1**, an absent tag, or a tag the reader cannot parse keeps the path it
+  took before this round. The JPEG decoder still applies its own orientation,
+  so only PNG and WebP come to the new pixel step.
+- **A rotated image re-encodes, because the pixels changed.** A rotated PNG
+  is encoded as PNG, which adds no compression loss; a rotated WebP is
+  encoded at quality **80**, the round's WebP setting. The
+  existing rule is otherwise unchanged: a file at or under 2,000 px with no
+  rotation is still stripped at the container level and its compressed data
+  copied, so a clean file is byte-identical.
+- **A JPEG with no end marker is refused, on the source bytes.** A download
+  cut off inside a scan, or a file whose marker stream never reaches EOI,
+  still decodes far enough that libjpeg conceals the damage and returns
+  pixels, so the validation decode cannot catch it. A marker walk now runs on
+  every JPEG before any decode: SOI first, in-bounds segment lengths, at least
+  one SOS, scan data skipped past stuffing and restart markers, several SOS
+  allowed for a progressive file, and **EOI required**. The refusal is "this
+  JPEG is incomplete; the file is cut off — download or copy it again".
+  Bytes after EOI are accepted, because a trailing newline or appended data
+  is not corruption. The walk rejects a nested SOI, a restart marker outside a
+  scan and an impossible segment length, and it accepts TEM and fill bytes.
+- **libjpeg still conceals damage inside a structurally complete file.**
+  That limit does not change: a file with every marker in place but damaged
+  entropy-coded data is sent unchanged rather than refused, because no decode
+  can report it. The new check closes the truncation class only, and the
+  notes say so in that shape.
+- **A GIF loses only its comment and its XMP block.** The GIF block walk drops
+  the Comment Extension and the XMP Application Extension and copies every
+  other block byte-for-byte — the logical screen descriptor, both colour
+  tables, graphic-control extensions (frame timing), the NETSCAPE loop
+  extension, image descriptors and LZW data. A GIF is still never resized and
+  never decoded. A stream that does not parse cleanly — no trailer, trailing
+  bytes, a short block, an unknown introducer — passes through untouched,
+  because a corrupt attachment is worse than a larger one. The one visible
+  consequence is that the stripped file is what is stored and sent, so a GIF
+  keeps its animation but not any text held in its comment block.
+- **What this round does not change.** A 16-bit PNG still loses precision
+  when it is re-encoded, and now a rotated one is re-encoded too; an
+  untouched one keeps its bytes. ACP images remain their own open ticket.
+- **The evidence.** Core **1,196 passed, 1 skipped**; CLI **459 passed**. An
+  independent 17-check run by Bossman compared the exact rotated pixels for
+  orientations 6 and 8 (the core suite pins all eight codes), a real WebP
+  fixture, both JPEG refusals, and a GIF's block equality. A corpus of **265**
+  real JPEG files found **0** without EOI, so the new refusal does not reject
+  ordinary photographs. **Field case 51 passed on the packaged 0.31.17 in a
+  real window:** a 200x100 PNG tagged orientation 6 was stored and sent as
+  100x200, the hover preview named the normalised 658 B, a cut-off JPEG drew
+  its sentence at attach with no run started, and the screenshots show a tall
+  thumbnail for a wide source.
