@@ -38,7 +38,7 @@ export const SKILL_HOST_ID = 'editor' as const;
  * `hostVersion`; a test asserts it equals `package.json`, so a release cannot
  * silently compare against a stale string (S-E3b).
  */
-export const EDITOR_VERSION = '0.31.19';
+export const EDITOR_VERSION = '0.31.20';
 
 /** The host's own command names; a built-in wins the bare name (S-D4, S-F2). */
 export function builtinCommandNames(): string[] {

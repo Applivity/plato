@@ -231,8 +231,14 @@ export const settings = {
  * Safe to call more than once against the same state directory: each call is a
  * fresh activation (a reload), and the restore it waits for is the one THIS
  * host posted — an earlier host's restore must not satisfy the wait.
+ *
+ * `beforeReady(from)` runs after activation and BEFORE the page says it is
+ * ready. It is how a test holds a background load (the skills catalog) ahead
+ * of `ready`, so the ordering between the restore and a card posted from the
+ * ready handler can be observed. `from` is the first post index of this
+ * activation.
  */
-export async function startHost() {
+export async function startHost(options = {}) {
   const from = posts.length;
   const host = start({
     root: ROOT,
@@ -242,6 +248,7 @@ export async function startHost() {
     transport,
   });
   await host.execute('plato.openChat');
+  if (typeof options.beforeReady === 'function') await options.beforeReady(from);
   host.receive({ type: 'ready' });
   await waitPost((m) => m.type === 'restore', 'restore', from);
   return host;

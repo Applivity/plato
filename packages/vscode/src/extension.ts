@@ -1564,6 +1564,14 @@ class ChatHost {
   private readonly skillsReady: Promise<void>;
   /** The source question this launch is showing, until it is answered. */
   private skillsOffer: SourceView | null = null;
+  /**
+   * 2026-12-02: the offer is recorded in the ledger only once the card has
+   * actually been posted. A panel that closes before drawing leaves the source
+   * unanswered with no `offeredAt`, so the next launch asks again (S-H2).
+   */
+  private skillsOfferRecorded = false;
+  /** The in-flight ledger write, so an answer cannot race it. */
+  private skillsOfferRecord: Promise<void> | null = null;
   /** True once the page has asked for the log; the card waits for it. */
   private pageReady = false;
   /** The `/skills` page as the webview holds it, so an answer can be matched. */
@@ -2764,11 +2772,12 @@ class ChatHost {
           const decorated = this.pageLog();
           this.postModelState();
           void this.postSlashMeta();
-          // The skills question waits for the panel, then draws at the end of
-          // the transcript (S-H.2). `pageReady` lets a load that finished first
-          // post it without racing the restore below.
+          // The skills question waits for the panel (S-H.2). `pageReady` lets
+          // a load that finished after this point post it; a load that
+          // finished BEFORE it posts from here, and only after the restore —
+          // the restore re-renders the log, so a card drawn before it would be
+          // erased.
           this.pageReady = true;
-          void this.postSkillsCard();
           // Limits (2026-11-30): the numbers the composer's hint states. Sent
           // from here so the page only formats them — no second copy of a
           // limit, in the page or anywhere else.
@@ -2807,6 +2816,9 @@ class ChatHost {
             queue: this.queue.map((q) => q.text),
             queueHeld: this.queueHeld,
           });
+          // After the restore, never before it: the restore clears and rebuilds
+          // the transcript, so this is the first moment a card survives.
+          void this.postSkillsCard();
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -4281,13 +4293,9 @@ class ChatHost {
     const offer = catalog.offer;
     if (offer === null) return;
     this.skillsOffer = offer;
-    // S-H2: the question is recorded as put before it is drawn, so an answer
-    // and the record of the offer cannot race over the same ledger.
-    try {
-      await markOfferShown(input, { scope: offer.scope, source: offer.source });
-    } catch {
-      // A ledger that cannot be written does not hide the question.
-    }
+    // The ledger is not touched here: `postSkillsCard` records the offer only
+    // after the card is on the page. A panel that closes first stays
+    // unanswered, which is the rule S-H2 describes.
     this.postSkillsCard();
   }
 
@@ -4300,10 +4308,25 @@ class ChatHost {
       type: 'skills-card',
       ...skillsCardModel(state.catalog, offer),
     });
+    // S-H2: record the offer only now that it is actually on the page. The
+    // write is kept so an early click waits for it instead of writing a
+    // decision the offer record would overwrite.
+    if (!this.skillsOfferRecorded) {
+      this.skillsOfferRecorded = true;
+      this.skillsOfferRecord = markOfferShown(state.input, {
+        scope: offer.scope,
+        source: offer.source,
+      }).catch(() => {
+        // A ledger that cannot be written does not hide the question.
+      });
+    }
   }
 
   /** The card's three answers (S-H.2, S-H.4). Only two are consent. */
   private async answerSkillsOffer(value: unknown): Promise<void> {
+    // The offer record is a read-modify-write over the ledger; finishing it
+    // first means a fast click cannot have its decision overwritten.
+    await this.skillsOfferRecord;
     const state = this.skillsState;
     const offer = this.skillsOffer;
     this.skillsOffer = null;

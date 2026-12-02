@@ -62,6 +62,18 @@ const projectSkill = [
 
 const digestOf = (buf) => createHash('sha256').update(buf).digest('hex');
 const ledger = () => JSON.parse(readFileSync(join(PLATO_HOME, 'skills-state.json'), 'utf8'));
+/** The offer is recorded just after the card is posted; wait for the write. */
+async function waitForOffer(ms = 3000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (existsSync(join(PLATO_HOME, 'skills-state.json'))) {
+      const state = ledger();
+      if (state.home.sources.claude?.offeredAt !== undefined) return state;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.fail('the ledger never recorded the offer');
+}
 const waitFor = (predicate, label, from, ms = 60_000) =>
   waitPost(predicate, label, from, ms);
 
@@ -88,7 +100,7 @@ try {
   assert.equal(card.footer, 'Plato copies the skills; it never runs them from that folder.');
   assert.equal(card.more, '1 more folder is waiting. /skills shows them.');
   {
-    const state = ledger();
+    const state = await waitForOffer();
     assert.equal(state.home.sources.claude.decision, undefined, 'unanswered is not a decision');
     assert.ok(state.home.sources.claude.offeredAt, 'the offer is recorded when it appears');
     assert.equal(

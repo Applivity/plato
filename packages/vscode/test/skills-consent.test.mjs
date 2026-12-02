@@ -28,6 +28,15 @@ const skill = (name) =>
     '\n',
   );
 const ledger = () => JSON.parse(readFileSync(LEDGER, 'utf8'));
+/** The re-offer is recorded just after the card is posted; wait for the write. */
+async function waitUntil(predicate, label, ms = 3000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.fail(label);
+}
 const editLedger = (fn) => {
   const state = ledger();
   fn(state);
@@ -84,8 +93,11 @@ try {
     assert.equal(card.body, '~/.claude/skills holds 1 skill. Import a copy into ~/.plato/skills?');
     assert.equal(card.importLabel, 'Import 1 skill');
     assert.equal(card.updated, 'Plato was updated since this question first appeared.');
+    await waitUntil(
+      () => ledger().home.sources.claude.lastVersion.editor !== '0.0.1',
+      'the ledger did not record the current version after the card was posted',
+    );
     assert.equal(ledger().home.sources.claude.lastVersion.editor.startsWith('0.'), true);
-    assert.notEqual(ledger().home.sources.claude.lastVersion.editor, '0.0.1', 'the entry is current again');
     // 3. Not now.
     h.receive({ type: 'skills-answer', value: 'decline', scope: 'home', source: 'claude' });
     const line = await waitFor(
