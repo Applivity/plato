@@ -4486,11 +4486,18 @@ describe('Plato field tests — real VS Code', function () {
       await field.shot('case-53-version-reoffer');
       await field.answerSkillsCard('dismiss');
 
-      // 6: a switch from editor to cli is not a version change. The editor
-      // entry is current; a cli entry at another version must not fire, and the
-      // page-visit clause is cleared so only the host rule is under test.
+      // 6: a switch from editor to cli is not a version change. Keep the
+      // editor entry at the version the HOST recorded when it drew the card —
+      // never a literal, or the next release makes a current entry look stale
+      // and the test fails for the harness's own reason — and add a cli entry
+      // at another version. Clear the page-visit clause so only the host rule
+      // is under test.
       ledger = readSkillsLedger();
-      claudeState(ledger).lastVersion = { editor: '0.31.19', cli: '0.5.16' };
+      const installedVersion = claudeState(ledger).lastVersion?.editor;
+      if (installedVersion === undefined) {
+        throw new Error('LEDGER: the host recorded no editor version for the card it drew');
+      }
+      claudeState(ledger).lastVersion = { editor: installedVersion, cli: '0.5.16' };
       delete claudeState(ledger).openedAt;
       saveSkillsLedger(ledger);
       await relaunch('other host id');
