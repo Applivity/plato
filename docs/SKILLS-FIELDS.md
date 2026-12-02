@@ -1,0 +1,144 @@
+# Skill frontmatter fields and the open phase-2 options
+
+Internal reference, written 2026-12-02. It records a founder briefing on the
+skill fields and the options for the next phase. It records no decision. Each
+open question below is marked **decision pending** and carries a recommendation.
+
+The measurements come from the 594-skill corpus run in section J of the build
+spec at `plato-artifacts/RND-skills-build-spec-20261202.md` (a sibling of this
+repository). A value that is not in that section is marked unmeasured.
+
+## 1. What a skill is
+
+A skill is a folder that holds a file named `SKILL.md`. The file has two parts:
+a header (the YAML frontmatter between `---` lines) and a body.
+
+The header holds a name, a description and optional extra fields. The model sees
+only the name and the description until the skill is used. The body enters the
+conversation only when the person types `/name` or the model loads the skill. An
+idle skill is therefore cheap: it costs its description, not its body.
+
+## 2. The fields
+
+"Measured use" counts a field once for each skill that has it in its header,
+over the 594 candidates. "Plato today" is phase 1.
+
+| Field | What it does in Claude | Measured use | Plato today |
+|---|---|---:|---|
+| `allowed-tools` | Tools Claude may use without asking for the turn that invokes the skill. | 23 | Preserved and ignored; the skill's card names it in one line. |
+| `disallowed-tools` | Tools removed from Claude's pool while the skill is active. | 6 | Preserved and ignored. |
+| `tools` | No documented meaning in Claude, which ignores a field it does not know; other agent products use it for the same idea as `allowed-tools`. | 2 | Preserved and ignored. |
+| `hooks` | Hook definitions keyed by event, such as `PreToolUse`. | 1 | Preserved and ignored; Plato has no hook system. |
+| `context` | `fork` runs the skill in a forked subagent. | 1 | Preserved and ignored; Plato has one worker. |
+| `model` | Model for the turn, or for the forked subagent. | 0 | Ignored; the session model stays. |
+| `effort` | Effort level for the turn, or for the forked subagent. | 0 | Ignored. |
+| `paths` | Glob patterns for files that activate the skill. | 0 | Ignored; a skill runs by name. |
+| `background` | With `context: fork`, wait for the result or run it in the background. | 0 | Ignored. |
+| `shell` | Shell for `!` commands: `bash` by default, or `powershell`. | 0 | Ignored; Plato picks the interpreter by platform. |
+
+`agent` belongs with `context`. It is not counted in section J, so its use is
+unmeasured.
+
+Two skills in the 594 are refused at import because they run inline shell
+commands in their text. The other 592 import.
+
+## 3. Observed values
+
+The values matter more than the counts, because they set the size of an
+implementation.
+
+`allowed-tools` is a permission mini-language, not a list of bare names.
+
+Values verified in a skill header:
+
+- `Bash(git:*)`, and the mixed form `Read Edit Bash(git:*) Bash(gh issue:*)
+  Bash(gh pr:*)` (make-repo-contribution);
+- a long list with `Bash(mkdir *)`, `Bash(cp *)` and
+  `Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py *)` (siege);
+- `shell(git:*)` (git-commit);
+- a YAML flow list of foreign MCP names, `['Azure MCP/documentation', ...]`
+  (azure-role-selector);
+- `ask_user, sql, fetch_copilot_cli_documentation` (copilot-cli-quickstart).
+
+Values that appear only in skill text or examples, not in a header:
+
+- `Bash(*)` and `Bash(npm:*)` (command-development, a skill that documents the
+  format);
+- `mcp__plugin_asana_asana__*` (mcp-integration, line 218, after its
+  frontmatter);
+- `gpt-4.1` and `Claude Sonnet 4`.
+
+A field written for this corpus must parse the pattern syntax, expand `${...}`,
+and accept names it does not know. An implementation that accepts bare names
+only would cover part of the real values and would look more complete than it
+is.
+
+`search/codebase` is a value of the `tools` field in the VS Code/Copilot
+format, not an `allowed-tools` value. `model` has no use in a header in the
+594.
+
+## 4. The modes, and the shell gate
+
+The three modes are in `packages/core/src/runtime/modes.ts`.
+
+- **plan** looks and does not touch. On macOS and Linux it allows a read-only
+  shell command (`git status`, `grep`) and denies a command that can change
+  anything. On Windows it denies every shell command.
+- **edit** changes the project and asks first. A write asks. A command asks
+  unless the read-only parser can prove it safe.
+- **auto** asks nothing.
+
+The read-only check is a bash parser. It can prove what `git status` does. It
+cannot prove what `cmd.exe` or PowerShell will do with the same text. That is
+why Windows plan denies every command, and why edit on Windows asks for every
+command.
+
+## 5. The open decisions
+
+### 5.1 What phase 2 covers — decision pending
+
+- **Narrow (recommended):** run inline shell blocks through the ordinary
+  approval card, honour `disallowed-tools` as subtraction, and close the
+  phase-1 debts recorded in docs/HANDOFF.md (the `/skills` page on reload, the
+  terminal's Update page action, the Visual Studio 2022 window).
+- **Add `allowed-tools`:** only with the card in 5.2.
+- **Add `hooks`:** in its own round, after shell blocks, because hooks reuse the
+  same command runner.
+
+### 5.2 `allowed-tools` semantics — decision pending
+
+- **Keep it ignored (recommended).** The person's mode and answers stay the only
+  authority. A skill that names the field still works, one interaction slower.
+- **Card-gated grant.** At invocation, one card shows the tools the skill asks
+  for, and the person answers it. If this is chosen, the safe rule is: the grant
+  may turn ask into allow only; it may never turn deny into allow; an unknown
+  tool name does nothing.
+- **Narrowing.** Use the field to remove tools. Not recommended: it gives a
+  field whose documented meaning is a grant a second, opposite meaning.
+
+### 5.3 Skill-sourced commands in plan — decision pending
+
+- **Keep the denial (recommended).** Plan refuses a mutating command, whoever
+  asked for it.
+- **Ask with a card.** A card in plan would let a mutating command run under
+  plan's name. The current design refuses that.
+- **Skip with a notice.** The command does not run, and the body says so. With
+  shell blocks the body would run with the command's output missing, which is a
+  half-run; that is why the denial is recommended.
+
+### 5.4 The `shell` field — decision pending
+
+Defer. Plato chooses the interpreter by platform today (`/bin/bash` on macOS and
+Linux, `cmd.exe` on Windows) and has no per-command choice. The field has 0
+measured uses. To honour it, the executor would need a shell choice for each
+command, which it does not have.
+
+## 6. The card design that follows
+
+One gate, not a second permission path. A skill's command goes through the
+approval card that already exists.
+
+- **edit:** the ordinary approval card carries one extra line that names the
+  skill the command came from.
+- **auto:** no card.
+- **plan:** the current denial.
