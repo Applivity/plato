@@ -18,7 +18,7 @@
  * own file, because the two hosts own different presentations. The sentences
  * are the specification's, so the two files must say the same words.
  */
-import { projectState, slashMenu } from '@applivity/plato-core';
+import { projectState, shellCountLine, slashMenu } from '@applivity/plato-core';
 import type {
   ImportSummary,
   SkillCatalog,
@@ -38,7 +38,7 @@ export const SKILL_HOST_ID = 'editor' as const;
  * `hostVersion`; a test asserts it equals `package.json`, so a release cannot
  * silently compare against a stale string (S-E3b).
  */
-export const EDITOR_VERSION = '0.31.21';
+export const EDITOR_VERSION = '0.31.22';
 
 /** The host's own command names; a built-in wins the bare name (S-D4, S-F2). */
 export function builtinCommandNames(): string[] {
@@ -324,6 +324,10 @@ export function buildSkillsPage(
     lines.push(
       `${skill.typed} — ${skill.source} · ${skill.scope === 'home' ? 'home' : 'this project'} — ${state}`,
     );
+    // Phase 2 (D49gd): a skill that runs commands says so where its state is
+    // read. The sentence is core's, so both hosts say the same words.
+    const shell = shellCountLine(skill.shellCount);
+    if (shell !== null) lines.push(`  ${shell}`);
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
       typed: skill.typed,

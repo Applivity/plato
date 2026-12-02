@@ -162,12 +162,23 @@ import {
   removeSkillCopy,
   removeSkillSource,
   updateSkillCopy,
-  expandSkillBody,
+  expandSkillBodyWithShell,
   SKILL_BODY_MAX_CHARS,
   userInvocableMessage,
   SkillRuntime,
+  // Phase 2 (D49gd): a skill body may hold shell blocks. The host runs each
+  // command through the same decision, card and executor the model's shell
+  // tool uses; core owns the block scan and the pinned sentences.
+  executeTool,
+  buildApprovalPreview,
+  decideWithArgs,
+  SkillShellError,
+  SkillShellBlockedError,
+  SKILL_SHELL_DECLINED,
 } from '@applivity/plato-core';
 import type {
+  NamedSkill,
+  ShellCommandOutcome,
   SkillCatalog,
   SkillChange,
   SkillLoaderInput,
@@ -4583,6 +4594,9 @@ class ChatHost {
       skills,
       ...(root === null ? {} : { projectDir: root }),
       sessionId: this.tabId,
+      // Phase 2 (D49gd): a loaded skill's shell blocks run through this host's
+      // ordinary decision, card and executor, never a private spawn.
+      runCommand: (request) => this.runSkillCommand(request.command),
     });
     // The counters start with the person's initial skill counted (S-C6.3).
     runtime.beginRun(initial);
@@ -4623,20 +4637,128 @@ class ChatHost {
       return { kind: 'refused' };
     }
     const args = space < 0 ? '' : trimmed.slice(space + 1).trim();
-    const expanded = expandSkillBody({
-      body: skill.body,
-      args,
-      names: skill.argumentsList,
-      skillDir: skill.dir,
-      ...(this.workspaceRoot() === null ? {} : { projectDir: this.workspaceRoot()! }),
-      sessionId: this.tabId,
-    });
+    const expanded = await this.expandTypedSkill(skill, args);
+    if (expanded.kind === 'refused') return { kind: 'refused' };
     return {
       kind: 'run',
       task: expanded.text,
       display: typedSkillLine(skill.typed, args),
       skill: { name: skill.typed, args },
     };
+  }
+
+  /**
+   * Expand a typed `/name args` line (phase 2, D49gd). A body with shell
+   * blocks runs each command through the host's same decision, approval card
+   * and executor as the model's shell tool; a body with none delegates to the
+   * plain expansion. A stopped skill shows core's pinned sentence and sends no
+   * body.
+   *
+   * Plan mode is checked BEFORE anything runs. The card names the actual
+   * command; approving switches to edit and retries, because nothing ran on
+   * the first attempt. This approval is the person's, not the model's, so it
+   * does not count against the model's three requests.
+   */
+  private async expandTypedSkill(
+    skill: NamedSkill,
+    args: string,
+  ): Promise<{ kind: 'text'; text: string } | { kind: 'refused' }> {
+    const root = this.workspaceRoot();
+    const expand = () =>
+      expandSkillBodyWithShell({
+        name: skill.typed,
+        body: skill.body,
+        args,
+        names: skill.argumentsList,
+        skillDir: skill.dir,
+        ...(root === null ? {} : { projectDir: root }),
+        sessionId: this.tabId,
+        maxChars: SKILL_BODY_MAX_CHARS,
+        beforeRun: (commands) => this.blockSkillInPlan(commands),
+        runCommand: (command) => this.runSkillCommand(command),
+      });
+    const attempt = async (): Promise<
+      { kind: 'text'; text: string } | { kind: 'refused' } | { kind: 'blocked'; command: string }
+    > => {
+      try {
+        return { kind: 'text', text: (await expand()).text };
+      } catch (error) {
+        if (error instanceof SkillShellBlockedError) {
+          return { kind: 'blocked', command: error.command };
+        }
+        if (error instanceof SkillShellError) {
+          this.send('error', error.sentence);
+          return { kind: 'refused' };
+        }
+        throw error;
+      }
+    };
+
+    const first = await attempt();
+    if (first.kind !== 'blocked') return first;
+    const approved = await this.askModeRequest({
+      mode: 'edit',
+      reason:
+        'The skill /' +
+        skill.typed +
+        ' needs to run a shell command that plan mode does not allow: ' +
+        first.command,
+    });
+    if (!approved) {
+      this.send('error', SKILL_SHELL_DECLINED);
+      return { kind: 'refused' };
+    }
+    this.applyMode('edit', 'request');
+    const second = await attempt();
+    // The gate cannot block again in edit, but a declined card, a failure or
+    // the final-text cap can still stop it, and those keep their own mark.
+    if (second.kind === 'blocked') {
+      this.send('error', SKILL_SHELL_DECLINED);
+      return { kind: 'refused' };
+    }
+    return second;
+  }
+
+  /** The plan gate: a command plan mode denies stops the skill before any run. */
+  private blockSkillInPlan(commands: readonly string[]): void {
+    if (this.mode !== 'plan') return;
+    const platform = process.platform;
+    for (const command of commands) {
+      if (decideWithArgs('shell', 'plan', { command }, platform) === 'deny') {
+        throw new SkillShellBlockedError(command);
+      }
+    }
+  }
+
+  /**
+   * Run one substituted skill command the way the model's shell tool would:
+   * the live mode decides, `edit` asks on the ordinary card, and the executor
+   * applies the secret and path checks. The session vault scrubs the output.
+   */
+  private async runSkillCommand(command: string): Promise<ShellCommandOutcome> {
+    const root = this.workspaceRoot();
+    if (root === null) return { kind: 'failed' };
+    const decision = decideWithArgs('shell', this.mode, { command }, process.platform);
+    if (decision === 'deny') return { kind: 'declined' };
+    if (decision === 'ask') {
+      const preview = await buildApprovalPreview(
+        root,
+        'shell',
+        { command },
+        undefined,
+        this.secretVault,
+      );
+      const allowed = await this.approve({
+        tool: 'shell',
+        args: { command },
+        preview,
+        runId: this.currentRunId,
+      });
+      if (!allowed) return { kind: 'declined' };
+    }
+    const outcome = await executeTool(root, 'shell', { command }, { vault: this.secretVault });
+    if (outcome.timeout === true) return { kind: 'timeout' };
+    return outcome.ok ? { kind: 'ok', output: outcome.output } : { kind: 'failed' };
   }
 
   /** Re-read the catalog and repost the menu rows (after any consent or edit). */
