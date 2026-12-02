@@ -4,9 +4,10 @@
  *
  * What it proves, with no VS Code, no provider key and no network:
  *   - / commands and completion:
- *     - slash-meta payload is sent on ready, containing all 5 canonical slash
- *       commands (compact, history, system-prompt, undo, queue) with labels,
- *       usage and blurbs; tool-words table is sent with it;
+ *     - slash-meta payload is sent on ready, containing all 6 slash commands
+ *       (the 5 built-ins compact, history, system-prompt, undo, queue, and the
+ *       editor's own /skills page) with labels, usage and blurbs; tool-words
+ *       table is sent with it;
  *     - /queue holds message and advances run; bare /queue gives guidance notice;
  *     - /compact mid-run requests compaction; idle folds conversation;
  *     - /system-prompt opens/creates PLATO.md in workspace root;
@@ -225,8 +226,8 @@ try {
   const cmdIds = slashMeta.commands.map((c) => c.id);
   assert.deepEqual(
     cmdIds.sort(),
-    ['compact', 'history', 'queue', 'system-prompt', 'undo'].sort(),
-    'all 5 canonical slash commands are published',
+    ['compact', 'history', 'queue', 'skills', 'system-prompt', 'undo'].sort(),
+    'all 6 slash commands are published',
   );
 
   for (const c of slashMeta.commands) {
