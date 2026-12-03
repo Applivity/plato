@@ -106,7 +106,7 @@ The narrow scope was chosen:
   mode (section 5.3);
 - the phase-1 debts: all three are closed — the terminal's Update page action
   and the Visual Studio 2022 window on 2026-12-02, and the `/skills` page on
-  reload in `de5422ef`.
+  reload in `f1170176`.
 
 `allowed-tools` is the next round (Box 2). `hooks` is the round after (Box 3);
 `context`, `agent`, `model`, `effort`, `paths`, `background` and the `shell`
