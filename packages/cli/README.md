@@ -315,14 +315,30 @@ change and shows that on `/skills`, and a change there does not affect what
 runs until you choose Update. `/skills` also shows every folder and every
 skill, with import, decline, enable, disable, update and remove.
 
-A skill whose text runs shell commands is not imported, because Plato does not
-run those yet. A field Plato does not use yet, such as `allowed-tools` or
-`hooks`, stays in the file and is named on the skill's card.
+A skill with shell commands now imports. Its commands run when you use the
+skill, under the same rules and cards as any other command. `/skills` says how
+many commands a skill runs.
+
+The mode decides. In plan, a read-only command runs. A command that would
+change files draws a card that names the skill and the command: choose Stay in
+plan or Switch to edit. If you switch to edit, the ordinary card asks before
+the command runs. On Windows, plan runs no shell command, so that card appears
+for every command. In edit, the ordinary card asks; in auto, the command runs
+with no card. If you decline a command, or it fails or runs too long, the skill
+stops and its text is not sent.
+
+`disallowed-tools` removes tools for the run. Either spelling works, so
+`web_fetch` and `WebFetch` name the same tool. The lists from every skill in a
+chain add up and last for the run. A list that would remove every tool is
+ignored, and the skill's card says so.
+
+A field Plato does not use yet, such as `allowed-tools`, `hooks`,
+`context: fork` or `agent`, stays in the file and is named on the skill's card.
 
 Type `/name` to run a skill, with arguments after it: `/grill-me the plan`.
 The model can also load a skill when the task calls for it. A skill's text is
-instructions to the model; Plato still asks before it changes files or runs
-commands.
+instructions to the model; its changes and commands follow your mode and
+approvals.
 
 The full-screen terminal carries skills; `plato --acp` does not yet.
 
