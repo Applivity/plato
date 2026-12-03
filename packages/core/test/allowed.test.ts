@@ -5,6 +5,7 @@ import {
   allowedForMessageLine,
   cardGrants,
   compiledGrants,
+  EVERY_SHELL_TOOLTIP,
   EVERY_SHELL_WARNING,
   GRANT_CARD_OPTIONS,
   GRANT_CARD_TITLE,
@@ -361,19 +362,22 @@ describe('the card filter and its copy (Box 2)', () => {
   it('warns when a whole-tool shell grant is present', () => {
     expect(hasWholeShellGrant(compile('allowed-tools: Bash(*)'))).toBe(true);
     expect(hasWholeShellGrant(compile('allowed-tools: Bash(git:*)'))).toBe(false);
-    expect(EVERY_SHELL_WARNING).toBe('⚠ This allows every command.');
+    expect(EVERY_SHELL_WARNING).toBe('This allows every command.');
+    expect(EVERY_SHELL_TOOLTIP).toBe(
+      'This skill is asking for every command, not a specific one.',
+    );
   });
 
   it('owns the exact user-facing copy hosts render', () => {
     const displays = ['Read', 'Edit', 'Bash(git:*)'];
     expect(GRANT_CARD_TITLE).toBe('Let this skill use these tools?');
-    expect(grantCardBody('demo', displays, false)).toBe(
+    expect(grantCardBody('demo', displays)).toBe(
       'The skill "demo" wants to use these tools without asking you each time:\n\n' +
         '  Read\n  Edit\n  Bash(git:*)',
     );
-    expect(grantCardBody('demo', ['Bash(*)'], true)).toBe(
-      'The skill "demo" wants to use these tools without asking you each time:\n\n' +
-        '  Bash(*)\n\n⚠ This allows every command.',
+    // The whole-shell caution is NOT in the body: the host draws it.
+    expect(grantCardBody('demo', ['Bash(*)'])).toBe(
+      'The skill "demo" wants to use these tools without asking you each time:\n\n  Bash(*)',
     );
     expect(GRANT_CARD_OPTIONS).toEqual([
       'Allow this time',

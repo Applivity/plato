@@ -302,8 +302,16 @@ export function hasWholeShellGrant(grants: readonly ToolGrant[]): boolean {
   return grants.some((grant) => grant.tool === 'shell' && grant.kind === 'whole');
 }
 
-/** The card's warning line for a whole-tool shell grant. */
-export const EVERY_SHELL_WARNING = '⚠ This allows every command.';
+/**
+ * The card's caution for a whole-tool shell grant. The sentence carries no
+ * glyph: the host draws the icon (CLI `⚠`, editors a sized caution icon) and
+ * attaches the tooltip (founder amendment 2026-12-03).
+ */
+export const EVERY_SHELL_WARNING = 'This allows every command.';
+
+/** The editor tooltip for that caution. */
+export const EVERY_SHELL_TOOLTIP =
+  'This skill is asking for every command, not a specific one.';
 
 /**
  * The exact user-facing copy for the grant card and the /skills rows (Box 2
@@ -327,22 +335,17 @@ export const GRANT_KEEP_ASKING = 'The skill will run. Plato will ask before usin
 export const GRANT_CONVERSATION_HEADING = 'Allowed for this session';
 
 /**
- * The card body: the intro line, a blank line, one pattern per line with two
- * leading spaces, and — only for a whole-shell grant — a blank line and the
- * warning. There is no plan line.
+ * The card body: the intro line, a blank line, and one pattern per line with
+ * two leading spaces. The whole-shell caution is the host's job — it renders
+ * the icon and the sentence from `EVERY_SHELL_WARNING` when `wholeShell` is
+ * true (founder amendment 2026-12-03). There is no plan line.
  */
-export function grantCardBody(
-  skill: string,
-  patterns: readonly string[],
-  wholeShell: boolean,
-): string {
-  const lines = [
+export function grantCardBody(skill: string, patterns: readonly string[]): string {
+  return [
     `The skill "${skill}" wants to use these tools without asking you each time:`,
     '',
     ...patterns.map((pattern) => `  ${pattern}`),
-  ];
-  if (wholeShell) lines.push('', EVERY_SHELL_WARNING);
-  return lines.join('\n');
+  ].join('\n');
 }
 
 /** After choosing the message scope: `Allowed this time: Read, Edit.` */
