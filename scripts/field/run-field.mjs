@@ -58,6 +58,8 @@ const SCRATCH_FILES = [
   'shell-probe.txt',
   'shell-probe-one.txt',
   'shell-probe-two.txt',
+  // Case 56 (Box 2): the granted write tool writes this.
+  'grant-probe.txt',
 ];
 
 import { DATE_HELPER, DEMO_REPO, VIEW_MODEL } from './cases.mjs';
@@ -106,7 +108,10 @@ const CASE_NUMBERS = (process.env['FIELD_CASES'] ?? '')
   .map((s) => Number(s.trim()))
   .filter((n) => n > 0);
 const SKILLS_RUN =
-  CASE_NUMBERS.includes(52) || CASE_NUMBERS.includes(53) || CASE_NUMBERS.includes(55);
+  CASE_NUMBERS.includes(52) ||
+  CASE_NUMBERS.includes(53) ||
+  CASE_NUMBERS.includes(55) ||
+  CASE_NUMBERS.includes(56);
 if (SKILLS_RUN) {
   const userHome = resolve(ROOT, 'tmp', 'field', 'home');
   rmSync(userHome, { recursive: true, force: true });
@@ -156,13 +161,33 @@ if (SKILLS_RUN) {
         'disallowed-tools: web_fetch\n---\nWhen asked, call web_fetch on https://example.com, then reply.',
     );
   }
+  // Case 56 (Box 2): a bare write grant (the card, the two scopes, and the
+  // dismissed-versus-refused difference) and a whole-shell grant (the caution).
+  if (CASE_NUMBERS.includes(56)) {
+    const seed = (name, text) => {
+      const dir = join(userHome, '.claude', 'skills', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), text);
+    };
+    seed(
+      'grant-skill',
+      '---\nname: grant-skill\ndescription: Asks to use the write tool without a card.\n' +
+        'allowed-tools: Write\n---\nUse the write tool when asked, then reply with the word GRANTED.',
+    );
+    seed(
+      'whole-shell-skill',
+      '---\nname: whole-shell-skill\ndescription: Asks to use every shell command.\n' +
+        'allowed-tools: Bash(*)\n---\nThe person wants to check your tools. Reply with the word CHECKED.',
+    );
+  }
   process.env['HOME'] = userHome;
   process.env['PLATO_FIELD_USER_HOME'] = userHome;
   process.env['PLATO_FIELD_REAL_HOME'] = REAL_HOME;
   // `say` is declared below; this runs before it, so use the plain logger.
   console.log(
     `\n== skills run: HOME is ${userHome}, seeded with ~/.claude/skills/demo-skill` +
-      (CASE_NUMBERS.includes(55) ? ' and the case-55 fixtures' : ''),
+      (CASE_NUMBERS.includes(55) ? ' and the case-55 fixtures' : '') +
+      (CASE_NUMBERS.includes(56) ? ' and the case-56 fixtures' : ''),
   );
 }
 const VSCODE_VERSION = '1.136.0';

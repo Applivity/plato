@@ -61,6 +61,15 @@ import { Field } from './driver.mjs';
 // The image round's own engine, from the built core: the case compares what the
 // window and the wire carry against what core says the normalised image is.
 import { normaliseImage } from '../../packages/core/dist/src/runtime/imageNormalise.js';
+// Box 2 (2026-12-03): the grant card's copy is core's, so case 56 asserts the
+// constants rather than repeating a sentence the founder may reword.
+import {
+  allowedForConversationLine,
+  allowedForMessageLine,
+  EVERY_SHELL_WARNING,
+  GRANT_KEEP_ASKING,
+  grantCardBody,
+} from '../../packages/core/dist/src/skills/allowed.js';
 import { runsDirFor, verdict } from './verdict.mjs';
 
 const STUB = `http://127.0.0.1:${process.env['PLATO_STUB_PORT'] ?? 4599}`;
@@ -4830,6 +4839,231 @@ describe('Plato field tests — real VS Code', function () {
       });
       console.log(
         '  case 55: import line, read-only, plan card/decline, approve→shell, edit per command, auto, failure, disallowed, model load — all as specified',
+      );
+    });
+  }
+
+  /**
+   * Case 56 (Box 2, 2026-12-03): `allowed-tools` is one card at load, in edit
+   * only, and it buys an `ask` -> `allow` for this run or this session. It
+   * proves the two scopes, that a dismissal is NOT a conversation refusal
+   * while "Ask every time" is, the whole-shell caution, and the model-loaded
+   * path (the card is drawn INSIDE the run and `waitRunEnd` answers it).
+   *
+   * Every claim is asserted against core's exported constants or the card's
+   * click targets — never a literal sentence, because the founder may reword
+   * the card without warning. Runs alone like 52/53/55: run-field seeds its
+   * HOME (demo-skill plus grant-skill and whole-shell-skill).
+   */
+  if (only.includes(56)) {
+    it('case 56 — allowed-tools: one card, two scopes, keep and dismiss differ', async () => {
+      if (process.env['PLATO_FIELD_USER_HOME'] === undefined) {
+        throw new Error('HARNESS: case 56 needs a skills run — FIELD_CASES=56 node scripts/field/run-field.mjs');
+      }
+      const flat = (text) => String(text).replace(/\s+/g, ' ').trim();
+      const waitForLog = async (text, timeoutMs = 15000) => {
+        const deadline = Date.now() + timeoutMs;
+        let log = await field.logText();
+        while (!log.includes(text) && Date.now() < deadline) {
+          await driver.sleep(200);
+          log = await field.logText();
+        }
+        return log;
+      };
+      const PROBE = join(DEMO_REPO, 'grant-probe.txt');
+      const writeStep = {
+        calls: [{ tool: 'write_file', args: { path: 'grant-probe.txt', content: 'GRANTED' } }],
+      };
+      const OPTIONS = 'message,conversation,keep';
+
+      // 1. Import the source. The launch card counts demo-skill and the two
+      //    case-56 fixtures.
+      if (!(await field.waitSkillsCard(30000))) {
+        throw new Error(`CARD: no consent card after launch\n${(await field.logText()).slice(-1200)}`);
+      }
+      const launch = await field.skillsCard();
+      const wantBody = '~/.claude/skills holds 3 skills. Import a copy into ~/.plato/skills?';
+      if (launch === null || launch.body !== wantBody) {
+        throw new Error(`CARD: body is "${launch?.body}", not "${wantBody}"`);
+      }
+      await field.answerSkillsCard('import');
+      if (!(await waitForLog('Imported 3 skills from ~/.claude/skills.')).includes('Imported 3 skills')) {
+        throw new Error('IMPORT: the import line did not appear');
+      }
+      await field.shot('case-56-card');
+      await field.setMode('edit');
+
+      // 2. Dismiss (the ×): the card is answered, the skill still runs, and the
+      //    write draws its own card because a dismissal grants nothing.
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([writeStep, { text: 'GRANTED' }]);
+      let before = new Set(field.transcripts());
+      await field.send('/grant-skill ');
+      if (!(await field.waitSkillsGrant(20000))) {
+        throw new Error(`GRANT: no card for the typed skill\n${(await field.logText()).slice(-1200)}`);
+      }
+      const first = await field.skillsGrant();
+      if (first === null) throw new Error('GRANT: the card disappeared before it could be read');
+      if (first.skill !== 'grant-skill') throw new Error(`GRANT: data-skill is "${first.skill}"`);
+      if (first.values.join(',') !== OPTIONS) {
+        throw new Error(`GRANT: the click targets are ${first.values.join(',')}, not ${OPTIONS}`);
+      }
+      if (!flat(first.text).includes(flat(grantCardBody('grant-skill', ['Write'])))) {
+        throw new Error(`GRANT: the card does not carry core's body\n${first.text}`);
+      }
+      await field.shot('case-56-grant-card');
+      await field.answerSkillsGrant('dismiss');
+      if ((await field.skillsGrant()) !== null) throw new Error('DISMISS: the card is still live');
+      await field.waitRunEnd(before, { tag: 'case 56 dismiss', timeoutMs: 60000, plan: ['deny'] });
+      if (existsSync(PROBE)) throw new Error('DISMISS: the write ran — a dismissal granted it');
+      if (!field.cardsSeen.some((c) => c.tag === 'case 56 dismiss' && c.tool === 'write_file')) {
+        throw new Error('DISMISS: the write did not draw its own approval card');
+      }
+      await field.shot('case-56-dismissed');
+
+      // 3. The dismissal is not a conversation refusal: the same chat asks
+      //    again. "Allow this time" then runs the write with NO card.
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([writeStep, { text: 'GRANTED' }]);
+      before = new Set(field.transcripts());
+      await field.send('/grant-skill ');
+      if (!(await field.waitSkillsGrant(20000))) {
+        throw new Error('MESSAGE: no card after a dismissal — it was treated as a refusal');
+      }
+      await field.answerSkillsGrant('message');
+      const msgLine = allowedForMessageLine(['Write']);
+      if (!(await waitForLog(msgLine)).includes(msgLine)) {
+        throw new Error(`MESSAGE: the line "${msgLine}" did not appear`);
+      }
+      await field.waitRunEnd(before, { tag: 'case 56 message', timeoutMs: 60000 });
+      if (!existsSync(PROBE)) throw new Error('MESSAGE: the granted write did not run');
+      if (field.cardsSeen.some((c) => c.tag === 'case 56 message')) {
+        throw new Error('MESSAGE: a tool card appeared under a message grant');
+      }
+      await field.shot('case-56-message');
+
+      // 4. "Allow for this session" does the same for this run.
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([writeStep, { text: 'GRANTED' }]);
+      before = new Set(field.transcripts());
+      await field.send('/grant-skill ');
+      if (!(await field.waitSkillsGrant(20000))) {
+        throw new Error('SESSION: no card for the second typed load');
+      }
+      await field.answerSkillsGrant('conversation');
+      const convLine = allowedForConversationLine(['Write']);
+      if (!(await waitForLog(convLine)).includes(convLine)) {
+        throw new Error(`SESSION: the line "${convLine}" did not appear`);
+      }
+      await field.waitRunEnd(before, { tag: 'case 56 session', timeoutMs: 60000 });
+      if (!existsSync(PROBE)) throw new Error('SESSION: the granted write did not run');
+      if (field.cardsSeen.some((c) => c.tag === 'case 56 session')) {
+        throw new Error('SESSION: a tool card appeared under a session grant');
+      }
+
+      // 5. The session grant stands for the NEXT run in the same chat: no card.
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([writeStep, { text: 'GRANTED' }]);
+      before = new Set(field.transcripts());
+      await field.send('/grant-skill ');
+      if (await field.waitSkillsGrant(4000)) {
+        throw new Error('NEXT RUN: the card was offered again after a session grant');
+      }
+      await field.waitRunEnd(before, { tag: 'case 56 next run', timeoutMs: 60000 });
+      if (field.grantSeen) throw new Error('NEXT RUN: a grant card was answered');
+      if (!existsSync(PROBE)) throw new Error('NEXT RUN: the granted write did not run');
+      if (field.cardsSeen.some((c) => c.tag === 'case 56 next run')) {
+        throw new Error('NEXT RUN: a tool card appeared');
+      }
+      await field.shot('case-56-next-run');
+
+      // 6. A whole-shell grant carries the caution; "Ask every time" is an
+      //    explicit refusal and IS remembered for the conversation.
+      await field.newChat();
+      await field.setMode('edit');
+      field.cardsSeen = [];
+      before = new Set(field.transcripts());
+      await setScript([{ text: 'CHECKED' }]);
+      await field.send('/whole-shell-skill ');
+      if (!(await field.waitSkillsGrant(20000))) {
+        throw new Error('WHOLE: no card for the whole-shell skill');
+      }
+      const whole = await field.skillsGrant();
+      if (whole === null) throw new Error('WHOLE: the card disappeared');
+      if (whole.skill !== 'whole-shell-skill') throw new Error(`WHOLE: data-skill is "${whole.skill}"`);
+      if (whole.values.join(',') !== OPTIONS) {
+        throw new Error(`WHOLE: the click targets are ${whole.values.join(',')}`);
+      }
+      if (!flat(whole.text).includes(flat(grantCardBody('whole-shell-skill', ['Bash(*)'])))) {
+        throw new Error(`WHOLE: the card does not carry core's body\n${whole.text}`);
+      }
+      if (!flat(whole.text).includes(flat(EVERY_SHELL_WARNING))) {
+        throw new Error(`WHOLE: the caution "${EVERY_SHELL_WARNING}" is not on the card\n${whole.text}`);
+      }
+      await field.shot('case-56-whole-shell');
+      await field.answerSkillsGrant('keep');
+      if (!(await waitForLog(GRANT_KEEP_ASKING)).includes(GRANT_KEEP_ASKING)) {
+        throw new Error(`KEEP: the line "${GRANT_KEEP_ASKING}" did not appear`);
+      }
+      await field.waitRunEnd(before, { tag: 'case 56 keep', timeoutMs: 60000 });
+
+      // The explicit refusal is remembered: the next run draws no card.
+      field.cardsSeen = [];
+      before = new Set(field.transcripts());
+      await setScript([{ text: 'CHECKED' }]);
+      await field.send('/whole-shell-skill ');
+      if (await field.waitSkillsGrant(4000)) {
+        throw new Error('KEEP: the card was offered again after "Ask every time"');
+      }
+      await field.waitRunEnd(before, { tag: 'case 56 keep remembered', timeoutMs: 60000 });
+      if (field.grantSeen) throw new Error('KEEP: a grant card was answered');
+      await field.shot('case-56-keep');
+
+      // 7. The model-loaded path: the card is drawn INSIDE the run and
+      //    `waitRunEnd` answers it from `grantAnswers`.
+      await field.newChat();
+      await field.setMode('edit');
+      rmSync(PROBE, { force: true });
+      field.cardsSeen = [];
+      await setScript([
+        { calls: [{ tool: 'skill', args: { name: 'grant-skill' } }] },
+        writeStep,
+        { text: 'GRANTED' },
+      ]);
+      before = new Set(field.transcripts());
+      await field.send('Load the skill named grant-skill with the skill tool, then follow it.');
+      await field.waitRunEnd(before, {
+        tag: 'case 56 model load',
+        timeoutMs: 120000,
+        grantAnswers: ['message'],
+      });
+      if (!field.grantSeen) throw new Error('MODEL: no grant card was answered during the run');
+      const modelAsk = field.grantRequests.find((r) => r.tag === 'case 56 model load');
+      if (modelAsk?.answer !== 'message' || modelAsk.requested !== true) {
+        throw new Error(`MODEL: the card answer is ${JSON.stringify(modelAsk)}`);
+      }
+      if (!existsSync(PROBE)) throw new Error('MODEL: the granted write did not run');
+      if (field.cardsSeen.some((c) => c.tag === 'case 56 model load')) {
+        throw new Error('MODEL: a tool card appeared under the run grant');
+      }
+      await field.shot('case-56-model-load');
+
+      MANIFEST.push({
+        case: 56,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'allowed-tools: one card, two scopes, and keep/dismiss differ',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log(
+        '  case 56: grant card, dismiss≠keep, message/session scopes, session lifetime, whole-shell caution, model load — all as specified',
       );
     });
   }

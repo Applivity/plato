@@ -720,6 +720,19 @@ export class Field {
         scope: (await skills[0].getAttribute('data-scope')) ?? '',
       };
     }
+    // 2026-12-03 (Box 2): the `allowed-tools` grant card, by class and the
+    // answered marker. It can be drawn OUTSIDE a run (a typed `/name`) or
+    // INSIDE one (a model-loaded skill), so both `waitSkillsGrant` and
+    // `waitRunEnd` know it. `data-skill` is the stable target, never a label.
+    const grants = await this.driver.findElements(By.css('.card.skills-grant:not(.answered)'));
+    if (grants.length > 0) {
+      const h = await grants[0].findElement(By.css('h3'));
+      return {
+        kind: 'grant',
+        heading: (await h.getText()).trim(),
+        skill: (await grants[0].getAttribute('data-skill')) ?? '',
+      };
+    }
     for (const h of await this.driver.findElements(By.css('div.card h3'))) {
       const text = (await h.getText()).trim();
       if (/^Plato has (a question|a few questions)$/.test(text)) {
@@ -822,6 +835,68 @@ export class Field {
       await this.clickElement(btn);
     }
     this.log(`  answered the skills card: ${which}`);
+    await this.driver.sleep(SETTLE_MS);
+  }
+
+  /** 2026-12-03 (Box 2): is the `allowed-tools` grant card on screen? */
+  async skillsGrantOpen() {
+    return (await this.cardKind()).kind === 'grant';
+  }
+
+  /**
+   * The live grant card's skill, click targets and text, or null.
+   *
+   * The values are read from the buttons' `data-value` — `message`,
+   * `conversation`, `keep` — so a case can assert the order and click by
+   * meaning; it never depends on a button label or a sentence.
+   */
+  async skillsGrant() {
+    const cards = await this.driver.findElements(By.css('.card.skills-grant'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) return null;
+    const buttons = await live.findElements(By.css('.actions button'));
+    const values = [];
+    for (const b of buttons) values.push((await b.getAttribute('data-value')) || '');
+    return {
+      skill: (await live.getAttribute('data-skill')) || '',
+      values,
+      text: (await live.getText()).trim(),
+    };
+  }
+
+  /** Wait for the grant card. It may be outside a run, so no run is needed. */
+  async waitSkillsGrant(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.skillsGrantOpen()) return true;
+      await this.driver.sleep(200);
+    }
+    return false;
+  }
+
+  /**
+   * Answer the grant card the way a person does: one of the three buttons, or
+   * the × (`dismiss`; Esc answers the same way). Every click is located INSIDE
+   * `.card.skills-grant`, so it can never hit another card.
+   */
+  async answerSkillsGrant(which) {
+    const cards = await this.driver.findElements(By.css('.card.skills-grant'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) throw new Error('no live grant card to answer');
+    if (which === 'dismiss') {
+      await this.clickElement(await live.findElement(By.css('.skills-close')));
+    } else {
+      await this.clickElement(await live.findElement(By.css(`.actions button[data-value="${which}"]`)));
+    }
+    this.log(`  answered the grant card: ${which}`);
     await this.driver.sleep(SETTLE_MS);
   }
 
@@ -2036,7 +2111,7 @@ export class Field {
    * recorded, denied, and the run allowed to finish. An array means click those
    * decisions in that order, one per card.
    */
-  async waitRunEnd(before, { plan = undefined, timeoutMs = 180000, tag = '', question = undefined, cancelOnQuestion = false, stuckStop = false, stuckGuidance = '', revealAnswer = undefined, modeAnswers = undefined, during = undefined } = {}) {
+  async waitRunEnd(before, { plan = undefined, timeoutMs = 180000, tag = '', question = undefined, cancelOnQuestion = false, stuckStop = false, stuckGuidance = '', revealAnswer = undefined, modeAnswers = undefined, grantAnswers = undefined, during = undefined } = {}) {
     const started = Date.now();
     let step = 0;
     let didDuring = false;
@@ -2045,10 +2120,13 @@ export class Field {
     let cancelled = false;
     let stuckCards = 0;
     let revealCards = 0;
+    let grantCards = 0;
     this.questionSeen = false;
     this.stuckSeen = false;
     this.revealSeen = false;
+    this.grantSeen = false;
     this.modeRequests = [];
+    this.grantRequests = [];
     this.lastWatch = null;
     this.watchLines = 0;
 
@@ -2143,6 +2221,31 @@ export class Field {
           this.log(`  UNEXPECTED mode card for ${asked.mode} — staying so the run can finish`);
         }
         await this.answerModeRequest(want === 'allow');
+      }
+
+      // 2026-12-03 (Box 2): a model-loaded skill asks for `allowed-tools` while
+      // the run is parked on the grant card. A declared case answers it from
+      // `grantAnswers`, in order; an UNDECLARED one gets `keep`, the answer
+      // that grants nothing — the same rule every other card here follows, and
+      // the reason the run never parks until the clock runs out.
+      if (
+        finished === null &&
+        grantCards < 5 &&
+        (await this.skillsGrantOpen())
+      ) {
+        grantCards += 1;
+        this.grantSeen = true;
+        const want = Array.isArray(grantAnswers)
+          ? grantAnswers[this.grantRequests.length]
+          : undefined;
+        const choice = want ?? 'keep';
+        this.grantRequests.push({ tag, answer: choice, requested: want !== undefined });
+        if (want === undefined) {
+          this.log(`  UNEXPECTED grant card — answering "${choice}" so the run can finish`);
+        } else {
+          this.log(`  grant card -> ${choice}`);
+        }
+        await this.answerSkillsGrant(choice);
       }
 
       // D49bc: the run is parked on a protected file Plato cannot mask. A
