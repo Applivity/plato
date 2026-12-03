@@ -303,30 +303,33 @@ export function hasWholeShellGrant(grants: readonly ToolGrant[]): boolean {
 }
 
 /** The card's warning line for a whole-tool shell grant. */
-export const EVERY_SHELL_WARNING = 'This allows every shell command.';
+export const EVERY_SHELL_WARNING = '⚠ This allows every command.';
 
 /**
  * The exact user-facing copy for the grant card and the /skills rows (Box 2
- * copy brief). Hosts render these strings; they must not invent their own.
+ * copy brief, settled by the founder 2026-12-03). Hosts render these strings;
+ * they must not invent their own. The user-facing word is "session", never
+ * "conversation" or "card".
  */
-export const GRANT_CARD_TITLE = 'Allow these tools without a card?';
+export const GRANT_CARD_TITLE = 'Let this skill use these tools?';
 
 /** The options, in order; the first is the default. */
 export const GRANT_CARD_OPTIONS = [
-  'Allow for this message',
-  'Allow for this conversation',
-  'Keep asking',
+  'Allow this time',
+  'Allow for this session',
+  'Ask every time',
 ] as const;
 
 /** Body after the person declines the card. */
-export const GRANT_KEEP_ASKING = 'The skill will run; Plato will ask before these tools run.';
+export const GRANT_KEEP_ASKING = 'The skill will run. Plato will ask before using these tools.';
 
-/** The /skills section heading for conversation-lifetime grants. */
-export const GRANT_CONVERSATION_HEADING = 'Allowed without a card in this conversation';
+/** The /skills section heading for session-lifetime grants. */
+export const GRANT_CONVERSATION_HEADING = 'Allowed for this session';
 
 /**
- * The card body: the intro line, one pattern per line, the whole-shell warning
- * when it applies, a blank line, then the plan sentence.
+ * The card body: the intro line, a blank line, one pattern per line with two
+ * leading spaces, and — only for a whole-shell grant — a blank line and the
+ * warning. There is no plan line.
  */
 export function grantCardBody(
   skill: string,
@@ -334,35 +337,40 @@ export function grantCardBody(
   wholeShell: boolean,
 ): string {
   const lines = [
-    `The skill "${skill}" asks to use these tools without asking you each time:`,
-    ...patterns,
+    `The skill "${skill}" wants to use these tools without asking you each time:`,
+    '',
+    ...patterns.map((pattern) => `  ${pattern}`),
   ];
-  if (wholeShell) lines.push(EVERY_SHELL_WARNING);
-  lines.push('', 'Plan mode still blocks changes.');
+  if (wholeShell) lines.push('', EVERY_SHELL_WARNING);
   return lines.join('\n');
 }
 
-/** After choosing the message scope: `Allowed for this message: Read, Edit.` */
+/** After choosing the message scope: `Allowed this time: Read, Edit.` */
 export function allowedForMessageLine(displays: readonly string[]): string {
-  return `Allowed for this message: ${displays.join(', ')}.`;
+  return `Allowed this time: ${displays.join(', ')}.`;
 }
 
-/** After choosing the conversation scope. */
+/** After choosing the session scope. */
 export function allowedForConversationLine(displays: readonly string[]): string {
-  return `Allowed for this conversation: ${displays.join(', ')}. Revoke this in /skills.`;
+  return `Allowed for this session: ${displays.join(', ')}. You can change this in /skills.`;
 }
 
 /** The `/skills` per-skill row. */
 export function skillsRowGrantLine(displays: readonly string[]): string {
-  return `Asks to run without a card: ${displays.join(', ')}.`;
+  return `Wants to use without asking: ${displays.join(', ')}.`;
 }
 
-/** One row in the conversation section: `<pattern> (from <skill>)`. */
+/** One row in the session section: `<pattern> (from <skill>)`. */
 export function grantStoreRow(pattern: string, skill: string): string {
   return `${pattern} (from ${skill})`;
 }
 
-/** After a revoke: `Asking again for: <patterns>.` */
+/** The /skills action label: `Ask again for <pattern>`. */
+export function grantAskAgainAction(pattern: string): string {
+  return `Ask again for ${pattern}`;
+}
+
+/** After a revoke: `Plato will ask before using <patterns> again.` */
 export function grantRevokedLine(displays: readonly string[]): string {
-  return `Asking again for: ${displays.join(', ')}.`;
+  return `Plato will ask before using ${displays.join(', ')} again.`;
 }

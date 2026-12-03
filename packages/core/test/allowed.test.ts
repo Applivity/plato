@@ -10,6 +10,7 @@ import {
   GRANT_CARD_TITLE,
   GRANT_CONVERSATION_HEADING,
   GRANT_KEEP_ASKING,
+  grantAskAgainAction,
   grantCardBody,
   grantCardDisplays,
   grantDisplays,
@@ -187,10 +188,10 @@ describe('allowed-tools parsing (Box 2)', () => {
   it('the count line is silent at zero and singular at one', () => {
     expect(allowedCountLine(0)).toBeNull();
     expect(allowedCountLine(1)).toBe(
-      'This skill asks to use 1 tool without an approval card.',
+      'This skill wants to use 1 tool without asking.',
     );
     expect(allowedCountLine(3)).toBe(
-      'This skill asks to use 3 tools without an approval card.',
+      'This skill wants to use 3 tools without asking.',
     );
   });
 });
@@ -360,43 +361,42 @@ describe('the card filter and its copy (Box 2)', () => {
   it('warns when a whole-tool shell grant is present', () => {
     expect(hasWholeShellGrant(compile('allowed-tools: Bash(*)'))).toBe(true);
     expect(hasWholeShellGrant(compile('allowed-tools: Bash(git:*)'))).toBe(false);
-    expect(EVERY_SHELL_WARNING).toBe('This allows every shell command.');
+    expect(EVERY_SHELL_WARNING).toBe('⚠ This allows every command.');
   });
 
   it('owns the exact user-facing copy hosts render', () => {
     const displays = ['Read', 'Edit', 'Bash(git:*)'];
-    expect(GRANT_CARD_TITLE).toBe('Allow these tools without a card?');
+    expect(GRANT_CARD_TITLE).toBe('Let this skill use these tools?');
     expect(grantCardBody('demo', displays, false)).toBe(
-      'The skill "demo" asks to use these tools without asking you each time:\n' +
-        'Read\nEdit\nBash(git:*)\n\nPlan mode still blocks changes.',
+      'The skill "demo" wants to use these tools without asking you each time:\n\n' +
+        '  Read\n  Edit\n  Bash(git:*)',
     );
     expect(grantCardBody('demo', ['Bash(*)'], true)).toBe(
-      'The skill "demo" asks to use these tools without asking you each time:\n' +
-        'Bash(*)\nThis allows every shell command.\n\nPlan mode still blocks changes.',
+      'The skill "demo" wants to use these tools without asking you each time:\n\n' +
+        '  Bash(*)\n\n⚠ This allows every command.',
     );
     expect(GRANT_CARD_OPTIONS).toEqual([
-      'Allow for this message',
-      'Allow for this conversation',
-      'Keep asking',
+      'Allow this time',
+      'Allow for this session',
+      'Ask every time',
     ]);
     expect(allowedForMessageLine(displays)).toBe(
-      'Allowed for this message: Read, Edit, Bash(git:*).',
+      'Allowed this time: Read, Edit, Bash(git:*).',
     );
     expect(allowedForConversationLine(displays)).toBe(
-      'Allowed for this conversation: Read, Edit, Bash(git:*). Revoke this in /skills.',
+      'Allowed for this session: Read, Edit, Bash(git:*). You can change this in /skills.',
     );
     expect(GRANT_KEEP_ASKING).toBe(
-      'The skill will run; Plato will ask before these tools run.',
+      'The skill will run. Plato will ask before using these tools.',
     );
     expect(skillsRowGrantLine(displays)).toBe(
-      'Asks to run without a card: Read, Edit, Bash(git:*).',
+      'Wants to use without asking: Read, Edit, Bash(git:*).',
     );
-    expect(GRANT_CONVERSATION_HEADING).toBe(
-      'Allowed without a card in this conversation',
-    );
+    expect(GRANT_CONVERSATION_HEADING).toBe('Allowed for this session');
     expect(grantStoreRow('Bash(git:*)', 'demo')).toBe('Bash(git:*) (from demo)');
+    expect(grantAskAgainAction('Bash(git:*)')).toBe('Ask again for Bash(git:*)');
     expect(grantRevokedLine(displays)).toBe(
-      'Asking again for: Read, Edit, Bash(git:*).',
+      'Plato will ask before using Read, Edit, Bash(git:*) again.',
     );
   });
 });

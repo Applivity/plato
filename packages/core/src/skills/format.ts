@@ -756,5 +756,5 @@ export function shellCountLine(count: number): string | null {
  */
 export function allowedCountLine(count: number): string | null {
   if (count <= 0) return null;
-  return `This skill asks to use ${count} tool${count === 1 ? '' : 's'} without an approval card.`;
+  return `This skill wants to use ${count} tool${count === 1 ? '' : 's'} without asking.`;
 }
