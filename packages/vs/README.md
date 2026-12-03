@@ -99,8 +99,15 @@ ignored, and the skill's card says so.
 The `/skills` page comes back after the tool window reloads. It is built from a
 fresh list, and your answers are kept.
 
-A field Plato does not use yet, such as `allowed-tools`, `hooks`,
-`context: fork` or `agent`, stays in the file and is named on the skill's card.
+`allowed-tools` is a grant. In edit, a skill that lists tools it may use without
+asking draws one card when it loads: Allow this time, Allow for this session, or
+Ask every time. Allow this time covers the run. Allow for this session is kept
+in memory and taken back on `/skills` with Ask again. An approval never turns a
+denial into an allow, and plan still blocks. A shell entry covers only a plain
+command; on Windows, shell grants do nothing.
+
+A field Plato does not use yet, such as `hooks`, `context: fork` or `agent`,
+stays in the file and is named on the skill's card.
 
 Type `/name` to run a skill, with arguments after it. The model can also load a
 skill when the task calls for it. A skill's text is instructions to the model;

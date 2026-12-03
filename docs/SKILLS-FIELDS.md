@@ -21,12 +21,12 @@ idle skill is therefore cheap: it costs its description, not its body.
 ## 2. The fields
 
 "Measured use" counts a field once for each skill that has it in its header,
-over the 594 candidates. "Plato today" is phase 1.
+over the 594 candidates. "Plato today" is the current build.
 
 | Field | What it does in Claude | Measured use | Plato today |
 |---|---|---:|---|
-| `allowed-tools` | Tools Claude may use without asking for the turn that invokes the skill. | 23 | Preserved and ignored; the skill's card names it in one line. |
-| `disallowed-tools` | Tools removed from Claude's pool while the skill is active. | 6 | Preserved and ignored. |
+| `allowed-tools` | Tools Claude may use without asking for the turn that invokes the skill. | 23 | Honoured as a card-gated grant in edit; run or session scope; ask→allow only; plan is never overridden. |
+| `disallowed-tools` | Tools removed from Claude's pool while the skill is active. | 6 | Honoured as subtraction; it lasts for the run. |
 | `tools` | No documented meaning in Claude, which ignores a field it does not know; other agent products use it for the same idea as `allowed-tools`. | 2 | Preserved and ignored. |
 | `hooks` | Hook definitions keyed by event, such as `PreToolUse`. | 1 | Preserved and ignored; Plato has no hook system. |
 | `context` | `fork` runs the skill in a forked subagent. | 1 | Preserved and ignored; Plato has one worker. |
@@ -39,9 +39,11 @@ over the 594 candidates. "Plato today" is phase 1.
 `agent` belongs with `context`. It is not counted in section J, so its use is
 unmeasured.
 
-Two skills in the 594 are refused at import because they run inline shell
-commands in their text. The other 592 import. Phase 2 stops refusing them and
-adds `disallowed-tools` as subtraction; the other rows stay as shown.
+Two skills in the 594 run inline shell commands in their text. Phase 1 refused
+them at import, and the other 592 imported. Box 1 imports and runs them through
+the ordinary approval card, and Box 2 honours `allowed-tools` as a card-gated
+grant. `hooks`, `context`, `agent`, `model`, `effort`, `paths`, `background`,
+`shell` and `tools` stay ignored.
 
 ## 3. Observed values
 
@@ -108,15 +110,24 @@ The narrow scope was chosen:
   and the Visual Studio 2022 window on 2026-12-02, and the `/skills` page on
   reload in `f1170176`.
 
-`allowed-tools` is the next round (Box 2). `hooks` is the round after (Box 3);
+`allowed-tools` is done (Box 2, 2026-12-03). `hooks` is Box 3;
 `context`, `agent`, `model`, `effort`, `paths`, `background` and the `shell`
 field follow.
 
-### 5.2 `allowed-tools` semantics — decided 2026-12-02: keep it ignored in phase 2
+### 5.2 `allowed-tools` semantics — decided 2026-12-03: honoured as a grant (Box 2)
 
-The card-gated grant is the next round (Box 2). It may turn ask into allow only,
-never deny into allow, and an unknown tool name does nothing. The narrowing
-option stays not recommended.
+`allowed-tools` is a card-gated grant, not ignored. In edit only, Plato draws
+one card at load, for a typed or a model-loaded skill, and asks a skill loaded
+earlier at the first edit moment after a mode switch. It may turn ask into
+allow only, never deny into allow; plan is never overridden, and
+`disallowed-tools` is subtracted first. The three options are "Allow this
+time", "Allow for this session" and "Ask every time", with the first as the
+default. A dismissal (Esc or close) stores no decline and is not offered again
+in that run; "Ask every time" stores a decline for that pattern set for the
+session. A session grant is in memory, is not saved, and is revoked from
+`/skills`; the user-facing word is "session". An unknown tool name, a non-Bash
+`Tool(content)` pattern, and every shell entry on Windows do nothing. The
+narrowing option stays not recommended.
 
 ### 5.3 A skill's command in plan mode — decided 2026-12-02
 

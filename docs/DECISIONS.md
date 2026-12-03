@@ -10066,3 +10066,55 @@ a qualified name, and the argument rules are Claude's exactly.**
   `disallowed-tools` subtracts, unions across a chain, lasts for the run, and can
   never remove every tool. The field case is 55; 54 is the mode canary. Evidence:
   `plato-artifacts/RND-skills-phase2-shell-20261202.md`.
+- **Amendment, 2026-12-03 — `allowed-tools` is honoured (Box 2).** This
+  supersedes the 2026-12-02 sentence that kept `allowed-tools` ignored. The
+  field is now a card-gated grant. In `edit` only, Plato draws one card at load,
+  for a typed `/name` and for a skill the model loads, and asks a skill loaded
+  earlier at the first edit moment after a mode switch. An approval can turn an
+  `ask` into an `allow`; it can never turn a `deny` into an `allow`, so `plan`
+  still blocks and the secret, containment and executor guards still run.
+  `disallowed-tools` is subtracted first, so the card never offers a tool that a
+  loaded skill removed, and a grant never re-enables one. The card lists only
+  entries that change a verdict in `edit` (a bare `Read` is already allowed),
+  only entries this build honours on this platform, and only entries not
+  granted already. The answer covers the run or the session. A session grant is
+  in memory, is not saved with the conversation, and is revoked from `/skills`;
+  the user-facing word is "session", never "conversation". A dismissed card
+  (Esc or close) stores no decline and is not offered again in that run; "Ask
+  every time" stores a decline for that pattern set for the session, and a
+  changed set is asked again. The skill runs either way: a decline returns it
+  to the ordinary cards.
+- **The grant card copy is settled.** Title "Let this skill use these tools?";
+  body `The skill "<skill>" wants to use these tools without asking you each
+  time:` followed by one pattern per line, indented two spaces; options, in
+  order, "Allow this time" (the default), "Allow for this session" and "Ask
+  every time"; the decline sentence "The skill will run. Plato will ask before
+  using these tools."; the whole-shell caution "This allows every command."
+  (the host draws the icon, and the editor tooltip is "This skill is asking for
+  every command, not a specific one."); after a run grant "Allowed this time:
+  …."; after a session grant "Allowed for this session: …. You can change this
+  in /skills."; the `/skills` heading "Allowed for this session", a row
+  `<pattern> (from <skill>)` and the action "Ask again for <pattern>", which
+  revokes with "Plato will ask before using … again."; and the skill card's line
+  "This skill wants to use N tools without asking." Core owns every string; the
+  hosts render it and add nothing.
+- **The grant grammar and its limits.** A bare name is the whole tool. For the
+  shell, `Bash(...)` is exact, and a trailing `:*` or `*` is a prefix or a
+  wildcard. A shell grant covers only a command that `tokenize()` can accept as
+  plain words; a command with `;`, `&&`, `|`, a redirection, a substitution or a
+  glob asks as it does today, because a false negative costs one click and a
+  false positive runs a command. On Windows every shell entry is inert, because
+  the tokenizer describes bash and not `cmd.exe`; file-tool entries still work.
+  An unknown name is inert. A non-Bash `Tool(content)` pattern is inert, because
+  no path matcher is wired to a grant; only a whole-tool entry is honoured. Only
+  `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PROJECT_DIR}` expand, each as one literal
+  segment that is never re-scanned, so a `*` in a path stays a path character;
+  an unresolved variable, or any other `${...}`, drops the entry. The field
+  reference is `docs/SKILLS-FIELDS.md`; the grammar research is
+  `plato-artifacts/RND-skills-allowed-tools-20261203.md`.
+- **Box 2 evidence (2026-12-03).** Core `145fe01`, with the settled wording at
+  `8d113f5` and the icon/sentence split at `f0d7539`; CLI `dba119f` (0.5.19);
+  VS Code `697d022` (0.31.23); Visual Studio 0.5.22 is pending. Core 1,377
+  passed and 1 skipped; CLI 496 passed and 24/24 in a real pty; VS Code 21/21
+  with every render suite and the screenshots. No Box 2 package is published;
+  the release awaits the founder.
