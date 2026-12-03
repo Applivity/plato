@@ -35,6 +35,8 @@ export interface SkillRecord {
   body: string;
   /** Shell blocks in the body (phase 2, D49gd); 0 means none. */
   shellCount: number;
+  /** `allowed-tools`, as written (Box 2, 2026-12-03). */
+  allowedTools: string[];
   /** `disallowed-tools`, mapped to Plato's names (phase 2, D49gd). */
   disallowedTools: string[];
   ignored: string[];

@@ -1596,7 +1596,12 @@ async function runLoop(
         }
       }
 
-      let allowed = decision === 'allow';
+      // Box 2: an approved `allowed-tools` grant turns `ask` into `allow` —
+      // and nothing else. The verdict is still `ask` after the relay and the
+      // secret/containment checks above, so a grant cannot resurrect a refusal
+      // or reach a `deny`; `auto` was already `allow`.
+      const granted = decision === 'ask' && opts.skills?.grantFor(name, args) === true;
+      let allowed = decision === 'allow' || granted;
 
       if (decision === 'deny') {
         // M0 (D49cf): on Windows a shell command is denied in plan because the
@@ -1618,7 +1623,7 @@ async function runLoop(
         continue;
       }
 
-      if (decision === 'ask') {
+      if (decision === 'ask' && !granted) {
         bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
         const preview = await buildApprovalPreview(
           opts.root,

@@ -132,6 +132,7 @@ describe('the Skills listing (S-F5)', () => {
       disableModelInvocation: false,
       userInvocable: true,
       body: 'body',
+      allowedTools: [],
       shellCount: 0,
       ignored: [],
       enabled: true,

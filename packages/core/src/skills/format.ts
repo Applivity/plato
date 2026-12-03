@@ -27,7 +27,6 @@ export const COMMAND_MAX_CHARS = 64;
  * order the note on a skill's card uses, so the sentence is deterministic.
  */
 export const IGNORED_FIELDS = [
-  'allowed-tools',
   'hooks',
   'context',
   'agent',
@@ -47,6 +46,12 @@ export interface SkillFrontmatter {
   argumentHint?: string;
   /** The `arguments` list, whitespace-split or YAML list, in order (S-B8). */
   argumentsList: string[];
+  /**
+   * `allowed-tools` (or `allowedTools`), as written and trimmed: a space-,
+   * comma- or YAML-list form. Raw Claude entries; unknown or unhonourable ones
+   * are dropped at compile time (Box 2, 2026-12-03).
+   */
+  allowedTools: string[];
   /**
    * `disallowed-tools` (or `disallowedTools`), as written: a space- or
    * comma-separated string or a YAML list. Raw Claude names; unknown names are
@@ -281,6 +286,27 @@ function parseYaml(lines: readonly string[]): ParsedLine[] {
       out.push({ key, value: items });
       continue;
     }
+    if (key === 'allowed-tools' || key === 'allowedTools') {
+      // Box 2: a YAML list or an indented string. Tolerant on purpose, like
+      // the subtraction field: a form we cannot read grants nothing rather
+      // than refusing a valid skill.
+      const items: string[] = [];
+      if (significant.length === 0) {
+        out.push({ key, value: '' });
+        continue;
+      }
+      for (const line of significant) {
+        if (line === '-') continue;
+        if (line.startsWith('- ')) {
+          const item = unquoteEntry(line.slice(1));
+          if (item.length > 0) items.push(item);
+        } else {
+          items.push(...splitToolEntries(line));
+        }
+      }
+      out.push({ key, value: items });
+      continue;
+    }
     if (key === 'disallowed-tools' || key === 'disallowedTools') {
       // Phase 2 (D49gd): a YAML list or an indented string. Tolerant on
       // purpose — a form we cannot read removes nothing rather than refusing a
@@ -324,6 +350,85 @@ function splitToolNames(text: string): string[] {
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+/**
+ * Split an `allowed-tools` string into entries. Separators are a comma or
+ * whitespace OUTSIDE parentheses and quotes, so `Read Edit Bash(git status,
+ * git log)` is three entries, not four (Box 2).
+ */
+function splitToolEntries(text: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  const flush = (): void => {
+    const entry = current.trim();
+    if (entry.length > 0) out.push(entry);
+    current = '';
+  };
+  for (const ch of text) {
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth > 0) depth--;
+      current += ch;
+      continue;
+    }
+    if (depth === 0 && (ch === ',' || /\s/.test(ch))) {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return out;
+}
+
+/** Strip one wrapping quote pair from a YAML list item; never throws. */
+function unquoteEntry(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0]!;
+    if ((first === '"' || first === "'") && trimmed.endsWith(first)) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * `allowed-tools`: a space/comma string, a flow list, or a YAML list (Box 2).
+ * Entries are kept as written and trimmed; exact duplicates are removed and
+ * order is kept.
+ */
+function allowedOf(value: YamlValue | undefined): string[] {
+  if (value === undefined) return [];
+  let items: string[];
+  if (Array.isArray(value)) {
+    items = value.map((s) => s.trim()).filter((s) => s.length > 0);
+  } else {
+    const text = stringOf(value, 'allowed-tools').trim();
+    if (text.startsWith('[') && text.endsWith(']')) {
+      items = splitToolEntries(text.slice(1, -1)).map(unquoteEntry);
+    } else {
+      items = splitToolEntries(text).map(unquoteEntry);
+    }
+  }
+  return [...new Set(items.filter((s) => s.length > 0))];
 }
 
 /**
@@ -397,6 +502,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
     // S-A6: no frontmatter is not an error. The whole file is the body.
     frontmatter = {
       argumentsList: [],
+      allowedTools: [],
       disallowedTools: [],
       disableModelInvocation: false,
       userInvocable: true,
@@ -420,6 +526,8 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
       'when_to_use',
       'argument-hint',
       'arguments',
+      'allowed-tools',
+      'allowedTools',
       'disallowed-tools',
       'disallowedTools',
       'disable-model-invocation',
@@ -459,6 +567,12 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
           ? {}
           : { argumentHint: optional('argument-hint')! }),
         argumentsList: argsValue === undefined ? [] : argumentsOf(argsValue),
+        allowedTools: [
+          ...new Set([
+            ...allowedOf(values.get('allowed-tools')),
+            ...allowedOf(values.get('allowedTools')),
+          ]),
+        ],
         disallowedTools: [
           ...new Set([
             ...disallowedOf(values.get('disallowed-tools')),
@@ -632,4 +746,15 @@ export function collectShellCommands(body: string): ShellCommand[] {
 export function shellCountLine(count: number): string | null {
   if (count <= 0) return null;
   return `This skill runs ${count} shell command${count === 1 ? '' : 's'}; each one follows the current mode and its approval card.`;
+}
+
+/**
+ * The one line a skill's card carries for an `allowed-tools` grant (Box 2),
+ * beside `shellCountLine`. Informational only: it is NOT the consent line. The
+ * caller passes the count of honoured entries for the current platform; null
+ * when none is honoured.
+ */
+export function allowedCountLine(count: number): string | null {
+  if (count <= 0) return null;
+  return `This skill asks to use ${count} tool${count === 1 ? '' : 's'} without an approval card.`;
 }

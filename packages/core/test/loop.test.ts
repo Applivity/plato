@@ -6,7 +6,8 @@ import { runAgentLoop, resolveRecommended } from '../src/runtime/loop.js';
 import { AgentBus, RunController } from '../src/runtime/bus.js';
 import { createVault, placeholder } from '../src/security/mask.js';
 import { isWindows } from '../src/tools/shellPlatform.js';
-import { SkillRuntime } from '../src/skills/tool.js';
+import { createSkillGrantStore, SkillRuntime } from '../src/skills/tool.js';
+import { compiledGrants } from '../src/skills/allowed.js';
 import { assignNames, type SkillRecord } from '../src/skills/registry.js';
 import { LONG_RUNNING, nodeCommand, readMatching } from './portable.js';
 import type {
@@ -3259,6 +3260,7 @@ describe('skills in the run (phase 2, D49gd)', () => {
       sourceRelative: 'demo',
       description: 'A demo skill.',
       argumentsList: [],
+      allowedTools: [],
       disallowedTools: ['shell'],
       disableModelInvocation: false,
       userInvocable: true,
@@ -3311,5 +3313,191 @@ describe('skills in the run (phase 2, D49gd)', () => {
     expect(seenTools[1]).not.toContain('shell');
     expect(refusals).toEqual([{ tool: 'shell', phase: 'refused', reason: 'disallowed-tool' }]);
     expect(seenMessages[1]).toContain('The skill demo does not allow the shell tool. Continue without it.');
+  });
+
+  function grantRecord(overrides: Partial<SkillRecord>): SkillRecord {
+    return {
+      command: 'demo',
+      sourceName: 'demo',
+      source: 'claude',
+      scope: 'home',
+      folder: 'demo',
+      dir: '/tmp/demo',
+      sourcePath: '/tmp/src/demo',
+      sourceRelative: 'demo',
+      description: 'A demo skill.',
+      argumentsList: [],
+      allowedTools: [],
+      disallowedTools: [],
+      disableModelInvocation: false,
+      userInvocable: true,
+      body: 'Use the tools.',
+      shellCount: 0,
+      ignored: [],
+      enabled: true,
+      ...overrides,
+    };
+  }
+
+  it('an approved allowed-tools grant runs a matching ask with no card', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-grant-'));
+    const requests: string[][] = [];
+    const runtime = new SkillRuntime({
+      skills: assignNames([grantRecord({ allowedTools: ['Write'] })]),
+      projectDir: root,
+      requestGrant: async ({ patterns }) => {
+        requests.push(patterns);
+        return { approved: true, scope: 'run' };
+      },
+    });
+    runtime.beginRun();
+
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [
+          { type: 'tool_use', id: 'call-skill', name: 'skill', input: { name: 'demo' } },
+          {
+            type: 'tool_use',
+            id: 'call-write',
+            name: 'write_file',
+            input: { path: 'out.txt', content: 'hi' },
+          },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(): Promise<TurnResponse> {
+        return turns[i++]!;
+      },
+    };
+    const cards: string[] = [];
+    const r = await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      skills: runtime,
+      approve: async (req) => {
+        cards.push(req.tool);
+        return true;
+      },
+    });
+    expect(r.reason).toBe('complete');
+    expect(requests).toEqual([['Write']]);
+    // The grant card asked once; the write itself drew NO card.
+    expect(cards).toEqual([]);
+    expect(readFileSync(join(root, 'out.txt'), 'utf8')).toBe('hi');
+  });
+
+  it('a conversation grant cannot unlock a plan deny or a secret path', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-grant-plan-'));
+    const store = createSkillGrantStore();
+    store.add('demo', compiledGrants(['Write']));
+    const runtime = new SkillRuntime({
+      skills: assignNames([grantRecord({})]),
+      projectDir: root,
+      grantStore: store,
+    });
+    runtime.beginRun();
+
+    const seenMessages: string[] = [];
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [
+          { type: 'tool_use', id: 'w1', name: 'write_file', input: { path: 'out.txt', content: 'hi' } },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seenMessages.push(JSON.stringify(req.messages));
+        return turns[i++]!;
+      },
+    };
+    const cards: string[] = [];
+    await runAgentLoop({
+      ...BASE,
+      root,
+      getMode: () => 'plan',
+      provider: p,
+      skills: runtime,
+      approve: async (req) => {
+        cards.push(req.tool);
+        return true;
+      },
+    });
+    // Plan's write verdict is a deny, so the grant was never consulted.
+    expect(cards).toEqual([]);
+    expect(existsSync(join(root, 'out.txt'))).toBe(false);
+    expect(seenMessages[1]).toContain('not permitted in plan mode');
+
+    // In edit the same grant would allow a write — but the secret guard runs
+    // first, so a protected path is still refused with no card.
+    const edit = new SkillRuntime({
+      skills: assignNames([grantRecord({})]),
+      projectDir: root,
+      grantStore: store,
+    });
+    edit.beginRun();
+    const secrets: string[] = [];
+    let j = 0;
+    const editTurns: TurnResponse[] = [
+      {
+        content: [
+          {
+            type: 'tool_use',
+            id: 'w2',
+            name: 'write_file',
+            input: { path: 'keystore.properties', content: 'hi' },
+          },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const ep: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        secrets.push(JSON.stringify(req.messages));
+        return editTurns[j++]!;
+      },
+    };
+    cards.length = 0;
+    await runAgentLoop({
+      ...BASE,
+      root,
+      getMode: () => 'edit',
+      provider: ep,
+      skills: edit,
+      approve: async (req) => {
+        cards.push(req.tool);
+        return true;
+      },
+    });
+    expect(cards).toEqual([]);
+    expect(secrets[1]).toContain('references a protected file');
+    expect(existsSync(join(root, 'keystore.properties'))).toBe(false);
   });
 });

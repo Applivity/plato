@@ -15,6 +15,15 @@ import type { CanonicalTool } from '../providers/types.js';
 import { decideWithArgs, type Mode } from '../runtime/modes.js';
 import { collectShellCommands } from './format.js';
 import {
+  cardGrants,
+  compiledGrants,
+  grantDisplays,
+  grantKey,
+  grantMatches,
+  hasWholeShellGrant,
+  type ToolGrant,
+} from './allowed.js';
+import {
   DISALLOWED_LIST_IGNORED,
   disallowedToolSentence,
 } from './disallowed.js';
@@ -75,6 +84,127 @@ export type SkillCommandRunner = (
   request: SkillCommandRequest,
 ) => Promise<ShellCommandOutcome>;
 
+/** One `allowed-tools` card request (Box 2): the skill and its patterns. */
+export interface SkillGrantRequest {
+  /** The skill's typed name. */
+  skill: string;
+  /** Honoured, not-yet-granted entries as written. */
+  patterns: string[];
+  /**
+   * True when a whole-tool shell grant is among them, so the host adds the
+   * exact warning line (core owns the copy).
+   */
+  wholeShell: boolean;
+}
+
+/** The person's answer; `conversation` also records it in the store. */
+export interface SkillGrantAnswer {
+  approved: boolean;
+  scope?: 'run' | 'conversation';
+  /**
+   * True when the card was dismissed (Esc/close) rather than refused. A
+   * dismissal stops a re-ask in this run but is NOT a conversation decline:
+   * the next run offers the grant again (review 2026-12-03).
+   */
+  dismissed?: boolean;
+}
+
+/** The host's grant card. One call per skill per run, in `edit` only. */
+export type SkillGrantRequester = (request: SkillGrantRequest) => Promise<SkillGrantAnswer>;
+
+/** One stored, conversation-lifetime grant. */
+export interface SkillGrantEntry {
+  /** The granting skill's typed name. */
+  skill: string;
+  /** The entry as written, for display. */
+  display: string;
+  grant: ToolGrant;
+}
+
+/**
+ * The host's per-conversation grant store (Box 2). In-memory, host-held, never
+ * serialized. `grantFor` reads `grants()`; the other methods serve the
+ * /skills row and Disable/Remove. `decline`/`isDeclined` implement the
+ * amendment's "asked once per conversation for the same pattern set".
+ */
+export interface SkillGrantStore {
+  add(skill: string, grants: readonly ToolGrant[]): void;
+  /** Pattern plus the skills that granted it, for the /skills row. */
+  list(): Array<{ pattern: string; skills: string[] }>;
+  revoke(pattern: string): void;
+  revokeSkill(name: string): void;
+  has(pattern: string): boolean;
+  /** Core's read of every stored grant. */
+  grants(): readonly SkillGrantEntry[];
+  decline(skill: string, patterns: readonly string[]): void;
+  isDeclined(skill: string, patterns: readonly string[]): boolean;
+}
+
+/** A stable key for one pattern set (order and duplicates ignored). */
+function patternSetKey(patterns: readonly string[]): string {
+  return [...new Set(patterns)].sort().join('\u0000');
+}
+
+/** Create the empty, in-memory store the host holds for one conversation. */
+export function createSkillGrantStore(): SkillGrantStore {
+  const entries: SkillGrantEntry[] = [];
+  const declines = new Map<string, Set<string>>();
+  return {
+    add(skill, grants) {
+      for (const grant of grants) {
+        const key = grantKey(grant);
+        if (entries.some((entry) => entry.skill === skill && grantKey(entry.grant) === key)) {
+          continue;
+        }
+        entries.push({ skill, display: grant.display, grant });
+      }
+    },
+    list() {
+      const order: string[] = [];
+      const by = new Map<string, string[]>();
+      for (const entry of entries) {
+        let skills = by.get(entry.display);
+        if (skills === undefined) {
+          skills = [];
+          by.set(entry.display, skills);
+          order.push(entry.display);
+        }
+        if (!skills.includes(entry.skill)) skills.push(entry.skill);
+      }
+      return order.map((pattern) => ({ pattern, skills: by.get(pattern)! }));
+    },
+    revoke(pattern) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (entries[i]!.display === pattern) entries.splice(i, 1);
+      }
+    },
+    revokeSkill(name) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (entries[i]!.skill === name) entries.splice(i, 1);
+      }
+    },
+    has(pattern) {
+      return entries.some((entry) => entry.display === pattern);
+    },
+    grants() {
+      return [...entries];
+    },
+    decline(skill, patterns) {
+      const key = patternSetKey(patterns);
+      if (key.length === 0) return;
+      let set = declines.get(skill);
+      if (set === undefined) {
+        set = new Set();
+        declines.set(skill, set);
+      }
+      set.add(key);
+    },
+    isDeclined(skill, patterns) {
+      return declines.get(skill)?.has(patternSetKey(patterns)) ?? false;
+    },
+  };
+}
+
 export interface SkillRuntimeOptions {
   /** Every imported skill, with enabled state resolved (S-C9). */
   skills: readonly NamedSkill[];
@@ -93,6 +223,10 @@ export interface SkillRuntimeOptions {
   platform?: NodeJS.Platform;
   /** The host's shell runner. Core never spawns. */
   runCommand?: SkillCommandRunner;
+  /** The host's `allowed-tools` card (Box 2). Absent: no grant is offered. */
+  requestGrant?: SkillGrantRequester;
+  /** The host's per-conversation grant store (Box 2). */
+  grantStore?: SkillGrantStore;
 }
 
 /** What the loop tells the run's runtime once it knows these (phase 2). */
@@ -103,10 +237,9 @@ export interface SkillRunBinding {
   toolUniverse?: readonly string[];
 }
 
-/** One skill's contribution to the run's subtraction, in load order. */
+/** One skill loaded in the run, in load order. */
 interface LoadedSkill {
-  name: string;
-  tools: string[];
+  skill: NamedSkill;
 }
 
 /**
@@ -121,11 +254,17 @@ export class SkillRuntime {
   private readonly projectDir?: string;
   private readonly sessionId?: string;
   private readonly runCommand?: SkillCommandRunner;
+  private readonly requestGrant?: SkillGrantRequester;
+  private readonly grantStore?: SkillGrantStore;
 
   private getMode?: () => Mode;
   private platform?: NodeJS.Platform;
   private toolUniverse: readonly string[] = [];
   private loadedSkills: LoadedSkill[] = [];
+  /** This run's approved grants (Box 2). Reset by `beginRun`. */
+  private runGrants: ToolGrant[] = [];
+  /** Skills already asked this run; a decline is not offered twice. */
+  private grantAsked = new Set<string>();
 
   private turnLoads = 0;
   private runLoads = 0;
@@ -139,6 +278,8 @@ export class SkillRuntime {
     this.projectDir = opts.projectDir;
     this.sessionId = opts.sessionId;
     this.runCommand = opts.runCommand;
+    this.requestGrant = opts.requestGrant;
+    this.grantStore = opts.grantStore;
     this.getMode = opts.getMode;
     this.platform = opts.platform;
   }
@@ -184,6 +325,8 @@ export class SkillRuntime {
     this.runLoads = 0;
     this.loadedThisTurn.clear();
     this.loadedSkills = [];
+    this.runGrants = [];
+    this.grantAsked.clear();
     this.pendingInitial =
       initial === undefined ? undefined : { name: initial.name, args: initial.args ?? '' };
     if (initial !== undefined) {
@@ -261,6 +404,11 @@ export class SkillRuntime {
         output: `This host cannot run the shell commands in skill "${skill.typed}", so the skill was not sent.`,
       };
     }
+
+    // Box 2: the grant card is drawn BEFORE the shell blocks run, so an
+    // approved `Bash(...)` covers the skill's own commands in the same load. A
+    // decline changes nothing: the skill still loads.
+    await this.considerGrant(skill);
 
     let expanded: { text: string; substituted: boolean };
     try {
@@ -341,19 +489,20 @@ export class SkillRuntime {
     const by = new Map<string, string>();
     const ignored = new Map<string, string>();
     for (const entry of this.loadedSkills) {
-      if (entry.tools.length === 0) continue;
-      const would = new Set([...set, ...entry.tools]);
+      const tools = entry.skill.disallowedTools;
+      if (tools.length === 0) continue;
+      const would = new Set([...set, ...tools]);
       if (
         this.toolUniverse.length > 0 &&
         this.toolUniverse.every((tool) => would.has(tool))
       ) {
-        ignored.set(entry.name, DISALLOWED_LIST_IGNORED);
+        ignored.set(entry.skill.typed, DISALLOWED_LIST_IGNORED);
         continue;
       }
-      for (const tool of entry.tools) {
+      for (const tool of tools) {
         if (set.has(tool)) continue;
         set.add(tool);
-        by.set(tool, entry.name);
+        by.set(tool, entry.skill.typed);
       }
     }
     return { set, by, ignored };
@@ -387,8 +536,98 @@ export class SkillRuntime {
   }
 
   private recordLoaded(skill: NamedSkill): void {
-    if (this.loadedSkills.some((entry) => entry.name === skill.typed)) return;
-    this.loadedSkills.push({ name: skill.typed, tools: skill.disallowedTools });
+    if (this.loadedSkills.some((entry) => entry.skill.typed === skill.typed)) return;
+    this.loadedSkills.push({ skill });
+  }
+
+  /**
+   * Offer this skill's `allowed-tools` grant (Box 2). Public for the typed
+   * `/name` path; `load` calls it for the model path. It returns immediately
+   * outside `edit`: a grant cannot unlock a plan deny, and `auto` asks nothing.
+   *
+   * The card lists only entries that change a verdict in `edit` (amendment 1:
+   * a bare `Read` is already allowed, so it is not listed), only entries this
+   * build honours on this platform, and only entries not granted already.
+   * `disallowed-tools` is subtracted first, so the card never promises a tool
+   * another loaded skill removed.
+   */
+  async considerGrant(skill: NamedSkill): Promise<void> {
+    if (this.getMode?.() !== 'edit') return;
+    if (this.grantAsked.has(skill.typed)) return;
+
+    const grants = compiledGrants(skill.allowedTools, {
+      platform: this.platform ?? process.platform,
+      ...(skill.dir.length === 0 ? {} : { skillDir: skill.dir }),
+      ...(this.projectDir === undefined ? {} : { projectDir: this.projectDir }),
+    });
+    if (grants.length === 0) return;
+
+    const removed = new Set(this.disallowedTools());
+    const would = new Set([...removed, ...skill.disallowedTools]);
+    const ownIgnored =
+      this.toolUniverse.length > 0 && this.toolUniverse.every((tool) => would.has(tool));
+    if (!ownIgnored) for (const tool of skill.disallowedTools) removed.add(tool);
+
+    const offered = cardGrants(grants).filter((grant) => !removed.has(grant.tool));
+    const pending = offered.filter((grant) => !this.isGranted(grant));
+    const patterns = grantDisplays(pending);
+    if (patterns.length === 0) return;
+
+    this.grantAsked.add(skill.typed);
+    // Amendment 2: the same pattern set declined earlier in this conversation
+    // is not offered again; a changed set is.
+    if (this.grantStore?.isDeclined(skill.typed, patterns) === true) return;
+    if (this.requestGrant === undefined) return;
+
+    let answer: SkillGrantAnswer;
+    try {
+      answer = await this.requestGrant({
+        skill: skill.typed,
+        patterns,
+        wholeShell: hasWholeShellGrant(pending),
+      });
+    } catch {
+      return;
+    }
+    if (answer.approved !== true) {
+      // Only an explicit refusal is remembered for the conversation. A
+      // dismissal is remembered for this run by `grantAsked` alone.
+      if (answer.dismissed !== true) this.grantStore?.decline(skill.typed, patterns);
+      return;
+    }
+    const approved = pending.filter((grant) => patterns.includes(grant.display));
+    this.runGrants.push(...approved);
+    if (answer.scope === 'conversation') this.grantStore?.add(skill.typed, approved);
+  }
+
+  /**
+   * The host calls this when the run enters `edit` from `plan` or `auto`, so a
+   * skill loaded earlier is asked at the first edit moment.
+   */
+  async askPendingGrants(): Promise<void> {
+    if (this.getMode?.() !== 'edit') return;
+    for (const entry of this.loadedSkills) await this.considerGrant(entry.skill);
+  }
+
+  /**
+   * Does an approved grant cover this call? `disallowed-tools` is subtracted
+   * first: a grant never re-enables a removed tool.
+   */
+  grantFor(tool: string, args: Record<string, unknown>): boolean {
+    if (this.disallowedTools().has(tool)) return false;
+    for (const grant of this.runGrants) {
+      if (grantMatches(grant, tool, args)) return true;
+    }
+    for (const entry of this.grantStore?.grants() ?? []) {
+      if (grantMatches(entry.grant, tool, args)) return true;
+    }
+    return false;
+  }
+
+  private isGranted(grant: ToolGrant): boolean {
+    const key = grantKey(grant);
+    if (this.runGrants.some((existing) => grantKey(existing) === key)) return true;
+    return (this.grantStore?.grants() ?? []).some((entry) => grantKey(entry.grant) === key);
   }
 
   /**

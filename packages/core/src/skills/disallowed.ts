@@ -49,6 +49,15 @@ const BY_KEY: ReadonlyMap<string, readonly string[]> = new Map(
   Object.entries(CLAUDE_TO_PLATO).map(([key, value]) => [toolKey(key), value]),
 );
 
+/**
+ * One source for both fields: the tools a Claude entry names, or undefined
+ * when this build does not know the name. `allowed.ts` shares this map rather
+ * than keeping a second copy (Box 2).
+ */
+export function platoToolsFor(name: string): readonly string[] | undefined {
+  return BY_KEY.get(toolKey(name));
+}
+
 /** Map the names this build knows; drop the rest. Order and dedup preserved. */
 export function mappedDisallowedTools(raw: readonly string[]): string[] {
   const out: string[] = [];
