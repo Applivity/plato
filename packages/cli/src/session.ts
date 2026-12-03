@@ -1,4 +1,6 @@
 import {
+  GRANT_CARD_OPTIONS,
+  GRANT_KEEP_ASKING,
   IdleFold,
   RunController,
   SKILL_BODY_MAX_CHARS,
@@ -6,12 +8,15 @@ import {
   SkillRuntime,
   SkillShellBlockedError,
   SkillShellError,
+  allowedForConversationLine,
+  allowedForMessageLine,
   approvalAnswered,
   approvalAnsweredSession,
   approvalCancelled,
   approvalHeading,
   buildApprovalPreview,
   createProvider,
+  createSkillGrantStore,
   createVault,
   decideWithArgs,
   declineSource,
@@ -20,6 +25,8 @@ import {
   estimateTokens,
   executeTool,
   expandSkillBodyWithShell,
+  grantCardBody,
+  grantRevokedLine,
   historyTokens,
   seedVault,
   importSource,
@@ -52,6 +59,9 @@ import {
   type SkillCommandRunner,
   type SkillLoaderInput,
   type SkillChange,
+  type SkillGrantAnswer,
+  type SkillGrantRequest,
+  type SkillGrantStore,
   type SkillMenuRow,
   type StuckRequest,
 } from '@applivity/plato-core';
@@ -327,6 +337,24 @@ export interface InvocationCard {
 }
 
 /**
+ * Box 2 (D49gd): a skill's `allowed-tools` grant, drawn once per skill per run
+ * in edit mode. Core owns the title, the body, the warning and the options;
+ * this card joins them with the same arrow/Enter/Esc machine as the others.
+ * Esc is not "Keep asking": it dismisses, which stops a re-ask this run and
+ * never stores a decline.
+ */
+export interface GrantCard {
+  kind: 'grant';
+  skill: string;
+  patterns: string[];
+  body: string;
+  /** True when an entry is a whole-tool shell grant: draw the caution. */
+  wholeShell: boolean;
+  options: string[];
+  selected: number;
+}
+
+/**
  * A path outside the project — read or write. Core supplies the three answers
  * and their hints; the session remembers the wider one in memory only.
  */
@@ -370,6 +398,7 @@ export type Card =
   | RevealCard
   | ModeCard
   | InvocationCard
+  | GrantCard
   | OutsideCard
   | ModelCard
   | ResumeCard
@@ -610,6 +639,14 @@ export class Session {
    */
   private readonly rememberedWrites = new Set<string>();
   private modeRequestsThisRun = 0;
+  /**
+   * Box 2 (D49gd): the conversation's grant store — memory only, never saved.
+   * `/new` and `/resume` replace it, so a grant cannot outlive its
+   * conversation.
+   */
+  private skillGrants: SkillGrantStore = createSkillGrantStore();
+  /** The run's skill runtime, for a `request_mode` switch into edit. */
+  private activeSkills: SkillRuntime | undefined;
   private nextRow = 1;
   /** D49cq: the shared transport, attached by the interactive host. */
   private live: LiveSession | undefined;
@@ -886,11 +923,19 @@ export class Session {
       );
       return;
     }
-    const expanded = await this.expandTypedSkill(skill, argument);
+    // Box 2: the run's runtime exists before the body is expanded, so the
+    // grant card is drawn before the skill's own commands can meet it.
+    const runtime = this.skillRuntime();
+    runtime?.beginRun({ name: skill.typed, args: argument });
+    await runtime?.considerGrant(skill);
+    const expanded = await this.expandTypedSkill(skill, argument, runtime);
     if (expanded === null) return;
     await this.submit(expanded.text, 'user', undefined, {
       initial: { name: skill.typed, args: argument },
       display: `/${skill.typed}${argument.length === 0 ? '' : ` ${argument}`}`,
+      // Already begun above; submit must not reset the run's counters or its
+      // approved grants.
+      ...(runtime === undefined ? {} : { runtime }),
     });
   }
 
@@ -903,9 +948,10 @@ export class Session {
   private async expandTypedSkill(
     skill: NamedSkill,
     argument: string,
+    runtime?: SkillRuntime,
   ): Promise<{ text: string } | null> {
     const runCommand = (command: string, index: number): Promise<ShellCommandOutcome> =>
-      this.runSkillCommand({ skill: skill.typed, command, index });
+      this.runSkillCommand({ skill: skill.typed, command, index }, runtime);
     const expand = (): ReturnType<typeof expandSkillBodyWithShell> =>
       expandSkillBodyWithShell({
         name: skill.typed,
@@ -943,6 +989,9 @@ export class Session {
           return null;
         }
         this.setMode('edit');
+        // Box 2: the first edit moment is when a grant may be offered, before
+        // the command that needed edit mode runs.
+        await runtime?.askPendingGrants();
         return await expand();
       }
     } catch (error) {
@@ -959,7 +1008,10 @@ export class Session {
    * rule first, the ordinary approval card when it asks (with one line naming
    * the skill), then the shell executor with the session's secret map.
    */
-  private async runSkillCommand(request: SkillCommandRequest): Promise<ShellCommandOutcome> {
+  private async runSkillCommand(
+    request: SkillCommandRequest,
+    runtime?: SkillRuntime,
+  ): Promise<ShellCommandOutcome> {
     const injected = this.base.skillRunner;
     if (injected !== undefined) return injected(request);
     const decision = decideWithArgs(
@@ -970,7 +1022,12 @@ export class Session {
     );
     if (decision === 'deny') return { kind: 'declined' };
     const vault = await this.skillVault();
-    if (decision === 'ask') {
+    // Box 2: a grant turns `ask` into `allow`, never `deny` into anything. The
+    // model path already consults this in the loop; the typed path runs its
+    // commands before the run, so it asks the same runtime here.
+    const granted =
+      decision === 'ask' && runtime?.grantFor('shell', { command: request.command }) === true;
+    if (decision === 'ask' && !granted) {
       const preview = await buildApprovalPreview(
         this.base.root,
         'shell',
@@ -1017,12 +1074,50 @@ export class Session {
   private skillRuntime(): SkillRuntime | undefined {
     const skills = this.skillsState?.catalog.skills;
     if (skills === undefined || skills.length === 0) return undefined;
-    return new SkillRuntime({
+    const runtime: SkillRuntime = new SkillRuntime({
       skills,
       projectDir: this.base.root,
       sessionId: this.sessionId,
-      runCommand: (request) => this.runSkillCommand(request),
+      getMode: () => this.mode,
+      platform: process.platform,
+      // The runtime rides along so a grant approved for this run covers the
+      // skill's own commands in the same load, exactly as it covers the
+      // model's later shell calls in the loop.
+      runCommand: (request) => this.runSkillCommand(request, runtime),
+      // Box 2: one in-memory store per conversation, the card drawn by this
+      // session. Neither is saved; a resume starts from an empty store.
+      requestGrant: (request) => this.askSkillGrant(request),
+      grantStore: this.skillGrants,
     });
+    return runtime;
+  }
+
+  /**
+   * Box 2: the grant card. Core owns every string; the session renders them
+   * and turns the answer into core's shape. Esc dismisses (no decline is
+   * stored), Keep asking is an explicit decline for the conversation.
+   */
+  private async askSkillGrant(request: SkillGrantRequest): Promise<SkillGrantAnswer> {
+    const choice = await this.present<number>({
+      kind: 'grant',
+      skill: request.skill,
+      patterns: request.patterns,
+      body: grantCardBody(request.skill, request.patterns),
+      wholeShell: request.wholeShell,
+      options: [...GRANT_CARD_OPTIONS],
+      selected: 0,
+    });
+    if (choice < 0) return { approved: false, dismissed: true };
+    if (choice === 1) {
+      this.append('notice', allowedForConversationLine(request.patterns));
+      return { approved: true, scope: 'conversation' };
+    }
+    if (choice === 2) {
+      this.append('notice', GRANT_KEEP_ASKING);
+      return { approved: false };
+    }
+    this.append('notice', allowedForMessageLine(request.patterns));
+    return { approved: true, scope: 'run' };
   }
 
   /**
@@ -1050,7 +1145,11 @@ export class Session {
       } catch {
         changes = [];
       }
-      const page = buildSkillsPage(state.catalog, changes);
+      const page = buildSkillsPage(state.catalog, changes, {
+        projectDir: this.base.root,
+        platform: process.platform,
+        grants: this.skillGrants.list(),
+      });
       if (page.actions.length === 0) {
         this.append('notice', [page.title, ...page.lines].join('\n'));
         return;
@@ -1116,6 +1215,8 @@ export class Session {
         case 'enable':
         case 'disable':
           await setSkillEnabledInStore(input, action, action.kind === 'enable');
+          // Box 2: a skill that can no longer run keeps no grant of its own.
+          if (action.kind === 'disable') this.skillGrants.revokeSkill(action.typed);
           this.append(
             'notice',
             `${action.kind === 'enable' ? 'Enabled' : 'Disabled'} ${action.typed}.`,
@@ -1123,7 +1224,12 @@ export class Session {
           break;
         case 'remove':
           await removeSkillCopy(input, action);
+          this.skillGrants.revokeSkill(action.typed);
           this.append('notice', `Removed ${action.typed}.`);
+          break;
+        case 'revoke':
+          this.skillGrants.revoke(action.pattern);
+          this.append('notice', grantRevokedLine([action.pattern]));
           break;
       }
     } catch (error) {
@@ -1443,7 +1549,12 @@ export class Session {
     task: string,
     origin: RunOrigin = 'user',
     originFrom?: RunOriginPeer,
-    skillRun?: { initial: { name: string; args: string }; display: string },
+    skillRun?: {
+      initial: { name: string; args: string };
+      display: string;
+      /** A typed run's runtime, already begun and grant-asked. */
+      runtime?: SkillRuntime;
+    },
   ): Promise<void> {
     if (this.state.running) {
       return;
@@ -1528,9 +1639,11 @@ export class Session {
 
     // A fresh runtime per run: the S-C6 counters belong to one run, and the
     // typed skill is counted before the loop's first turn resets the per-turn
-    // set.
-    const skills = this.skillRuntime();
-    skills?.beginRun(skillRun?.initial);
+    // set. A typed run brought its own runtime, already begun, so its grant
+    // answer survives into this run.
+    const skills = skillRun?.runtime ?? this.skillRuntime();
+    if (skillRun?.runtime === undefined) skills?.beginRun(skillRun?.initial);
+    this.activeSkills = skills;
 
     const options: ExecuteOptions = {
       root: this.base.root,
@@ -1604,6 +1717,7 @@ export class Session {
       this.append('error', message);
     } finally {
       this.controller = null;
+      this.activeSkills = undefined;
       this.attachingTo = undefined;
       // The pause is live process state only; when the run is over there is
       // nothing left to park or resume. A line still waiting for a park that
@@ -1653,7 +1767,13 @@ export class Session {
     const card = this.state.card;
     if (card !== null) {
       this.settle(
-        card.kind === 'question' ? '' : card.kind === 'outside' ? 2 : 0,
+        card.kind === 'question'
+          ? ''
+          : card.kind === 'outside'
+            ? 2
+            : card.kind === 'grant'
+              ? -1
+              : 0,
       );
     }
     // A stop that will wait for a long tool must say so at once, and only once.
@@ -2156,6 +2276,9 @@ export class Session {
       ...row,
       id: this.nextRow++,
     }));
+    // Box 2: a resumed conversation starts with no grants; the store is never
+    // saved, so this is a fresh one rather than the store of the session left.
+    this.skillGrants = createSkillGrantStore();
     this.sessionId = stored.id;
     this.manualTitle =
       stored.titleManual === true && stored.title.length > 0 ? stored.title : undefined;
@@ -2328,6 +2451,8 @@ export class Session {
         this.idleFold.cancel();
         // A new conversation asks about outside paths again.
         this.outsideAllowed = false;
+        // Box 2: grants belong to the conversation they were given in.
+        this.skillGrants = createSkillGrantStore();
         const fresh = createSession(this.model, this.mode, this.config.team);
         this.sessionId = fresh.id;
         this.createdAt = fresh.createdAt;
@@ -2587,6 +2712,9 @@ export class Session {
       };
     }
     this.setMode(request.mode);
+    // Box 2: a skill loaded in plan mode is asked for its grant at this first
+    // edit moment, before the model's next tool call can need it.
+    await this.activeSkills?.askPendingGrants();
     this.append('notice', `Mode: ${request.mode} — the user approved Plato's request.`);
     return {
       ok: true,
@@ -2918,7 +3046,10 @@ export class Session {
         ? ''
         : card.kind === 'outside'
           ? 2
-          : card.kind === 'model' || card.kind === 'resume' || card.kind === 'skills'
+          : card.kind === 'model' ||
+              card.kind === 'resume' ||
+              card.kind === 'skills' ||
+              card.kind === 'grant'
             ? -1
             : 0,
     );

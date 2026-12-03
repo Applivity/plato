@@ -44,6 +44,7 @@ import {
   workspaceFiles,
   type FileMenuData,
 } from '../fileCompletion.js';
+import { EVERY_SHELL_WARNING, GRANT_CARD_TITLE } from '@applivity/plato-core';
 import { Markdown } from './Markdown.js';
 import { SetupScreen } from './Setup.js';
 import { Welcome } from './Welcome.js';
@@ -93,6 +94,14 @@ const MODE_COLOR: Record<SessionStatus['mode'], string> = {
 };
 
 /** What the target mode means, on the card that asks for it (D49cb). */
+/**
+ * The grant card's key hint, in the same shape as every other card's. Core
+ * owns the product copy (title, body, options). Esc dismisses — it is not the
+ * third option and stores no session decline, so the hint says only that it
+ * closes the card.
+ */
+const GRANT_CARD_HINT = '↑↓ move · Enter picks · Esc closes';
+
 const MODE_MEANING: Record<SessionStatus['mode'], string> = {
   plan: 'Plan mode reads and proposes. It cannot write, and it runs only commands that read.',
   edit: 'Edit mode asks before a write or a command.',
@@ -1460,6 +1469,7 @@ export function CardView({
           ? 'yellow'
           : card.kind === 'mode' ||
               card.kind === 'invocation' ||
+              card.kind === 'grant' ||
               card.kind === 'outside'
             ? 'magenta'
             : 'cyan'
@@ -1549,6 +1559,27 @@ export function CardView({
           <Text dimColor>Plato is in plan mode now.</Text>
           <OptionList options={card.options} selected={card.selected} />
           <Text dimColor>↑↓ move · Enter picks · Esc stays in plan</Text>
+        </>
+      ) : null}
+
+      {card.kind === 'grant' ? (
+        <>
+          {/* Box 2: core owns the title, the body, the warning and the options. */}
+          <Text bold>{GRANT_CARD_TITLE}</Text>
+          {card.body
+            .split('\n')
+            .filter((line) => line.length > 0)
+            .map((line, index) => (
+              <Text key={`${index}-${line}`} dimColor>
+                {line}
+              </Text>
+            ))}
+          {/* The host draws the icon; core owns the sentence (no glyph). */}
+          {card.wholeShell ? (
+            <Text color="yellow">⚠ {EVERY_SHELL_WARNING}</Text>
+          ) : null}
+          <OptionList options={card.options} selected={card.selected} />
+          <Text dimColor>{GRANT_CARD_HINT}</Text>
         </>
       ) : null}
 

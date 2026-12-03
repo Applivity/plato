@@ -567,6 +567,237 @@ describe('a typed skill with shell blocks', () => {
   });
 });
 
+describe("a skill's allowed-tools grant", () => {
+  // `touch` asks in edit; the grant names it as a prefix, so the first command
+  // is covered and the second, `mkdir`, is not.
+  const TWO_COMMANDS =
+    '---\nname: demo-skill\ndescription: A grant skill.\nallowed-tools: Bash(touch:*)\n---\n' +
+    'Steps.\n\n!`touch granted.txt`\n\n!`mkdir other`\n';
+  const ONE_COMMAND =
+    '---\nname: demo-skill\ndescription: A grant skill.\nallowed-tools: Bash(touch:*)\n---\n' +
+    'Steps.\n\n!`touch granted.txt`\n';
+
+  it('offers the card in edit; an allowed command runs without a shell card', async () => {
+    const workspace = setup({ body: TWO_COMMANDS });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'edit' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    const grant = active.getSnapshot().card;
+    expect(grant?.kind).toBe('grant');
+    if (grant?.kind === 'grant') {
+      expect(grant.options).toEqual([
+        'Allow this time',
+        'Allow for this session',
+        'Ask every time',
+      ]);
+      // The default never widens permission on an unanswered card.
+      expect(grant.selected).toBe(0);
+      expect(grant.body).toContain(
+        'The skill "demo-skill" wants to use these tools without asking you each time:',
+      );
+      expect(grant.body).toContain('  Bash(touch:*)');
+      expect(grant.body).not.toContain('⚠');
+    }
+    active.cardConfirm();
+    // The granted command ran with no card; the next one still asks.
+    await waitUntil(() => active.getSnapshot().card?.kind === 'approval', 'the shell card');
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Allowed this time: Bash(touch:*).',
+    );
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(workspace.root, 'other'))).toBe(false);
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Plato did not run this skill: the command was not approved.',
+    );
+  });
+
+  it('flags a whole-shell grant so the view can draw the caution', async () => {
+    const workspace = setup({
+      body: '---\nname: demo-skill\ndescription: A grant skill.\nallowed-tools: Bash\n---\n' +
+        'Steps.\n\n!`touch granted.txt`\n',
+    });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'edit' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    const card = active.getSnapshot().card;
+    expect(card?.kind).toBe('grant');
+    if (card?.kind === 'grant') {
+      expect(card.wholeShell).toBe(true);
+      expect(card.body).toContain('  Bash');
+      // The sentence is core's; the host adds the icon, so it is not here.
+      expect(card.body).not.toContain('This allows every command.');
+    }
+    active.cardConfirm();
+    await run;
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+  });
+
+  it('keeps asking when asked, and the declined set is not offered again', async () => {
+    const workspace = setup({ body: ONE_COMMAND });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'edit' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    active.cardMove(2);
+    active.cardConfirm();
+    await waitUntil(() => active.getSnapshot().card?.kind === 'approval', 'the shell card');
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'The skill will run. Plato will ask before using these tools.',
+    );
+    active.cardConfirm();
+    await run;
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(false);
+
+    // The same set declined in this session is not offered again; the run
+    // goes straight to the shell card.
+    const again = active.handleCommand('/demo-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'approval',
+      'the shell card on the second run',
+    );
+    active.cardConfirm();
+    await again;
+  });
+
+  it('a session grant survives the next message, and asking again restores the card', async () => {
+    const workspace = setup({ body: ONE_COMMAND });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'edit' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    active.cardMove(1);
+    active.cardConfirm();
+    await run;
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Allowed for this session: Bash(touch:*). You can change this in /skills.',
+    );
+
+    // The next run asks nothing.
+    rmSync(join(workspace.root, 'granted.txt'), { force: true });
+    await active.handleCommand('/demo-skill');
+    expect(active.getSnapshot().card).toBeNull();
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+
+    // /skills lists the session grant and takes it back.
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    let card = active.getSnapshot().card;
+    if (card?.kind !== 'skills') return;
+    expect(card.lines.join('\n')).toContain('Allowed for this session');
+    expect(card.lines.join('\n')).toContain('Bash(touch:*) (from demo-skill)');
+    expect(card.options).toContain('Ask again for Bash(touch:*)');
+    active.cardMove(card.options.indexOf('Ask again for Bash(touch:*)'));
+    active.cardConfirm();
+    // The page stays open; wait for the refreshed page itself, not just the
+    // notice, or the pre-revoke card can still be on screen.
+    await waitUntil(
+      () => {
+        const current = active.getSnapshot().card;
+        return (
+          current?.kind === 'skills' &&
+          !current.lines.join('\n').includes('(from demo-skill)') &&
+          active.getSnapshot().rows.some(
+            (row) => row.text === 'Plato will ask before using Bash(touch:*) again.',
+          )
+        );
+      },
+      'the refreshed page without the grant',
+    );
+    card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).not.toContain('(from demo-skill)');
+    }
+    active.cardCancel();
+    await page;
+
+    // The card is back.
+    const third = active.handleCommand('/demo-skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card again');
+    active.cardCancel();
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'approval',
+      'the shell card after the dismissal',
+    );
+    active.cardConfirm();
+    await third;
+  });
+
+  it('draws no grant card in plan; the switch to edit asks it before the command', async () => {
+    const workspace = setup({ body: ONE_COMMAND });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'plan' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.handleCommand('/demo-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'invocation',
+      'the invocation card',
+    );
+    active.cardMove(1);
+    active.cardConfirm();
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    expect(active.getSnapshot().status.mode).toBe('edit');
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+  });
+
+  it('asks nothing in auto mode', async () => {
+    const workspace = setup({ body: ONE_COMMAND });
+    const active = session(workspace, scripted([{ text: 'done' }]), { mode: 'auto' });
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    await active.handleCommand('/demo-skill');
+
+    expect(active.getSnapshot().card).toBeNull();
+    expect(existsSync(join(workspace.root, 'granted.txt'))).toBe(true);
+  });
+
+  it("covers the model's own shell call after a grant", async () => {
+    const workspace = setup({ body: ONE_COMMAND });
+    const active = session(
+      workspace,
+      scripted([
+        { tool: { name: 'skill', input: { name: 'demo-skill' } } },
+        { tool: { name: 'shell', input: { command: 'touch via-model.txt' } } },
+        { text: 'Done.' },
+      ]),
+      { mode: 'edit' },
+    );
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const run = active.submit('use the skill');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'grant', 'the grant card');
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(workspace.root, 'via-model.txt'))).toBe(true);
+    expect(
+      active.getSnapshot().rows.filter(
+        (row) => row.kind === 'notice' && row.text.includes('Let Plato run this command?'),
+      ),
+    ).toHaveLength(0);
+  });
+});
+
 describe('the /skills page', () => {
   it('shows the source and its skill, and disabling removes it from the menu', async () => {
     const workspace = setup();
@@ -623,6 +854,27 @@ describe('the /skills page', () => {
     if (card?.kind === 'skills') {
       expect(card.lines.join('\n')).toContain(
         'This skill runs 1 shell command; each one follows the current mode and its approval card.',
+      );
+    }
+    active.cardCancel();
+    await page;
+  });
+
+  it('names the tools a skill asks to use without a card', async () => {
+    const workspace = setup({
+      body: '---\nname: demo-skill\ndescription: A grant skill.\nallowed-tools: Bash(touch:*)\n---\nRun it.\n',
+    });
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    const card = active.getSnapshot().card;
+    expect(card?.kind).toBe('skills');
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).toContain(
+        'This skill wants to use 1 tool without asking.',
       );
     }
     active.cardCancel();

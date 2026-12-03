@@ -13,7 +13,12 @@
  *     person can take (S-E8, S-E10, S-E11).
  */
 import {
+  GRANT_CONVERSATION_HEADING,
+  allowedCountLine,
   editDistance,
+  grantAskAgainAction,
+  grantCardDisplays,
+  grantStoreRow,
   projectState,
   shellCountLine,
   type ImportSummary,
@@ -190,7 +195,23 @@ export type SkillsPageAction =
       scope: SkillScope;
       source: SkillSourceId;
       label: string;
-    };
+    }
+  /** Box 2: take back one conversation grant, so the card asks again. */
+  | { kind: 'revoke'; pattern: string; label: string };
+
+/** One session-lifetime grant, as the page row shows it. */
+export interface SkillsPageGrant {
+  pattern: string;
+  skills: string[];
+}
+
+/** What the page needs to describe a skill's grants on this platform. */
+export interface SkillsPageInput {
+  projectDir?: string;
+  platform?: NodeJS.Platform;
+  /** The conversation's stored grants, from the session's grant store. */
+  grants?: readonly SkillsPageGrant[];
+}
 
 /**
  * The page: the notice, the cap sentence, one line per source and per skill,
@@ -200,6 +221,7 @@ export type SkillsPageAction =
 export function buildSkillsPage(
   catalog: SkillCatalog,
   changes: readonly SkillChange[],
+  input: SkillsPageInput = {},
 ): SkillsPage {
   const status = new Map(
     changes.map((change) => [`${change.scope}:${change.source}:${change.command}`, change.status]),
@@ -283,6 +305,16 @@ export function buildSkillsPage(
     lines.push(`${skill.typed} — ${skill.source} · ${skill.scope === 'home' ? 'home' : 'this project'} — ${state}`);
     const shellLine = shellCountLine(skill.shellCount);
     if (shellLine !== null) lines.push(`  ${shellLine}`);
+    // Box 2: the same count line the import card carries, from the same core
+    // list the card would name, so the page and the card cannot disagree.
+    const allowedLine = allowedCountLine(
+      grantCardDisplays(skill.allowedTools, {
+        skillDir: skill.dir,
+        ...(input.projectDir === undefined ? {} : { projectDir: input.projectDir }),
+        ...(input.platform === undefined ? {} : { platform: input.platform }),
+      }).length,
+    );
+    if (allowedLine !== null) lines.push(`  ${allowedLine}`);
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
       typed: skill.typed,
@@ -300,6 +332,21 @@ export function buildSkillsPage(
       source: skill.source,
       label: `Remove ${skill.typed}`,
     });
+  }
+
+  // Box 2: what this conversation allowed without a card, with one way to take
+  // each one back. Absent when nothing is stored: no empty heading.
+  const grants = input.grants ?? [];
+  if (grants.length > 0) {
+    lines.push(GRANT_CONVERSATION_HEADING);
+    for (const entry of grants) {
+      lines.push(`  ${grantStoreRow(entry.pattern, entry.skills.join(', '))}`);
+      actions.push({
+        kind: 'revoke',
+        pattern: entry.pattern,
+        label: grantAskAgainAction(entry.pattern),
+      });
+    }
   }
 
   return { title: 'Skills', lines, actions };
