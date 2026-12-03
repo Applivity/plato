@@ -18,11 +18,21 @@
  * own file, because the two hosts own different presentations. The sentences
  * are the specification's, so the two files must say the same words.
  */
-import { projectState, shellCountLine, slashMenu } from '@applivity/plato-core';
+import {
+  allowedCountLine,
+  grantAskAgainAction,
+  grantCardDisplays,
+  grantStoreRow,
+  GRANT_CONVERSATION_HEADING,
+  projectState,
+  shellCountLine,
+  slashMenu,
+} from '@applivity/plato-core';
 import type {
   ImportSummary,
   SkillCatalog,
   SkillChange,
+  SkillGrantStore,
   SkillLoaderInput,
   SkillScope,
   SkillSourceId,
@@ -38,7 +48,7 @@ export const SKILL_HOST_ID = 'editor' as const;
  * `hostVersion`; a test asserts it equals `package.json`, so a release cannot
  * silently compare against a stale string (S-E3b).
  */
-export const EDITOR_VERSION = '0.31.22';
+export const EDITOR_VERSION = '0.31.23';
 
 /** The host's own command names; a built-in wins the bare name (S-D4, S-F2). */
 export function builtinCommandNames(): string[] {
@@ -231,16 +241,31 @@ export type SkillsPageAction =
       scope: SkillScope;
       source: SkillSourceId;
       label: string;
-    };
+    }
+  /** Box 2: take back one conversation-lifetime grant. */
+  | { kind: 'revoke'; pattern: string; label: string };
+
+/**
+ * The page's own view of the conversation's grants (Box 2). The store is the
+ * host's, in memory; the compile input is what the per-skill count needs, and
+ * the skill's own folder is added per row.
+ */
+export interface SkillsPageGrants {
+  store: SkillGrantStore;
+  platform?: NodeJS.Platform;
+  projectDir?: string;
+}
 
 /**
  * The page: the notice, the cap sentence, one line per source and per skill,
- * and the actions that change them. A source keeps its Import until it is
- * imported; a declined source keeps Not now off, because it already answered.
+ * the conversation's grants, and the actions that change them. A source keeps
+ * its Import until it is imported; a declined source keeps Not now off,
+ * because it already answered.
  */
 export function buildSkillsPage(
   catalog: SkillCatalog,
   changes: readonly SkillChange[],
+  grants?: SkillsPageGrants,
 ): SkillsPage {
   const status = new Map(
     changes.map((change) => [`${change.scope}:${change.source}:${change.command}`, change.status]),
@@ -328,6 +353,18 @@ export function buildSkillsPage(
     // read. The sentence is core's, so both hosts say the same words.
     const shell = shellCountLine(skill.shellCount);
     if (shell !== null) lines.push(`  ${shell}`);
+    // Box 2 (2026-12-03): the same place says when a skill asks for tools
+    // without a card. Core's count is the honoured entries that change a
+    // verdict in edit, so the line cannot promise what approval will not buy.
+    if (grants !== undefined) {
+      const count = grantCardDisplays(skill.allowedTools, {
+        platform: grants.platform ?? process.platform,
+        ...(skill.dir.length === 0 ? {} : { skillDir: skill.dir }),
+        ...(grants.projectDir === undefined ? {} : { projectDir: grants.projectDir }),
+      }).length;
+      const allowed = allowedCountLine(count);
+      if (allowed !== null) lines.push(`  ${allowed}`);
+    }
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
       typed: skill.typed,
@@ -345,6 +382,26 @@ export function buildSkillsPage(
       source: skill.source,
       label: `Remove ${skill.typed}`,
     });
+  }
+
+  // Box 2: the conversation's grants, one row per pattern and skill, and one
+  // Revoke per pattern — the store revokes a pattern, so a second button with
+  // the same label would do the same thing twice.
+  if (grants !== undefined) {
+    const rows = grants.store.list();
+    if (rows.length > 0) {
+      lines.push(GRANT_CONVERSATION_HEADING);
+      for (const row of rows) {
+        for (const skill of row.skills) {
+          lines.push(`  ${grantStoreRow(row.pattern, skill)}`);
+        }
+        actions.push({
+          kind: 'revoke',
+          pattern: row.pattern,
+          label: grantAskAgainAction(row.pattern),
+        });
+      }
+    }
   }
 
   return { title: 'Skills', lines, actions };

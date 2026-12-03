@@ -175,12 +175,28 @@ import {
   SkillShellError,
   SkillShellBlockedError,
   SKILL_SHELL_DECLINED,
+  // Box 2 (2026-12-03): `allowed-tools` is a card-gated grant. Core owns the
+  // store, the grammar and the copy; this host draws the card and the /skills
+  // rows, and clears the store with the conversation.
+  createSkillGrantStore,
+  GRANT_CARD_TITLE,
+  GRANT_CARD_OPTIONS,
+  GRANT_KEEP_ASKING,
+  grantCardBody,
+  allowedForMessageLine,
+  allowedForConversationLine,
+  grantRevokedLine,
+  EVERY_SHELL_WARNING,
+  EVERY_SHELL_TOOLTIP,
 } from '@applivity/plato-core';
 import type {
   NamedSkill,
   ShellCommandOutcome,
   SkillCatalog,
   SkillChange,
+  SkillGrantAnswer,
+  SkillGrantRequest,
+  SkillGrantStore,
   SkillLoaderInput,
   SourceView,
 } from '@applivity/plato-core';
@@ -1485,6 +1501,12 @@ interface RunCtx {
    * (S-C6.1); `task` is already the expanded body.
    */
   skill?: { name: string; args: string };
+  /**
+   * Box 2 (2026-12-03): the typed path's runtime, created before the body
+   * expanded so an approved grant covers the skill's own commands. The run
+   * reuses it instead of starting a second set of counters.
+   */
+  skillRuntime?: SkillRuntime;
 }
 
 /**
@@ -1596,6 +1618,20 @@ class ChatHost {
   private skillsPageOpen: SkillsPage | null = null;
   /** Whether the page was open when the panel last drew it; a reload reopens it. */
   private skillsPageWanted = false;
+  /**
+   * Box 2 (2026-12-03): the conversation's `allowed-tools` grants. In memory,
+   * per conversation, never saved — a reload keeps them because the host
+   * outlives the page, and New Chat, an opened conversation and a closed panel
+   * drop them.
+   */
+  private grantStore: SkillGrantStore = createSkillGrantStore();
+  /** The grant card the run is parked on, so a reload can post it again. */
+  private pendingGrant: {
+    resolve: (answer: SkillGrantAnswer) => void;
+    card: { skill: string; patterns: string[]; wholeShell: boolean };
+  } | null = null;
+  /** The active run's skill runtime; entering edit asks its pending grants. */
+  private currentSkillRuntime: SkillRuntime | null = null;
   /**
    * D49dl: the idle clock. One per chat; every condition is re-read when it
    * fires, so turning the setting off (or a newer message) means the pending
@@ -1886,7 +1922,7 @@ class ChatHost {
           // permission it never earned. Accept only the three the picker offers.
           const next = MODES.find((x) => x === m.value);
           if (next === undefined) return;
-          this.applyMode(next, 'picker');
+          await this.applyMode(next, 'picker');
           return;
         }
         // D49cb: the answer to the model's mode request. Only `true` approves,
@@ -2756,6 +2792,12 @@ class ChatHost {
           this.closeSkillsPage();
           return;
         }
+        // Box 2 (2026-12-03): the `allowed-tools` grant card. Only the words
+        // the card offers are consent; anything else is a dismissal.
+        if (m.type === 'skills-grant-answer') {
+          this.answerSkillGrant(m.value);
+          return;
+        }
         if (m.type === 'ask' && typeof m.text === 'string') {
           // 2026-12-02 (skills): `/name args` starts a run from the expanded
           // body. The row keeps the expanded text as what the model read, and
@@ -2780,6 +2822,9 @@ class ChatHost {
               pdfs,
               row,
               skill: invocation.skill,
+              ...(invocation.skillRuntime === undefined
+                ? {}
+                : { skillRuntime: invocation.skillRuntime }),
             });
             return;
           }
@@ -2846,6 +2891,10 @@ class ChatHost {
           // restore, and is reopened once the catalog this build loaded is
           // ready. It is rebuilt, not replayed, so its rows are current.
           void this.restoreSkillsPage();
+          // Box 2: the grant card also went with the restore. The run is still
+          // parked on it, so it is posted again — not replayed from the log,
+          // because the run's question is the host's live state.
+          this.postSkillGrant();
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -3081,7 +3130,7 @@ class ChatHost {
         note: `The user declined. Plato is still in ${from} mode. Do not ask again for ${req.mode} in this run; say in one sentence what you would do if it were permitted, and continue with what this mode allows.`,
       };
     }
-    this.applyMode(req.mode, 'request');
+    await this.applyMode(req.mode, 'request');
     return {
       ok: true,
       note: `The user approved. Plato is now in ${this.mode} mode. Continue the task.`,
@@ -3112,7 +3161,7 @@ class ChatHost {
    * and records no event — a record that invented a change would be worse than
    * a silent no-op.
    */
-  private applyMode(next: Mode, via: 'picker' | 'request'): boolean {
+  private async applyMode(next: Mode, via: 'picker' | 'request'): Promise<boolean> {
     const from = this.mode;
     if (next === from) return false;
     this.mode = next;
@@ -3161,6 +3210,10 @@ class ChatHost {
     this.send('notice', line);
     // D49cq: the mode is part of what the peer list reports.
     this.stateChanged();
+    // Box 2 (2026-12-03): edit is the first mode a grant may be offered in, so
+    // a skill loaded in plan or auto is asked at the first edit moment — before
+    // the tool call that the switch was for.
+    if (next === 'edit') await this.currentSkillRuntime?.askPendingGrants();
     return true;
   }
 
@@ -4441,7 +4494,14 @@ class ChatHost {
     } catch {
       changes = [];
     }
-    const page = buildSkillsPage(state.catalog, changes);
+    // Box 2: the page carries the per-skill `allowed-tools` line and the
+    // conversation's grants, read from this host's store at draw time.
+    const root = this.workspaceRoot();
+    const page = buildSkillsPage(state.catalog, changes, {
+      store: this.grantStore,
+      platform: process.platform,
+      ...(root === null ? {} : { projectDir: root }),
+    });
     this.skillsPageOpen = page;
     void this.panel.webview.postMessage({ type: 'skills-page', ...page });
   }
@@ -4460,6 +4520,90 @@ class ChatHost {
     this.skillsPageOpen = null;
     this.skillsPageWanted = false;
     void this.ctx.workspaceState.update(tabSkillsPageKey(this.tabId), false);
+  }
+
+  /**
+   * Box 2 (2026-12-03): the run's `allowed-tools` question. The card stays up
+   * until it is answered; a webview reload re-posts the same pending card, and
+   * the answer resolves this promise. The run is parked on it, so it is
+   * released by Cancel and by the panel closing, like every other card.
+   */
+  private askSkillGrant(request: SkillGrantRequest): Promise<SkillGrantAnswer> {
+    return new Promise<SkillGrantAnswer>((resolve) => {
+      this.pendingGrant = {
+        resolve,
+        card: {
+          skill: request.skill,
+          patterns: [...request.patterns],
+          wholeShell: request.wholeShell,
+        },
+      };
+      this.postSkillGrant();
+    });
+  }
+
+  /** The card itself. Core owns every word on it; the host only carries them. */
+  private postSkillGrant(): void {
+    const pending = this.pendingGrant;
+    if (pending === null) return;
+    const { skill, patterns, wholeShell } = pending.card;
+    void this.panel.webview.postMessage({
+      type: 'skills-grant',
+      title: GRANT_CARD_TITLE,
+      body: grantCardBody(skill, patterns),
+      options: [...GRANT_CARD_OPTIONS],
+      skill,
+      patterns,
+      wholeShell,
+      // The whole-shell caution is the HOST's row: the page draws the icon and
+      // the sentence; core owns both words.
+      ...(wholeShell
+        ? { warning: EVERY_SHELL_WARNING, warningTooltip: EVERY_SHELL_TOOLTIP }
+        : {}),
+    });
+  }
+
+  /**
+   * The card's answer. Message and conversation are consent; Keep asking is a
+   * refusal; a dismissal closes the card without declining for the
+   * conversation. The sentence after the choice is core's, so both hosts say
+   * the same words.
+   */
+  private answerSkillGrant(value: unknown): void {
+    const pending = this.pendingGrant;
+    if (pending === null) return;
+    this.pendingGrant = null;
+    const { patterns } = pending.card;
+    let answer: SkillGrantAnswer;
+    if (value === 'message') {
+      answer = { approved: true, scope: 'run' };
+      this.saySkillLine(allowedForMessageLine(patterns));
+    } else if (value === 'conversation') {
+      answer = { approved: true, scope: 'conversation' };
+      this.saySkillLine(allowedForConversationLine(patterns));
+    } else if (value === 'keep') {
+      answer = { approved: false };
+      this.saySkillLine(GRANT_KEEP_ASKING);
+    } else {
+      // Dismissed (× or Esc): the run is not offered it again, but the
+      // conversation is not declined, so the next run may ask again.
+      answer = { approved: false, dismissed: true };
+    }
+    this.send('skills-grant-done');
+    pending.resolve(answer);
+  }
+
+  /**
+   * The grants belong to the conversation. New Chat, an opened History
+   * conversation and a closed panel each start with none; a reload keeps them
+   * because it keeps the conversation.
+   */
+  private forgetGrants(): void {
+    const pending = this.pendingGrant;
+    this.pendingGrant = null;
+    pending?.resolve({ approved: false, dismissed: true });
+    this.send('skills-grant-done');
+    this.grantStore = createSkillGrantStore();
   }
 
   /**
@@ -4515,6 +4659,9 @@ class ChatHost {
         case 'enable':
         case 'disable':
           await setSkillEnabledInStore(input, action, action.kind === 'enable');
+          // Box 2: a skill that is off cannot load, so its grants are moot;
+          // dropping them means an Enable later starts from no grant.
+          if (action.kind === 'disable') this.grantStore.revokeSkill(action.typed);
           this.saySkillLine(
             `${action.kind === 'enable' ? 'Enabled' : 'Disabled'} ${action.typed}.`,
           );
@@ -4529,9 +4676,15 @@ class ChatHost {
           );
           if (skill === undefined) break;
           await removeSkillCopy(input, skill);
+          this.grantStore.revokeSkill(action.typed);
           this.saySkillLine(`Removed ${action.typed}.`);
           break;
         }
+        case 'revoke':
+          // Box 2: the conversation's grant is gone, so the tools ask again.
+          this.grantStore.revoke(action.pattern);
+          this.saySkillLine(grantRevokedLine([action.pattern]));
+          break;
       }
     } catch (error) {
       this.send('error', `Skills: ${(error as Error).message}`);
@@ -4545,6 +4698,13 @@ class ChatHost {
     if (raw === null || typeof raw !== 'object') return null;
     const a = raw as Record<string, unknown>;
     const kind = a['kind'];
+    // Box 2: a revoke names a stored pattern, not a catalog skill, so it is
+    // matched against the grant store and nothing else.
+    if (kind === 'revoke') {
+      const pattern = a['pattern'];
+      if (typeof pattern !== 'string' || !this.grantStore.has(pattern)) return null;
+      return { kind, pattern, label: '' };
+    }
     const scope = a['scope'];
     const source = a['source'];
     if (
@@ -4596,7 +4756,17 @@ class ChatHost {
       sessionId: this.tabId,
       // Phase 2 (D49gd): a loaded skill's shell blocks run through this host's
       // ordinary decision, card and executor, never a private spawn.
-      runCommand: (request) => this.runSkillCommand(request.command),
+      runCommand: (request) =>
+        this.runSkillCommand(request.command, this.currentSkillRuntime ?? undefined),
+      // The live mode and platform from the start: the typed path asks its
+      // grant BEFORE the loop exists to bind them, and `considerGrant` is
+      // silent outside edit.
+      getMode: () => this.mode,
+      platform: process.platform,
+      // Box 2 (2026-12-03): an `allowed-tools` grant is offered on its own card
+      // and remembered for the message or the conversation.
+      requestGrant: (request) => this.askSkillGrant(request),
+      grantStore: this.grantStore,
     });
     // The counters start with the person's initial skill counted (S-C6.3).
     runtime.beginRun(initial);
@@ -4611,7 +4781,13 @@ class ChatHost {
   private async typedSkillInvocation(text: string): Promise<
     | { kind: 'none' }
     | { kind: 'refused' }
-    | { kind: 'run'; task: string; display: string; skill: { name: string; args: string } }
+    | {
+        kind: 'run';
+        task: string;
+        display: string;
+        skill: { name: string; args: string };
+        skillRuntime?: SkillRuntime;
+      }
   > {
     const trimmed = text.trim();
     if (trimmed.charAt(0) !== '/') return { kind: 'none' };
@@ -4637,13 +4813,19 @@ class ChatHost {
       return { kind: 'refused' };
     }
     const args = space < 0 ? '' : trimmed.slice(space + 1).trim();
-    const expanded = await this.expandTypedSkill(skill, args);
+    // Box 2 (2026-12-03): this run's runtime exists BEFORE the body expands, so
+    // an approved `allowed-tools` grant covers the skill's own commands in the
+    // same run. `beginRun` has counted the typed skill already.
+    const runtime = this.skillRuntime({ name: skill.typed, args });
+    if (runtime !== undefined) await runtime.considerGrant(skill);
+    const expanded = await this.expandTypedSkill(skill, args, runtime);
     if (expanded.kind === 'refused') return { kind: 'refused' };
     return {
       kind: 'run',
       task: expanded.text,
       display: typedSkillLine(skill.typed, args),
       skill: { name: skill.typed, args },
+      ...(runtime === undefined ? {} : { skillRuntime: runtime }),
     };
   }
 
@@ -4662,6 +4844,7 @@ class ChatHost {
   private async expandTypedSkill(
     skill: NamedSkill,
     args: string,
+    runtime: SkillRuntime | undefined,
   ): Promise<{ kind: 'text'; text: string } | { kind: 'refused' }> {
     const root = this.workspaceRoot();
     const expand = () =>
@@ -4675,7 +4858,7 @@ class ChatHost {
         sessionId: this.tabId,
         maxChars: SKILL_BODY_MAX_CHARS,
         beforeRun: (commands) => this.blockSkillInPlan(commands),
-        runCommand: (command) => this.runSkillCommand(command),
+        runCommand: (command) => this.runSkillCommand(command, runtime),
       });
     const attempt = async (): Promise<
       { kind: 'text'; text: string } | { kind: 'refused' } | { kind: 'blocked'; command: string }
@@ -4708,7 +4891,10 @@ class ChatHost {
       this.send('error', SKILL_SHELL_DECLINED);
       return { kind: 'refused' };
     }
-    this.applyMode('edit', 'request');
+    await this.applyMode('edit', 'request');
+    // Box 2: the typed run's runtime is not this host's current one yet (the
+    // run has not started), so its grant is asked here and now.
+    await runtime?.askPendingGrants();
     const second = await attempt();
     // The gate cannot block again in edit, but a declined card, a failure or
     // the final-text cap can still stop it, and those keep their own mark.
@@ -4735,11 +4921,21 @@ class ChatHost {
    * the live mode decides, `edit` asks on the ordinary card, and the executor
    * applies the secret and path checks. The session vault scrubs the output.
    */
-  private async runSkillCommand(command: string): Promise<ShellCommandOutcome> {
+  private async runSkillCommand(
+    command: string,
+    runtime?: SkillRuntime,
+  ): Promise<ShellCommandOutcome> {
     const root = this.workspaceRoot();
     if (root === null) return { kind: 'failed' };
     const decision = decideWithArgs('shell', this.mode, { command }, process.platform);
     if (decision === 'deny') return { kind: 'declined' };
+    // Box 2: an approved grant turns `ask` into `allow`, exactly as it does for
+    // the model's own shell calls. It can never reach a `deny`.
+    if (decision === 'ask' && runtime?.grantFor('shell', { command }) === true) {
+      const granted = await executeTool(root, 'shell', { command }, { vault: this.secretVault });
+      if (granted.timeout === true) return { kind: 'timeout' };
+      return granted.ok ? { kind: 'ok', output: granted.output } : { kind: 'failed' };
+    }
     if (decision === 'ask') {
       const preview = await buildApprovalPreview(
         root,
@@ -5379,6 +5575,12 @@ class ChatHost {
     if (mr !== null) this.push({ k: 'mode-done' });
     mr?.(false);
     this.send('mode-request-done');
+    // Box 2: and the grant card, which the skill load is parked on. A dismissal
+    // is the safe answer: the skill still loads and its tools ask as usual.
+    const g = this.pendingGrant;
+    this.pendingGrant = null;
+    g?.resolve({ approved: false, dismissed: true });
+    this.send('skills-grant-done');
   }
 
   /** D34: ask_user — posts stacked question cards (one per question). */
@@ -6068,6 +6270,8 @@ class ChatHost {
     this.log.push(...s.log.slice(-LOG_MAX));
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
     this.forgetSkillsPage();
+    // Box 2: grants belong to the conversation, so another one starts with none.
+    this.forgetGrants();
     // D40: resuming adopts the archived session's title.
     this.chatTitle = s.title || '';
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), this.chatTitle);
@@ -6927,6 +7131,8 @@ class ChatHost {
     this.log.length = 0;
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
     this.forgetSkillsPage();
+    // Box 2: a fresh chat gets no grants from the last one.
+    this.forgetGrants();
     // D40: a fresh chat gets a fresh title.
     this.chatTitle = '';
     this.titleManuallySet = false;
@@ -8020,8 +8226,11 @@ class ChatHost {
       const diagMisses = new Map<string, { files: Set<string>; shown: boolean }>();
       // Skills (2026-12-02, S-C2): one runtime per run. It carries the listing,
       // the `skill` tool and the S-C6 counters; `beginRun` has already counted
-      // the person's own `/name` line, when this run began from one.
-      const skillRun = this.skillRuntime(ctx.skill);
+      // the person's own `/name` line, when this run began from one. Box 2: the
+      // typed path built it before the body expanded, so it is reused here.
+      const skillRun = ctx.skillRuntime ?? this.skillRuntime(ctx.skill);
+      // Box 2: the live run's grants are asked when the mode enters edit.
+      this.currentSkillRuntime = skillRun ?? null;
       const result = await runAgentLoop({
         root,
         task: modelTask,
@@ -8396,6 +8605,9 @@ class ChatHost {
       }
       this.running = false;
       this.stateChanged();
+      // Box 2: the run's grants (and its pending card) go with the run; the
+      // conversation-lifetime ones live in the store.
+      this.currentSkillRuntime = null;
       // D49aq: cleared with the run, so no later approval can report against a
       // run that has ended.
       this.runBus = null;

@@ -437,12 +437,24 @@ export function chatHtml(
      shape; the card is an invitation, not a warning, so it takes the focus
      colour like the mode and undo cards. The close is the × every other card
      answers with. */
-  .card.skills-card, .card.skills-page {
+  .card.skills-card, .card.skills-page, .card.skills-grant {
     border-left:2px solid var(--vscode-focusBorder,#007fd4); }
-  .card.skills-card.answered, .card.skills-page.answered {
+  .card.skills-card.answered, .card.skills-page.answered,
+  .card.skills-grant.answered {
     opacity:.75; border-left-color:var(--pl-border); }
   .card.skills-card.answered .actions,
-  .card.skills-page.answered .actions { display:none; }
+  .card.skills-page.answered .actions,
+  .card.skills-grant.answered .actions { display:none; }
+  /* Box 2 (2026-12-03): three answers, so a narrow panel wraps them instead of
+     clipping the last one, as the outside card does. */
+  .card.skills-grant .actions { flex-wrap:wrap; }
+  /* The whole-shell caution: the icon is currentColor, so the theme's warning
+     colour reaches both it and the sentence, and baseline alignment keeps the
+     14px triangle on the sentence's line at any font size. */
+  .card .sg-warn { display:flex; align-items:baseline; gap:6px;
+                   padding:8px 10px 0; font-size:12px; line-height:1.45;
+                   color:var(--vscode-editorWarning-foreground,#cca700); }
+  .card .sg-warn-icon { flex:none; align-self:baseline; }
   .card .skills-close { margin-left:auto; flex:none; background:transparent;
                         color:inherit; font-size:15px; line-height:1;
                         padding:2px 6px; opacity:.75; }
@@ -452,6 +464,9 @@ export function chatHtml(
   .card .skills-close::before { content:"\u00d7"; }
   .card .skills-close:hover { opacity:1; }
   .card .skills-body { padding:8px 10px 0; font-size:12.5px; line-height:1.5; }
+  /* Box 2: core's grant body puts each pattern on its own line; the shared
+     body rule would collapse those newlines into one run-on sentence. */
+  .card.skills-grant .skills-body { white-space:pre-wrap; }
   .card .skills-foot { padding:6px 10px 0; font-size:11.5px; line-height:1.45;
                        color:var(--pl-muted); }
   .card .skills-foot:last-child { padding-bottom:8px; }
@@ -1945,6 +1960,8 @@ export function chatHtml(
   /** 2026-12-02 (skills): the source question, and the /skills page card. */
   let openSkillsCard = null;
   let openSkillsPageCard = null;
+  /** Box 2 (2026-12-03): the allowed-tools grant card. */
+  let openSkillsGrantCard = null;
   // D37 state. The caption + ring + pill all read from here.
   let lastMaxContext = null;
   let lastThreshold = 0.8;
@@ -2239,6 +2256,9 @@ export function chatHtml(
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      // Box 2: Esc dismisses the grant card, which is not a refusal for the
+      // conversation — the host remembers only an explicit Keep asking.
+      if (openSkillsGrantCard) { answerSkillsGrant('dismiss'); }
       for (const pop of document.querySelectorAll('.popover.open')) {
         closePopover(pop);
         const trig = pop.dataset.trigger;
@@ -5992,8 +6012,10 @@ export function chatHtml(
         render(m.log);
         // The restore rebuilt the transcript, so a page card that was open is
         // gone from the page. The host re-posts it when it should reopen, and
-        // that post must draw a fresh card rather than the detached one.
+        // that post must draw a fresh card rather than the detached one. Box 2:
+        // the grant card is re-posted the same way.
         openSkillsPageCard = null;
+        openSkillsGrantCard = null;
         // D40: restore the conversation title with the log.
         if (typeof m.title === 'string') setTitle(m.title);
         // D39: restore the chat's prior model selection. If the value
@@ -6187,6 +6209,14 @@ export function chatHtml(
         break;
       case 'skills-page-done':
         dismissSkillsPage();
+        break;
+      // Box 2 (2026-12-03): a skill asks to use its allowed-tools without a
+      // card. The three answers are core's options, in core's order.
+      case 'skills-grant':
+        showSkillsGrant(m);
+        break;
+      case 'skills-grant-done':
+        dismissSkillsGrant();
         break;
       // S-H.4: the line after an answer, in the transcript.
       case 'skills-line':
@@ -7872,6 +7902,8 @@ export function chatHtml(
         if (action.typed !== undefined) { send.typed = String(action.typed); }
         if (action.command !== undefined) { send.command = String(action.command); }
         if (action.folder !== undefined) { send.folder = String(action.folder); }
+        // Box 2: a Revoke names the stored pattern, not a catalog skill.
+        if (action.pattern !== undefined) { send.pattern = String(action.pattern); }
         vsapi.postMessage({ type: 'skills-page-answer', action: send });
       });
       actions.appendChild(b);
@@ -7897,6 +7929,121 @@ export function chatHtml(
       if (actions) actions.remove();
       openSkillsPageCard = null;
     }
+  }
+
+  /**
+   * Box 2 (2026-12-03): a skill asks to use its allowed-tools without a card.
+   * Core owns every word — the title, the body and the three options, in its
+   * order; the first is the default. Message and conversation are consent,
+   * Keep asking is a refusal, and the × or Esc dismisses without declining the
+   * conversation. A reload re-posts the card, so it is drawn fresh, never
+   * reused from a detached node.
+   */
+  function showSkillsGrant(m) {
+    flushToolBuffer();
+    const card = document.createElement('div');
+    card.className = 'card skills-grant';
+    card.dataset.skill = String(m.skill || '');
+
+    const h = document.createElement('h3');
+    h.textContent = String(m.title || '');
+    const close = document.createElement('button');
+    close.className = 'skills-close';
+    close.type = 'button';
+    close.title = 'Dismiss';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', () => answerSkillsGrant('dismiss'));
+    h.appendChild(close);
+    card.appendChild(h);
+
+    const body = document.createElement('div');
+    body.className = 'skills-body';
+    body.textContent = String(m.body || '');
+    card.appendChild(body);
+
+    // Box 2 (2026-12-03): the whole-shell caution. Core owns the words and the
+    // host sends them; the icon is the page's — a sized triangle on the
+    // sentence's baseline, in the theme's warning colour, with the tooltip.
+    if (m.warning) {
+      const warn = document.createElement('div');
+      warn.className = 'sg-warn';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('class', 'sg-warn-icon');
+      icon.setAttribute('viewBox', '0 0 16 16');
+      icon.setAttribute('width', '14');
+      icon.setAttribute('height', '14');
+      icon.setAttribute('role', 'img');
+      icon.setAttribute('aria-label', String(m.warningTooltip || ''));
+      const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      tip.textContent = String(m.warningTooltip || '');
+      icon.appendChild(tip);
+      const tri = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      tri.setAttribute('d', 'M8 2 14.4 13.4H1.6Z');
+      tri.setAttribute('fill', 'none');
+      tri.setAttribute('stroke', 'currentColor');
+      tri.setAttribute('stroke-width', '1.3');
+      tri.setAttribute('stroke-linejoin', 'round');
+      icon.appendChild(tri);
+      const stem = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      stem.setAttribute('d', 'M8 6v4');
+      stem.setAttribute('stroke', 'currentColor');
+      stem.setAttribute('stroke-width', '1.6');
+      stem.setAttribute('stroke-linecap', 'round');
+      icon.appendChild(stem);
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('cx', '8');
+      dot.setAttribute('cy', '12.2');
+      dot.setAttribute('r', '0.9');
+      dot.setAttribute('fill', 'currentColor');
+      icon.appendChild(dot);
+      warn.appendChild(icon);
+      const note = document.createElement('span');
+      note.className = 'sg-warn-text';
+      note.textContent = String(m.warning);
+      warn.appendChild(note);
+      card.appendChild(warn);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const values = ['message', 'conversation', 'keep'];
+    const options = Array.isArray(m.options) ? m.options : [];
+    for (let i = 0; i < options.length && i < values.length; i++) {
+      const b = document.createElement('button');
+      if (i > 0) b.className = 'no';
+      b.dataset.value = values[i];
+      b.textContent = String(options[i]);
+      b.addEventListener('click', () => answerSkillsGrant(values[i]));
+      actions.appendChild(b);
+    }
+    card.appendChild(actions);
+
+    // Only the newest card stays live, the rule every card here follows.
+    if (openSkillsGrantCard) { openSkillsGrantCard.classList.add('answered'); }
+    openSkillsGrantCard = card;
+    log.appendChild(card);
+    scroll();
+  }
+
+  /** An answer closes the card; the host prints core's line after it. */
+  function answerSkillsGrant(value) {
+    const card = openSkillsGrantCard;
+    if (!card) return;
+    openSkillsGrantCard = null;
+    card.classList.add('answered');
+    const actions = card.querySelector('.actions');
+    if (actions) actions.remove();
+    vsapi.postMessage({ type: 'skills-grant-answer', value });
+  }
+
+  /** The host closed the card; an answer to it is now inert. */
+  function dismissSkillsGrant() {
+    const card = openSkillsGrantCard;
+    if (!card) return;
+    openSkillsGrantCard = null;
+    card.classList.add('answered');
+    const actions = card.querySelector('.actions');
+    if (actions) actions.remove();
   }
 
   /**
