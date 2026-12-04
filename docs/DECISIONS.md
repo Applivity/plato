@@ -10191,5 +10191,7 @@ a qualified name, and the argument rules are Claude's exactly.**
   is `plato-artifacts/RND-skills-hooks-build-20261204.md`. **Published
   2026-12-04:** npm 0.5.20 (shasum `a97da1de…`), Open VSX 0.31.24 at
   15:11:46Z, and GitHub `cli-v0.5.20`, `vscode-v0.31.24` and `vs-v0.5.23`,
-  each asset read back and identical. The two Marketplaces await the founder's
-  uploads; all five surfaces carry Box 3 when they land.
+  each asset read back and identical. Both Marketplaces are live with Box 3:
+  VS Code 0.31.24 appeared `2026-12-04T15:29:31Z` and Visual Studio 0.5.23
+  appeared `15:23:31Z`, each downloaded back byte-identical, so all five
+  surfaces carry it.
