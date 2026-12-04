@@ -134,6 +134,24 @@ is at [plato.applivity.com/privacy](https://plato.applivity.com/privacy).
 **Pre-release.** The three hosts version independently and move at their own
 pace; the badges above show what is live.
 
+## What Plato does not do yet
+
+These are the limits of the current build.
+
+- **Skill settings** — Plato ignores a skill's request for a forked or
+  background run, a different model or effort level, file paths that start it,
+  a shell choice, or a tools list.
+- **Hooks** — a skill's hooks can act at three moments only: before a tool
+  call, after one, and after one that failed.
+- **Terminal and ACP** — the plain terminal and `plato --acp` carry no skills.
+- **Undo** — Plato keeps a copy of a file only up to 1 MB, so a larger file
+  cannot be restored from it.
+- **Windows** — a skill's shell command always asks in edit, and a hook that
+  runs a `.ps1` file obeys the machine's execution policy, so it can fail on a
+  restricted machine.
+- **Attachments** — Plato refuses Office, OpenDocument and ZIP files as
+  attachments, and names the format to use instead.
+
 ## Repository layout
 
 ```
