@@ -70,6 +70,23 @@ import {
   GRANT_KEEP_ASKING,
   grantCardBody,
 } from '../../packages/core/dist/src/skills/allowed.js';
+// Box 3 (2026-12-04): the hook card's copy and lines are core's, so cases
+// 57-62 assert the constants and the data values, never a guessed sentence.
+import {
+  HOOK_CARD_FOOT,
+  HOOK_CARD_OPTIONS,
+  HOOK_CAUTION_BODY,
+  HOOK_CAUTION_LEAD,
+  HOOK_MOMENTS,
+  HOOK_STOP_ACTION,
+  HOOKS_ALLOWED_RUN_LINE,
+  HOOKS_ALLOWED_SESSION_LINE,
+  HOOKS_DECLINED_LINE,
+  hookCardBody,
+  hookContextBlock,
+  hooksModelNote,
+  hooksNotRunningLine,
+} from '../../packages/core/dist/src/skills/hooks.js';
 import { runsDirFor, verdict } from './verdict.mjs';
 
 const STUB = `http://127.0.0.1:${process.env['PLATO_STUB_PORT'] ?? 4599}`;
@@ -4288,6 +4305,29 @@ describe('Plato field tests — real VS Code', function () {
     const root = join(PLATO_HOME, 'skills');
     return existsSync(root) ? readdirSync(root).filter((n) => !n.startsWith('.')) : [];
   };
+  /**
+   * Box 3 (2026-12-04): the launch consent card is answered once per suite run.
+   * Cases 57-60 each need the source imported; whichever runs first consumes
+   * the card, and the rest find the source already imported.
+   */
+  const ensureSkillsImported = async () => {
+    if (await field.waitSkillsCard(6000)) {
+      await field.answerSkillsCard('import');
+      const deadline = Date.now() + 15000;
+      while (!(await field.logText()).includes('Imported') && Date.now() < deadline) {
+        await driver.sleep(200);
+      }
+    }
+  };
+  const waitForLog = async (text, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    let log = await field.logText();
+    while (!log.includes(text) && Date.now() < deadline) {
+      await driver.sleep(200);
+      log = await field.logText();
+    }
+    return log;
+  };
   const closeSkillsPage = async () => {
     const closers = await driver.findElements(By.css('.card.skills-page .skills-close'));
     if (closers.length > 0) await field.clickElement(closers[0]);
@@ -5065,6 +5105,480 @@ describe('Plato field tests — real VS Code', function () {
       console.log(
         '  case 56: grant card, dismiss≠keep, message/session scopes, session lifetime, whole-shell caution, model load — all as specified',
       );
+    });
+  }
+
+
+  /**
+   * Case 57 (Box 3): the consent card at load, "Allow this time", and a
+   * `PreToolUse` hook that blocks one call while the run continues. The
+   * matching call never draws an approval card, the non-matching one does, and
+   * the record carries a `hook-event` with no command text anywhere.
+   */
+  if (only.includes(57)) {
+    it('case 57 — hook consent: Allow this time, the guard blocks one call', async () => {
+      if (process.env['PLATO_FIELD_USER_HOME'] === undefined) {
+        throw new Error('HARNESS: case 57 needs a skills run — FIELD_CASES=57 node scripts/field/run-field.mjs');
+      }
+      await ensureSkillsImported();
+      await field.setMode('edit');
+      // `touch`, not `echo`: a read-only command never asks, so it could not
+      // show that the blocked call drew no card while the other one did.
+      const BLOCKED_FILE = join(DEMO_REPO, 'blocked-command.txt');
+      const ALLOWED_FILE = join(DEMO_REPO, 'allowed-ok.txt');
+      rmSync(BLOCKED_FILE, { force: true });
+      rmSync(ALLOWED_FILE, { force: true });
+      field.cardsSeen = [];
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'touch blocked-command.txt' } }] },
+        { calls: [{ tool: 'shell', args: { command: 'touch allowed-ok.txt' } }] },
+        { text: 'DONE' },
+      ]);
+      const logMark = (await stubLog()).log.length;
+      const before = new Set(field.transcripts());
+      await field.send('/hook-guard ');
+      if (!(await field.waitSkillsHooks(20000))) {
+        throw new Error(`HOOKS: no consent card for the typed skill\n${(await field.logText()).slice(-1200)}`);
+      }
+      const card = await field.skillsHooks();
+      if (card === null) throw new Error('HOOKS: the card disappeared before it could be read');
+      if (card.skill !== 'hook-guard') throw new Error(`HOOKS: data-skill is "${card.skill}"`);
+      if (card.values.join(',') !== 'run,session,decline') {
+        throw new Error(`HOOKS: the click targets are ${card.values.join(',')}`);
+      }
+      if (!card.text.replace(/\s+/g, ' ').includes(hookCardBody('hook-guard').replace(/\s+/g, ' '))) {
+        throw new Error(`HOOKS: the card does not carry core's body\n${card.text}`);
+      }
+      if (card.lines.length !== 1) throw new Error(`HOOKS: ${card.lines.length} hook lines, not 1`);
+      if (!card.lines[0].startsWith(`${HOOK_MOMENTS.PreToolUse} · sh "`)) {
+        throw new Error(`HOOKS: the line is "${card.lines[0]}"`);
+      }
+      if (!card.lines[0].endsWith('/guard.sh"')) throw new Error(`HOOKS: the line does not name the script`);
+      if (card.cautionLead !== HOOK_CAUTION_LEAD) throw new Error(`HOOKS: caution lead is "${card.cautionLead}"`);
+      if (!card.caution.includes(HOOK_CAUTION_BODY)) throw new Error(`HOOKS: caution body is "${card.caution}"`);
+      if (card.foot !== HOOK_CARD_FOOT) throw new Error(`HOOKS: foot is "${card.foot}"`);
+      await field.shot('case-57-card');
+      await field.answerSkillsHooks('run');
+      if (!(await waitForLog(HOOKS_ALLOWED_RUN_LINE)).includes(HOOKS_ALLOWED_RUN_LINE)) {
+        throw new Error(`HOOKS: the line "${HOOKS_ALLOWED_RUN_LINE}" did not appear`);
+      }
+
+      const events = await field.waitRunEnd(before, {
+        tag: 'case 57',
+        timeoutMs: 90000,
+        plan: ['allow'],
+      });
+      // Only the non-matching call asked: the block happens before the card.
+      const cards = field.cardsSeen.filter((c) => c.tag === 'case 57');
+      if (cards.length !== 1 || cards[0].tool !== 'shell') {
+        throw new Error(`BLOCK: ${cards.length} approval card(s) — the blocked call asked too`);
+      }
+      // The guard matches `Bash`, so it runs for BOTH calls — one blocks, one
+      // passes; that is the hook doing its job, not two hooks.
+      const hooks = events.filter((e) => e.type === 'hook-event');
+      if (hooks.length !== 2) throw new Error(`BLOCK: ${hooks.length} hook-event(s), not 2`);
+      if (hooks.filter((h) => h.outcome === 'blocked').length !== 1) {
+        throw new Error(`BLOCK: the record says ${JSON.stringify(hooks)}`);
+      }
+      if (hooks.filter((h) => h.outcome === 'ran').length !== 1) {
+        throw new Error(`BLOCK: the record says ${JSON.stringify(hooks)}`);
+      }
+      if (hooks.some((h) => h.event !== 'PreToolUse' || h.tool !== 'Bash')) {
+        throw new Error(`BLOCK: an event names ${JSON.stringify(hooks)}`);
+      }
+      const raw = readFileSync(field.lastTranscript, 'utf8');
+      for (const needle of ['blocked-command', 'allowed-ok', 'guard.sh', 'blocked by guard']) {
+        if (raw.includes(needle)) throw new Error(`RECORD: the JSONL carries "${needle}"`);
+      }
+      // The model saw the block sentence; the blocked write never happened and
+      // the allowed one did.
+      const results = (await stubLog()).log
+        .slice(logMark)
+        .flatMap((r) => r.toolResults || [])
+        .map((t) => String(t.head));
+      if (!results.some((h) => h.includes('The skill "hook-guard" stopped this call: blocked by guard'))) {
+        throw new Error('BLOCK: the model never saw the block sentence');
+      }
+      if (existsSync(BLOCKED_FILE)) throw new Error('BLOCK: the blocked command ran');
+      if (!existsSync(ALLOWED_FILE)) throw new Error('BLOCK: the non-matching command did not run');
+      rmSync(ALLOWED_FILE, { force: true });
+      await field.shot('case-57-blocked');
+
+      MANIFEST.push({
+        case: 57,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'A PreToolUse hook blocks one call after consent; the run continues',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 57: consent card, Allow this time, one blocked call with no approval card, one run — as specified');
+    });
+  }
+
+  /**
+   * Case 58 (Box 3): "Allow for this session" arms a later run without a card,
+   * and hooks are run-bound — a run that never loads the skill runs none.
+   */
+  if (only.includes(58)) {
+    it('case 58 — session consent, run-bound re-arm, no card', async () => {
+      const PROBE = join(DEMO_REPO, 'hook-ran.txt');
+      await ensureSkillsImported();
+      // A fresh conversation, so an earlier case's consent cannot leak in.
+      await field.newChat();
+      await field.setMode('edit');
+      const shellRun = (command) => [
+        { calls: [{ tool: 'shell', args: { command } }] },
+        { text: 'DONE' },
+      ];
+
+      // Run 1: allow for the session; the Post hook writes its marker.
+      rmSync(PROBE, { force: true });
+      await setScript(shellRun('echo one'));
+      let before = new Set(field.transcripts());
+      await field.send('/hook-post ');
+      if (!(await field.waitSkillsHooks(20000))) throw new Error('SESSION: no consent card');
+      const card = await field.skillsHooks();
+      if (card === null || card.values.join(',') !== 'run,session,decline') {
+        throw new Error(`SESSION: the click targets are ${card?.values.join(',')}`);
+      }
+      await field.shot('case-58-card');
+      await field.answerSkillsHooks('session');
+      if (!(await waitForLog(HOOKS_ALLOWED_SESSION_LINE)).includes(HOOKS_ALLOWED_SESSION_LINE)) {
+        throw new Error(`SESSION: the line "${HOOKS_ALLOWED_SESSION_LINE}" did not appear`);
+      }
+      await field.waitRunEnd(before, { tag: 'case 58 session', timeoutMs: 90000, plan: ['allow'] });
+      if (!existsSync(PROBE)) throw new Error('SESSION: the hook did not run in the first run');
+
+      // Run 2, same chat: the skill loads again and draws NO card; the hook runs.
+      rmSync(PROBE, { force: true });
+      await setScript(shellRun('echo two'));
+      before = new Set(field.transcripts());
+      await field.send('/hook-post ');
+      if (await field.waitSkillsHooks(5000)) throw new Error('SESSION: the card was offered again');
+      await field.waitRunEnd(before, { tag: 'case 58 rearm', timeoutMs: 90000, plan: ['allow'] });
+      if (!existsSync(PROBE)) throw new Error('REARM: the hook did not run in the second run');
+      await field.shot('case-58-rearm');
+
+      // Run 3, same chat: the skill is NOT loaded, so nothing is armed.
+      rmSync(PROBE, { force: true });
+      await setScript(shellRun('echo three'));
+      before = new Set(field.transcripts());
+      await field.send('Run one shell command: echo three');
+      await field.waitRunEnd(before, { tag: 'case 58 unbound', timeoutMs: 90000, plan: ['allow'] });
+      if (existsSync(PROBE)) throw new Error('UNBOUND: the hook ran in a run that never loaded the skill');
+      await field.shot('case-58-unbound');
+
+      MANIFEST.push({
+        case: 58,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'Session consent arms later loads; hooks end with the run that loaded the skill',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 58: session consent, no second card, hook runs run-bound — as specified');
+    });
+  }
+
+  /**
+   * Case 59 (Box 3): "Do not run them" prints one line, the call runs, the
+   * model is told, and a later load shows the remembered decline with no card.
+   */
+  if (only.includes(59)) {
+    it('case 59 — decline: hooks do not run, the call does', async () => {
+      await ensureSkillsImported();
+      // A fresh conversation, so an earlier case's consent cannot leak in.
+      await field.newChat();
+      await field.setMode('edit');
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'echo declined-ok' } }] },
+        { text: 'DONE' },
+      ]);
+      const logMark = (await stubLog()).log.length;
+      let before = new Set(field.transcripts());
+      await field.send('/hook-guard ');
+      if (!(await field.waitSkillsHooks(20000))) throw new Error('DECLINE: no consent card');
+      await field.shot('case-59-card');
+      await field.answerSkillsHooks('decline');
+      if (!(await waitForLog(HOOKS_DECLINED_LINE)).includes(HOOKS_DECLINED_LINE)) {
+        throw new Error(`DECLINE: the line "${HOOKS_DECLINED_LINE}" did not appear`);
+      }
+      const events = await field.waitRunEnd(before, {
+        tag: 'case 59 decline',
+        timeoutMs: 90000,
+        plan: ['allow'],
+      });
+      if (events.some((e) => e.type === 'hook-event')) throw new Error('DECLINE: a hook ran');
+      if (!events.some((e) => e.type === 'tool-event' && e.tool === 'shell' && e.phase === 'done' && e.ok === true)) {
+        throw new Error('DECLINE: the call did not run');
+      }
+      // The model was told, in its opening turn, that the hooks are off.
+      const firstRequest = (await stubLog()).log
+        .slice(logMark)
+        .find((r) => (r.toolsOffered ?? 0) > 0 && (r.userTexts ?? []).length > 0);
+      const opening = (firstRequest?.userTexts ?? []).join('\n');
+      if (!opening.includes(hooksModelNote('hook-guard'))) {
+        throw new Error(`DECLINE: the model was not told\n${opening}`);
+      }
+      await field.shot('case-59-declined');
+
+      // A later load in the same chat: no card, core's remembered line.
+      await setScript([{ text: 'DONE' }]);
+      before = new Set(field.transcripts());
+      await field.send('/hook-guard ');
+      if (await field.waitSkillsHooks(5000)) throw new Error('REMEMBERED: the card was offered again');
+      if (!(await waitForLog(hooksNotRunningLine('hook-guard'))).includes(hooksNotRunningLine('hook-guard'))) {
+        throw new Error('REMEMBERED: core\'s line did not appear');
+      }
+      await field.waitRunEnd(before, { tag: 'case 59 remembered', timeoutMs: 60000 });
+      await field.shot('case-59-remembered');
+
+      MANIFEST.push({
+        case: 59,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'A declined hook set never runs; the call does, and the decline is remembered',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 59: decline line, call ran, model told, remembered — as specified');
+    });
+  }
+
+  /**
+   * Case 60 (Box 3): "Stop running them" on /skills drops the consent, so the
+   * next load draws the card again. (The in-run half — armed hooks disappear at
+   * once — is a core unit guarantee; the window proves the stored consent.)
+   */
+  if (only.includes(60)) {
+    it('case 60 — revoke from /skills brings the card back', async () => {
+      const PROBE = join(DEMO_REPO, 'hook-ran.txt');
+      await ensureSkillsImported();
+      // A fresh conversation, so an earlier case's consent cannot leak in.
+      await field.newChat();
+      await field.setMode('edit');
+      rmSync(PROBE, { force: true });
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'echo one' } }] },
+        { text: 'DONE' },
+      ]);
+      let before = new Set(field.transcripts());
+      await field.send('/hook-post ');
+      if (!(await field.waitSkillsHooks(20000))) throw new Error('REVOKE: no consent card');
+      await field.answerSkillsHooks('session');
+      await field.waitRunEnd(before, { tag: 'case 60 session', timeoutMs: 90000, plan: ['allow'] });
+      if (!existsSync(PROBE)) throw new Error('REVOKE: the hook did not run before the revoke');
+
+      // The page shows the state and the action; the action is core's label.
+      await field.send('/skills');
+      if (!(await field.waitSkillsPage(15000))) throw new Error('REVOKE: /skills did not open');
+      const page = await field.skillsPageText();
+      if (!page.includes(HOOKS_ALLOWED_SESSION_LINE)) {
+        throw new Error(`REVOKE: the row does not say "${HOOKS_ALLOWED_SESSION_LINE}"`);
+      }
+      await field.shot('case-60-page');
+      if (!(await field.clickSkillsPageAction(HOOK_STOP_ACTION))) {
+        throw new Error(`REVOKE: no "${HOOK_STOP_ACTION}" action on the page`);
+      }
+      await driver.sleep(800);
+      const after = await field.skillsPageText();
+      if (after.includes(HOOKS_ALLOWED_SESSION_LINE)) {
+        throw new Error('REVOKE: the allowed line is still on the page');
+      }
+      await closeSkillsPage();
+      await field.shot('case-60-revoked');
+
+      // The next load asks again.
+      rmSync(PROBE, { force: true });
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'echo two' } }] },
+        { text: 'DONE' },
+      ]);
+      before = new Set(field.transcripts());
+      await field.send('/hook-post ');
+      if (!(await field.waitSkillsHooks(20000))) {
+        throw new Error('REVOKE: the card did not come back after Stop running them');
+      }
+      await field.answerSkillsHooks('run');
+      await field.waitRunEnd(before, { tag: 'case 60 reload', timeoutMs: 90000, plan: ['allow'] });
+      if (!existsSync(PROBE)) throw new Error('REVOKE: the re-allowed hook did not run');
+      await field.shot('case-60-recard');
+
+      MANIFEST.push({
+        case: 60,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'Stop running them drops the hook consent and the card returns',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 60: page row, Stop running them, consent dropped, card back — as specified');
+    });
+  }
+
+
+  /**
+   * Case 61 (Box 3, Windows): `shell: powershell` on a machine without Git
+   * Bash. The card names the shell, a command carrying `"` and `$` runs, and
+   * the labelled reminder arrives. Windows-only: it is selected on the Win11
+   * field box, never in a macOS sweep.
+   */
+  if (only.includes(61)) {
+    it('case 61 — Windows PowerShell hook: card names the shell, context arrives', async () => {
+      if (process.platform !== 'win32') {
+        throw new Error('HARNESS: case 61 runs on the Win11 field box only');
+      }
+      await ensureSkillsImported();
+      await field.setMode('edit');
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'echo ps-check' } }] },
+        { text: 'DONE' },
+      ]);
+      const logMark = (await stubLog()).log.length;
+      const before = new Set(field.transcripts());
+      await field.send('/hook-ps ');
+      if (!(await field.waitSkillsHooks(20000))) throw new Error('PS: no consent card');
+      const card = await field.skillsHooks();
+      if (card === null) throw new Error('PS: the card disappeared');
+      if (card.lines.length !== 1) throw new Error(`PS: ${card.lines.length} hook lines`);
+      if (!card.lines[0].endsWith(' · PowerShell')) {
+        throw new Error(`PS: the line "${card.lines[0]}" does not name PowerShell`);
+      }
+      await field.shot('case-61-card');
+      await field.answerSkillsHooks('run');
+      const events = await field.waitRunEnd(before, { tag: 'case 61', timeoutMs: 90000, plan: ['allow'] });
+      const hooks = events.filter((e) => e.type === 'hook-event');
+      if (hooks.length !== 1 || hooks[0].outcome !== 'ran') {
+        throw new Error(`PS: the record says ${JSON.stringify(hooks)}`);
+      }
+      const results = (await stubLog()).log
+        .slice(logMark)
+        .flatMap((r) => r.toolResults || [])
+        .map((t) => String(t.head));
+      if (!results.some((h) => h.includes(hookContextBlock('hook-ps', 'PS-RAN')))) {
+        throw new Error(`PS: the labelled reminder did not arrive\n${results.slice(-3).join(' | ')}`);
+      }
+      await field.shot('case-61-context');
+
+      MANIFEST.push({
+        case: 61,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'A PowerShell hook runs on Windows and its context arrives labelled',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 61: PowerShell line, quoted/$ command ran, labelled context — as specified');
+    });
+  }
+
+  /**
+   * Case 62 (Box 3, Windows): `shell: bash` through Git Bash on a machine with
+   * Git for Windows. A bash-only `[[ ]]` test writes the marker.
+   */
+  if (only.includes(62)) {
+    it('case 62 — Windows Git Bash hook: bash-only syntax runs', async () => {
+      if (process.platform !== 'win32') {
+        throw new Error('HARNESS: case 62 runs on the Win11 field box only');
+      }
+      const PROBE = join(DEMO_REPO, 'gb-ran.txt');
+      await ensureSkillsImported();
+      await field.setMode('edit');
+      rmSync(PROBE, { force: true });
+      await setScript([
+        { calls: [{ tool: 'shell', args: { command: 'echo gb-check' } }] },
+        { text: 'DONE' },
+      ]);
+      const before = new Set(field.transcripts());
+      await field.send('/hook-gitbash ');
+      if (!(await field.waitSkillsHooks(20000))) throw new Error('GB: no consent card');
+      const card = await field.skillsHooks();
+      if (card === null) throw new Error('GB: the card disappeared');
+      if (!card.lines[0]?.endsWith(' · Git Bash')) {
+        throw new Error(`GB: the line "${card.lines[0]}" does not name Git Bash`);
+      }
+      await field.shot('case-62-card');
+      await field.answerSkillsHooks('run');
+      const events = await field.waitRunEnd(before, { tag: 'case 62', timeoutMs: 90000, plan: ['allow'] });
+      const hooks = events.filter((e) => e.type === 'hook-event');
+      if (hooks.length !== 1 || hooks[0].outcome !== 'ran') {
+        throw new Error(`GB: the record says ${JSON.stringify(hooks)}`);
+      }
+      if (!existsSync(PROBE)) throw new Error('GB: the bash-only marker was not written');
+      await field.shot('case-62-marker');
+
+      MANIFEST.push({
+        case: 62,
+        run: 1,
+        mode: 'edit',
+        orchestration: 'solo',
+        title: 'A bash hook runs through Git Bash on Windows',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 62: Git Bash line, [[ ]] marker written — as specified');
+    });
+  }
+
+  /**
+   * Case 63 (Box 3, B-18): the plan -> edit card carries the muted foot that
+   * says where the switch lives, and the switch happens once. It needs no
+   * skills HOME: the card comes from the model's request_mode.
+   */
+  if (only.includes(63)) {
+    it('case 63 — the plan card foot names how to undo the switch', async () => {
+      const FOOT = 'Edit stays on for this chat until you change it back with the mode button.';
+      await field.setMode('plan');
+      await setScript([
+        {
+          calls: [
+            {
+              tool: 'request_mode',
+              args: { mode: 'edit', reason: 'Plan mode blocks the change; switch to edit.' },
+            },
+          ],
+        },
+        { text: 'DONE' },
+      ]);
+      const before = new Set(field.transcripts());
+      await field.send('Please switch to edit mode so you can make the change.');
+      const card = await field.waitModeCard(30000);
+      if (card === null) throw new Error('FOOT: no mode card appeared');
+      const foot = await field.modeCardFoot();
+      if (foot !== FOOT) throw new Error(`FOOT: the card's foot is "${foot}", not "${FOOT}"`);
+      await field.shot('case-63-foot');
+      await field.answerModeRequest(true);
+      await field.waitRunEnd(before, { tag: 'case 63', timeoutMs: 60000 });
+      if ((await field.modeLabel()) !== 'edit') throw new Error('FOOT: the picker is not edit');
+      const modeCards = await driver.findElements(By.css('.card.mode-card'));
+      if (modeCards.length !== 1) {
+        throw new Error(`FOOT: ${modeCards.length} mode cards — the switch asked more than once`);
+      }
+      await field.shot('case-63-switched');
+
+      MANIFEST.push({
+        case: 63,
+        run: 1,
+        mode: 'plan',
+        orchestration: 'solo',
+        title: 'The plan-to-edit card carries the muted foot naming how to undo the switch',
+        transcript: field.lastTranscript,
+        transcriptOk: true,
+        screenFailures: [],
+      });
+      console.log('  case 63: plan foot exact, switch once, picker edit — as specified');
     });
   }
 

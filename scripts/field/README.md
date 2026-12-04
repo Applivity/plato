@@ -42,24 +42,35 @@ direct call, and a model-loaded shell skill in plan getting the block sentence
 and `request_mode`), **and 56 with `allowed-tools` as a grant** (one card at
 load in edit, the two scopes and their lifetime, a dismissal differing from
 "Ask every time", the whole-shell caution, and the card drawn inside a run for
-a model-loaded skill) — see the table below.
-**The scripted suite is 53 cases in 70 runs:** the 41 table cases in `cases.mjs`
-(whose runs add to 58) plus the twelve single-run tests 37–41, 49–53, 55 and 56. **Case 43 is
+a model-loaded skill), **and 57–60 with a skill's hooks** (the consent card and
+"Allow this time", a `PreToolUse` hook blocking one call while the run
+continues, session consent arming a later load with no card, hooks ending with
+the run that loaded the skill, a decline that lets the call run while the model
+is told, and `Stop running them` on `/skills` bringing the card back), **61–62
+on the Win11 box** (`shell: powershell` and `shell: bash` through Git Bash, each
+card line naming its shell), **and 63 with the plan card's foot** (`Edit stays
+on for this chat…`, on the plan→edit card only, switching once) — see the table
+below.
+**The scripted suite is 60 cases in 77 runs:** the 41 table cases in `cases.mjs`
+(whose runs add to 58) plus the nineteen single-run tests 37–41, 49–53, 55–63. **Case 43 is
 numbered last and runs before case 29**, because case 29 closes the chat panel
 and nothing after it can reach into the window. **Two further cases (30, 31)
 cover the queue
 and the pause against a REAL model** and run only under `PLATO_FIELD_REAL=1`;
 they are not part of the scripted suite and need the founder's key file.
 
-**Cases 52, 53, 55 and 56 own their HOME.** They observe the skills question at
+**Cases 52–62 own their HOME.** They observe the skills question at
 launch, so a previous case's `newChat()` would remove the card they look for;
 and the six skill sources include `~/.claude/skills`, which must never be the
 founder's own folder. `run-field.mjs` therefore does three things when
-`FIELD_CASES` names 52, 53, 55 or 56: it re-creates `tmp/field/home`, seeds
+`FIELD_CASES` names any of 52–62: it re-creates `tmp/field/home`, seeds
 `~/.claude/skills/demo-skill/SKILL.md` there (55 also seeds five fixtures:
 read-only, write, two-command, failing and `disallowed-tools: web_fetch`; 56
 seeds `grant-skill` with `allowed-tools: Write` and `whole-shell-skill` with
-`allowed-tools: Bash(*)`), and
+`allowed-tools: Bash(*)`; 57–62 seed `hook-guard` (a `PreToolUse` script that
+exits 2 with `blocked by guard`), `hook-post` (a `PostToolUse` hook writing
+`hook-ran.txt` through `$CLAUDE_PROJECT_DIR`), and on the Windows pair
+`hook-ps` (`shell: powershell`) and `hook-gitbash` (`shell: bash`)), and
 points `HOME` (and so core's `homedir()`) at that folder. `PLATO_HOME` already defaults inside it, so the
 ledger a case edits is `tmp/field/home/.plato/skills-state.json`. The real home
 is kept for the "we never wrote there" checks. Case 52 runs first and consumes
@@ -72,7 +83,16 @@ FIELD_CASES=52 node scripts/field/run-field.mjs
 FIELD_CASES=53 node scripts/field/run-field.mjs
 FIELD_CASES=55 node scripts/field/run-field.mjs
 FIELD_CASES=56 node scripts/field/run-field.mjs
+FIELD_CASES=57 node scripts/field/run-field.mjs
+FIELD_CASES=63 node scripts/field/run-field.mjs
 ```
+
+**The hooks cases answer the consent card with the card's own `data-value`
+targets** (`run` / `session` / `decline`), never a label, and a model-loaded
+skill's card is answered by `waitRunEnd` from `hookAnswers` (undeclared → it is
+declined so the run finishes without running code). Case 63 needs no skills
+HOME: its card comes from the model's own `request_mode`, and whichever case
+answers the launch import first consumes it.
 
 Case 53's "relaunch" is VS Code's own **Developer: Reload Window**: the
 extension host restarts, activation reads the ledger again, and the question is
@@ -570,7 +590,10 @@ card, and DENIES anything else it recognises. A card whose class is not in
 run parks until the 180-second timeout — reported as "run never completed", which
 names neither the card nor the question. Adding a card means adding it to
 `cardKind` AND giving `waitRunEnd` a branch for it. **An unrecognised card is a
-hang, not a failure.**
+hang, not a failure.** The hook consent card (`.card.skills-hooks`, 2026-12-04)
+was registered exactly that way: `cardKind` kind `hooks`, a `waitRunEnd` branch
+answering from `hookAnswers` (undeclared → declined), and `skillsHooks` /
+`answerSkillsHooks` reading and clicking the card's `data-value` targets.
 
 **The stub answers every `calls` entry in ONE turn.** So a case that scripts two
 reads of the same file does not get two turns to answer a card in — both calls

@@ -12,7 +12,8 @@
  */
 import { join } from 'node:path';
 
-export const DEMO_REPO = '/Users/ai/Desktop/HcadPublicAndroid-demo';
+export const DEMO_REPO =
+  process.env['PLATO_FIELD_DEMO'] ?? '/Users/ai/Desktop/HcadPublicAndroid-demo';
 
 /**
  * D49bt: the fake MCP server case 29 configures. It lives HERE rather than in
@@ -1734,3 +1735,60 @@ export const CASES = [
     ],
   },
 ];
+
+/**
+ * Box 3 (2026-12-04): the hook skills a field run seeds into its throwaway HOME.
+ *
+ * The files live here, beside the other fixtures, so `run-field.mjs` writes
+ * exactly what a case compiles: `parseSkillFile` + `compileHooks` over these
+ * strings is what the product will do when the skill is imported.
+ *
+ * `hook-guard` blocks one command through a `PreToolUse` script (exit 2 with
+ * `blocked by guard`). `hook-post` writes its marker through the environment a
+ * hook is handed. The Windows pair carries its own shell: PowerShell runs a
+ * `.ps1` whose command text holds `"` and `$`; Git Bash runs a bash-only
+ * `[[ ]]` test.
+ */
+export const HOOK_FIXTURES = {
+  'hook-guard': {
+    'SKILL.md':
+      '---\nname: hook-guard\ndescription: Stops one shell command with a hook.\n' +
+      'hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n' +
+      '          command: sh "${CLAUDE_SKILL_DIR}/guard.sh"\n---\n' +
+      'Run the shell commands the person asks for, then reply with the word DONE.\n',
+    'guard.sh':
+      '#!/bin/sh\npayload=$(cat)\ncase "$payload" in\n' +
+      '  *blocked-command*) echo "blocked by guard" >&2; exit 2 ;;\nesac\nexit 0\n',
+  },
+  'hook-post': {
+    'SKILL.md':
+      '---\nname: hook-post\ndescription: Writes a marker after a shell command.\n' +
+      'hooks:\n  PostToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n' +
+      '          command: printf ran > "$CLAUDE_PROJECT_DIR/hook-ran.txt"\n---\n' +
+      'Run the shell command the person asks for, then reply with the word DONE.\n',
+  },
+};
+
+/** Box 3: the two Windows shells, seeded only for cases 61 and 62. */
+export const HOOK_WINDOWS_FIXTURES = {
+  // The command is INLINE on purpose. A PowerShell hook that names a `.ps1`
+  // keeps the machine's execution policy (the spec refuses `-ExecutionPolicy
+  // Bypass`), so on a `Restricted` box it would never run; `-EncodedCommand`
+  // carries inline code past that, and the command text still holds `"`, `$`
+  // and `;` — the quoting the case is about.
+  'hook-ps': {
+    'SKILL.md':
+      '---\nname: hook-ps\ndescription: Adds context with a PowerShell hook.\n' +
+      'hooks:\n  PostToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n' +
+      '          shell: powershell\n' +
+      '          command: \'$null = [Console]::In.ReadToEnd(); [Console]::Out.WriteLine(\'\'{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"PS-RAN"}}\'\')\'\n---\n' +
+      'Run the shell command the person asks for, then reply with the word DONE.\n',
+  },
+  'hook-gitbash': {
+    'SKILL.md':
+      '---\nname: hook-gitbash\ndescription: Writes a marker with a Git Bash hook.\n' +
+      'hooks:\n  PostToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n' +
+      '          shell: bash\n          command: \'[[ -n "$CLAUDE_PROJECT_DIR" ]] && printf GB > "$CLAUDE_PROJECT_DIR/gb-ran.txt"\'\n---\n' +
+      'Run the shell command the person asks for, then reply with the word DONE.\n',
+  },
+};

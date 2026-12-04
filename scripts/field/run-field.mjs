@@ -33,7 +33,7 @@
  * fresh build. Without the override a stale build cannot be tested at all.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -60,9 +60,21 @@ const SCRATCH_FILES = [
   'shell-probe-two.txt',
   // Case 56 (Box 2): the granted write tool writes this.
   'grant-probe.txt',
+  // Case 58/60/61/62 (Box 3): the hooks' own markers.
+  'hook-ran.txt',
+  'gb-ran.txt',
+  // Case 57: the blocked command must not run; the allowed one writes this.
+  'blocked-command.txt',
+  'allowed-ok.txt',
 ];
 
-import { DATE_HELPER, DEMO_REPO, VIEW_MODEL } from './cases.mjs';
+import {
+  DATE_HELPER,
+  DEMO_REPO,
+  HOOK_FIXTURES,
+  HOOK_WINDOWS_FIXTURES,
+  VIEW_MODEL,
+} from './cases.mjs';
 import { runsDirFor } from './verdict.mjs';
 
 // 1 — the editor's environment must not leak into the editor under test.
@@ -111,7 +123,8 @@ const SKILLS_RUN =
   CASE_NUMBERS.includes(52) ||
   CASE_NUMBERS.includes(53) ||
   CASE_NUMBERS.includes(55) ||
-  CASE_NUMBERS.includes(56);
+  CASE_NUMBERS.includes(56) ||
+  [57, 58, 59, 60, 61, 62].some((n) => CASE_NUMBERS.includes(n));
 if (SKILLS_RUN) {
   const userHome = resolve(ROOT, 'tmp', 'field', 'home');
   rmSync(userHome, { recursive: true, force: true });
@@ -180,19 +193,46 @@ if (SKILLS_RUN) {
         'allowed-tools: Bash(*)\n---\nThe person wants to check your tools. Reply with the word CHECKED.',
     );
   }
+  // Case 57–62 (Box 3): the hook fixtures, from cases.mjs. Seed the pair the
+  // selected cases use, so 57–60 keep their three-skill world and 61/62 get
+  // their own shells without changing it.
+  const HOOKS_MAC = [57, 58, 59, 60].some((n) => CASE_NUMBERS.includes(n));
+  const HOOKS_WIN = [61, 62].some((n) => CASE_NUMBERS.includes(n));
+  if (HOOKS_MAC || HOOKS_WIN) {
+    const writeFixtures = (set) => {
+      for (const [name, files] of Object.entries(set)) {
+        for (const [rel, text] of Object.entries(files)) {
+          const dir = join(userHome, '.claude', 'skills', name);
+          mkdirSync(dir, { recursive: true });
+          const file = join(dir, rel);
+          writeFileSync(file, text);
+          if (rel.endsWith('.sh')) chmodSync(file, 0o755);
+        }
+      }
+    };
+    if (HOOKS_MAC) writeFixtures(HOOK_FIXTURES);
+    if (HOOKS_WIN) writeFixtures(HOOK_WINDOWS_FIXTURES);
+  }
   process.env['HOME'] = userHome;
+  // Windows resolves `os.homedir()` from USERPROFILE, not HOME.
+  process.env['USERPROFILE'] = userHome;
   process.env['PLATO_FIELD_USER_HOME'] = userHome;
   process.env['PLATO_FIELD_REAL_HOME'] = REAL_HOME;
   // `say` is declared below; this runs before it, so use the plain logger.
   console.log(
     `\n== skills run: HOME is ${userHome}, seeded with ~/.claude/skills/demo-skill` +
       (CASE_NUMBERS.includes(55) ? ' and the case-55 fixtures' : '') +
-      (CASE_NUMBERS.includes(56) ? ' and the case-56 fixtures' : ''),
+      (CASE_NUMBERS.includes(56) ? ' and the case-56 fixtures' : '') +
+      ([57, 58, 59, 60, 61, 62].some((n) => CASE_NUMBERS.includes(n))
+        ? ' and the case-57..62 hook fixtures'
+        : ''),
   );
 }
 const VSCODE_VERSION = '1.136.0';
 const PORT = process.env['PLATO_STUB_PORT'] ?? '4599';
 
+/** The git to use: overridable, because not every field box has git on PATH. */
+export const GIT = process.env['PLATO_FIELD_GIT'] ?? 'git';
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
 const say = (m) => console.log(`\n== ${m}`);
 
@@ -219,17 +259,17 @@ try {
 // 2 — the demo repo: on the harness's own branch, clear its scratch first; on a
 // real branch, require the targets to be untouched before creating one.
 const TARGETS = [DATE_HELPER, VIEW_MODEL];
-const branch = sh('git', ['-C', DEMO_REPO, 'branch', '--show-current']).stdout.trim();
+const branch = sh(GIT, ['-C', DEMO_REPO, 'branch', '--show-current']).stdout.trim();
 
 if (branch.startsWith('plato-field-test')) {
   say(`on test branch ${branch} — resetting the harness's own scratch edits`);
-  const reset = sh('git', ['-C', DEMO_REPO, 'checkout', '--', ...TARGETS]);
+  const reset = sh(GIT, ['-C', DEMO_REPO, 'checkout', '--', ...TARGETS]);
   if (reset.status !== 0) {
     console.error(reset.stderr || reset.stdout);
     process.exit(2);
   }
 } else {
-  const dirty = sh('git', ['-C', DEMO_REPO, 'status', '--porcelain', '--', ...TARGETS]).stdout.trim();
+  const dirty = sh(GIT, ['-C', DEMO_REPO, 'status', '--porcelain', '--', ...TARGETS]).stdout.trim();
   if (dirty.length > 0) {
     console.error(`refusing to run: these files have uncommitted edits that are not the harness's:\n${dirty}`);
     process.exit(2);
@@ -240,7 +280,7 @@ if (branch.startsWith('plato-field-test')) {
   }
   const name = `plato-field-test-${new Date().toISOString().slice(0, 10)}`;
   say(`creating branch ${name} in the demo repo`);
-  const made = sh('git', ['-C', DEMO_REPO, 'checkout', '-b', name]);
+  const made = sh(GIT, ['-C', DEMO_REPO, 'checkout', '-b', name]);
   if (made.status !== 0) {
     console.error(made.stderr || made.stdout);
     process.exit(2);
@@ -368,7 +408,7 @@ try {
       say(`removed the harness's own scratch file ${name}`);
     }
   }
-  const diff = sh('git', ['-C', DEMO_REPO, 'diff', '--stat']).stdout.trim();
+  const diff = sh(GIT, ['-C', DEMO_REPO, 'diff', '--stat']).stdout.trim();
   say('what the harness changed in the demo repo (nothing is committed or pushed)');
   console.log(diff.length > 0 ? diff : '  (no changes)');
 }

@@ -733,6 +733,18 @@ export class Field {
         skill: (await grants[0].getAttribute('data-skill')) ?? '',
       };
     }
+    // 2026-12-04 (Box 3): the hook consent card, by class and the answered
+    // marker. It may be drawn outside a run (a typed `/name`) or inside one (a
+    // model-loaded skill), so `waitSkillsHooks` and `waitRunEnd` both know it.
+    const hookCards = await this.driver.findElements(By.css('.card.skills-hooks:not(.answered)'));
+    if (hookCards.length > 0) {
+      const h = await hookCards[0].findElement(By.css('h3'));
+      return {
+        kind: 'hooks',
+        heading: (await h.getText()).trim(),
+        skill: (await hookCards[0].getAttribute('data-skill')) ?? '',
+      };
+    }
     for (const h of await this.driver.findElements(By.css('div.card h3'))) {
       const text = (await h.getText()).trim();
       if (/^Plato has (a question|a few questions)$/.test(text)) {
@@ -900,9 +912,120 @@ export class Field {
     await this.driver.sleep(SETTLE_MS);
   }
 
+  /** 2026-12-04 (Box 3): is the hook consent card on screen? */
+  async skillsHooksOpen() {
+    return (await this.cardKind()).kind === 'hooks';
+  }
+
+  /**
+   * The live hook consent card's data and text, or null.
+   *
+   * Values come from `data-value` — `run`, `session`, `decline` — so a case
+   * clicks by meaning; the lines, caution and foot are core's strings, read
+   * from the card the person sees.
+   */
+  async skillsHooks() {
+    const cards = await this.driver.findElements(By.css('.card.skills-hooks'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) return null;
+    const buttons = await live.findElements(By.css('.actions button'));
+    const values = [];
+    for (const b of buttons) values.push((await b.getAttribute('data-value')) || '');
+    const list = [];
+    for (const row of await live.findElements(By.css('.sh-line'))) {
+      list.push((await row.getText()).trim());
+    }
+    const text = async (selector) => {
+      const els = await live.findElements(By.css(selector));
+      return els.length === 0 ? '' : (await els[0].getText()).trim();
+    };
+    return {
+      skill: (await live.getAttribute('data-skill')) || '',
+      values,
+      lines: list,
+      heading: await text('h3'),
+      body: await text('.skills-body'),
+      cautionLead: await text('.sh-caution-lead'),
+      caution: await text('.sh-caution-text'),
+      foot: await text('.skills-foot'),
+      text: (await live.getText()).trim(),
+    };
+  }
+
+  /** Wait for the hook consent card. It may be outside a run, so no run is needed. */
+  async waitSkillsHooks(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.skillsHooksOpen()) return true;
+      await this.driver.sleep(200);
+    }
+    return false;
+  }
+
+  /**
+   * Answer the hook consent card the way a person does: one of the three
+   * buttons, or the × (`dismiss`). Every click is located INSIDE
+   * `.card.skills-hooks`, so it can never hit another card.
+   */
+  async answerSkillsHooks(which) {
+    const cards = await this.driver.findElements(By.css('.card.skills-hooks'));
+    let live = null;
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (!/\banswered\b/.test(cls)) live = c;
+    }
+    if (live === null) throw new Error('no live hooks card to answer');
+    if (which === 'dismiss') {
+      await this.clickElement(await live.findElement(By.css('.skills-close')));
+    } else {
+      await this.clickElement(await live.findElement(By.css(`.actions button[data-value="${which}"]`)));
+    }
+    this.log(`  answered the hooks card: ${which}`);
+    await this.driver.sleep(SETTLE_MS);
+  }
+
+  /**
+   * 2026-12-04 (Box 3, B-18): the muted foot on a live mode card, or ''.
+   * Only the plan -> edit card carries it; the stay card and every other card
+   * have no `.mode-foot`, so a missing element is the correct empty answer.
+   */
+  async modeCardFoot() {
+    const cards = await this.driver.findElements(By.css('.card.mode-card'));
+    for (const c of cards) {
+      const cls = (await c.getAttribute('class')) || '';
+      if (/\banswered\b/.test(cls)) continue;
+      const feet = await c.findElements(By.css('.mode-foot'));
+      return feet.length === 0 ? '' : (await feet[0].getText()).trim();
+    }
+    return '';
+  }
+
+  /** Click a `/skills` page action by its label (core's own string). */
+  async clickSkillsPageAction(label) {
+    const buttons = await this.driver.findElements(By.css('.card.skills-page .actions button'));
+    for (const b of buttons) {
+      if ((await b.getText()).trim() === label) {
+        await this.clickElement(b);
+        await this.driver.sleep(SETTLE_MS);
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** 2026-12-02: the `/skills` page, if it is open (S-E8/S-E10/S-E11). */
   async skillsPageOpen() {
     return (await this.driver.findElements(By.css('.card.skills-page'))).length > 0;
+  }
+
+  /** The live `/skills` page's own text — never the whole chat log. */
+  async skillsPageText() {
+    const cards = await this.driver.findElements(By.css('.card.skills-page'));
+    return cards.length === 0 ? '' : (await cards[cards.length - 1].getText()).trim();
   }
 
   /** Wait for the `/skills` page to be drawn after typing `/skills`. */
@@ -2111,7 +2234,7 @@ export class Field {
    * recorded, denied, and the run allowed to finish. An array means click those
    * decisions in that order, one per card.
    */
-  async waitRunEnd(before, { plan = undefined, timeoutMs = 180000, tag = '', question = undefined, cancelOnQuestion = false, stuckStop = false, stuckGuidance = '', revealAnswer = undefined, modeAnswers = undefined, grantAnswers = undefined, during = undefined } = {}) {
+  async waitRunEnd(before, { plan = undefined, timeoutMs = 180000, tag = '', question = undefined, cancelOnQuestion = false, stuckStop = false, stuckGuidance = '', revealAnswer = undefined, modeAnswers = undefined, grantAnswers = undefined, hookAnswers = undefined, during = undefined } = {}) {
     const started = Date.now();
     let step = 0;
     let didDuring = false;
@@ -2121,12 +2244,15 @@ export class Field {
     let stuckCards = 0;
     let revealCards = 0;
     let grantCards = 0;
+    let hookCards = 0;
     this.questionSeen = false;
     this.stuckSeen = false;
     this.revealSeen = false;
     this.grantSeen = false;
+    this.hookSeen = false;
     this.modeRequests = [];
     this.grantRequests = [];
+    this.hookRequests = [];
     this.lastWatch = null;
     this.watchLines = 0;
 
@@ -2246,6 +2372,26 @@ export class Field {
           this.log(`  grant card -> ${choice}`);
         }
         await this.answerSkillsGrant(choice);
+      }
+
+      // 2026-12-04 (Box 3): a model-loaded skill asks to run its hooks while
+      // the run is parked on the consent card. A declared case answers it from
+      // `hookAnswers`, in order; an UNDECLARED one is declined — the safe
+      // answer that runs no code — and the run finishes.
+      if (finished === null && hookCards < 5 && (await this.skillsHooksOpen())) {
+        hookCards += 1;
+        this.hookSeen = true;
+        const want = Array.isArray(hookAnswers)
+          ? hookAnswers[this.hookRequests.length]
+          : undefined;
+        const choice = want ?? 'decline';
+        this.hookRequests.push({ tag, answer: choice, requested: want !== undefined });
+        if (want === undefined) {
+          this.log(`  UNEXPECTED hooks card — answering "${choice}" so the run can finish`);
+        } else {
+          this.log(`  hooks card -> ${choice}`);
+        }
+        await this.answerSkillsHooks(choice);
       }
 
       // D49bc: the run is parked on a protected file Plato cannot mask. A
@@ -2483,6 +2629,18 @@ export class Field {
   /** Card headings currently in the log, in order. */
   async cardHeadings() {
     const out = [];
+    // 2026-12-04 (Box 3): the hook consent card, by class and the answered
+    // marker. It may be drawn outside a run (a typed `/name`) or inside one (a
+    // model-loaded skill), so `waitSkillsHooks` and `waitRunEnd` both know it.
+    const hookCards = await this.driver.findElements(By.css('.card.skills-hooks:not(.answered)'));
+    if (hookCards.length > 0) {
+      const h = await hookCards[0].findElement(By.css('h3'));
+      return {
+        kind: 'hooks',
+        heading: (await h.getText()).trim(),
+        skill: (await hookCards[0].getAttribute('data-skill')) ?? '',
+      };
+    }
     for (const h of await this.driver.findElements(By.css('div.card h3'))) {
       out.push((await h.getText()).trim());
     }

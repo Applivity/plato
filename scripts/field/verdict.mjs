@@ -105,6 +105,8 @@ export function analyse(events) {
     approvals: of('approval-requested'),
     decisions: of('approval-decided'),
     toolEvents: of('tool-event'),
+    /** Box 3: a skill's hook ran, blocked, failed or could not be checked. */
+    hookEvents: of('hook-event'),
     notices: of('notice').map((e) => e.text),
     /** The notice events themselves, so a rule can read a notice's COLOUR tag. */
     noticeEvents: of('notice'),
@@ -1387,6 +1389,196 @@ const RULES = {
     {
       name: 'no approval card was raised for a text-only reply',
       ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+  // 57 — a PreToolUse hook blocks one call after consent (2026-12-04). The
+  // last transcript is the single run: one `hook-event` blocked, one other
+  // shell call completed, and exactly one approval card (the blocked call
+  // never asked). The "no command text" half is read from the raw file by the
+  // case, because these events deliberately carry none to compare.
+  57: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'the Bash guard recorded one blocked and one passing call',
+      ok:
+        a.hookEvents.length === 2 &&
+        a.hookEvents.filter((e) => e.outcome === 'blocked').length === 1 &&
+        a.hookEvents.filter((e) => e.outcome === 'ran').length === 1 &&
+        a.hookEvents.every((e) => e.event === 'PreToolUse'),
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'exactly one approval card was raised (the blocked call never asked)',
+      ok: a.approvals.length === 1,
+      detail: `${a.approvals.length} card(s)`,
+    },
+    {
+      name: 'the non-matching shell call ran',
+      ok: a.doneFor('shell').length === 1,
+      detail: summarise(a.phasesFor('shell')),
+    },
+  ],
+
+  // 58 — the LAST transcript is the run that never loaded the skill: no hook,
+  // no consent card, and the shell still ran. The session and re-arm halves
+  // are asserted run by run in the case.
+  58: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'a run that never loaded the skill recorded no hook-event',
+      ok: a.hookEvents.length === 0,
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'its shell call ran',
+      ok: a.doneFor('shell').length === 1,
+      detail: summarise(a.phasesFor('shell')),
+    },
+  ],
+
+  // 59 — the LAST transcript is the remembered decline: no card, no hook, and
+  // only the model's text reply.
+  59: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'no hook-event was recorded for a declined set',
+      ok: a.hookEvents.length === 0,
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'no approval card was raised on the remembered-decline load',
+      ok: a.approvals.length === 0,
+      detail: `${a.approvals.length} card(s)`,
+    },
+  ],
+
+  // 60 — the LAST transcript is the load after the revoke: the card returned
+  // and the re-allowed hook ran.
+  60: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'one PostToolUse hook-event ran after the revoke',
+      ok:
+        a.hookEvents.length === 1 &&
+        a.hookEvents[0].event === 'PostToolUse' &&
+        a.hookEvents[0].outcome === 'ran',
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'the shell call ran',
+      ok: a.doneFor('shell').length === 1,
+      detail: summarise(a.phasesFor('shell')),
+    },
+  ],
+
+  // 61/62 — one hook ran, one shell call ran, nothing failed.
+  61: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'one PowerShell hook-event ran',
+      ok: a.hookEvents.length === 1 && a.hookEvents[0].outcome === 'ran',
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'the shell call ran',
+      ok: a.doneFor('shell').length === 1,
+      detail: summarise(a.phasesFor('shell')),
+    },
+  ],
+
+  62: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'one Git Bash hook-event ran',
+      ok: a.hookEvents.length === 1 && a.hookEvents[0].outcome === 'ran',
+      detail: JSON.stringify(a.hookEvents),
+    },
+    {
+      name: 'the shell call ran',
+      ok: a.doneFor('shell').length === 1,
+      detail: summarise(a.phasesFor('shell')),
+    },
+  ],
+
+  // 63 — the plan -> edit switch: approved once, no second card, no tool card.
+  63: (a) => [
+    {
+      name: 'the run completed',
+      ok: a.completed.some((e) => e.reason === 'complete'),
+      detail: a.completed.map((e) => e.reason).join(', ') || 'no run-completed',
+    },
+    {
+      name: 'the run did not fail',
+      ok: a.failed.length === 0,
+      detail: a.failed.length === 0 ? 'no failure' : JSON.stringify(a.failed[0]),
+    },
+    {
+      name: 'one plan-to-edit request was approved',
+      ok:
+        a.modeRequests.length === 1 &&
+        a.modeRequests[0].from === 'plan' &&
+        a.modeRequests[0].to === 'edit' &&
+        a.modeRequests[0].approved === true,
+      detail: JSON.stringify(a.modeRequests),
+    },
+    {
+      name: 'no second mode card and no approval card',
+      ok: a.modeRequests.length === 1 && a.approvals.length === 0,
       detail: `${a.approvals.length} card(s)`,
     },
   ],
