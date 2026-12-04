@@ -1597,6 +1597,40 @@ them, and the gaps are invisible. The honest alternatives if it bites: leave it 
 runs everything unasked), or grant one command shape at a time as a named, narrow decision like
 the read-only allowlist (D49an).
 
+## Skills — the remaining gap, for a future round
+
+The skills work is published through Box 3 (2026-12-04). This is the list of
+what the build does not yet do. It is input for planning the next round. It is
+a list of gaps, not a plan, and it gives no order.
+
+- **Ignored frontmatter fields.** `context: fork`, `agent`, `model`, `effort`,
+  `paths`, `background`, `shell` and `tools` stay in the file, are named on the
+  skill's card, and have no effect.
+- **Hooks — events.** Only `PreToolUse` (block only), `PostToolUse` and
+  `PostToolUseFailure` are carried. Not carried: `Stop`, `SubagentStop`,
+  `UserPromptSubmit`, `UserPromptExpansion`, `SessionStart`, `SessionEnd`,
+  `PreCompact`/`PostCompact`, `PermissionRequest`, `PreSkillShellCommand`,
+  `Notification`, and the rest of Claude's event list.
+- **Hooks — entry fields.** A hook with `if` is not offered. Only `type:
+  command` is honoured; `http`, `mcp_tool`, `prompt` and `agent` are dropped,
+  with a line. `async`/`asyncRewake`, `onFailure`, `args`/exec form,
+  `statusMessage` and the like are ignored. `once` is honoured. Subagent
+  frontmatter hooks have no meaning, because Plato has one worker.
+- **Plugins.** Plugins are not imported, so plugin-shipped hooks are not
+  reached. The plugin marketplace and the Agent Plugins layout are a separate
+  R&D item.
+- **Terminal transports.** `plato --plain` and `plato --acp` carry no skills.
+- **Windows.** Every shell command asks in edit. A bash hook needs Git for
+  Windows. A PowerShell hook that calls a `.ps1` obeys the machine's execution
+  policy; Plato passes no `-ExecutionPolicy Bypass`.
+- **Compatibility differences to keep visible.** Argument substitution happens
+  inside each shell command after Plato's own scan; Claude substitutes first.
+  The hook payload's `tool_response` is Plato's shape and is not claimed as
+  Claude parity. The listing caps stay: 1,536 characters per skill and 12,000
+  in total.
+- **Consent UX.** Consent is per skill and per hook set, in memory. There is no
+  per-hook disable, and revoke is per skill (`Stop running them`).
+
 ## Ground rules for any agent working here
 
 - Surgical changes only; touch only what the current milestone requires.
