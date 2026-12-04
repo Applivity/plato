@@ -44,7 +44,14 @@ import {
   workspaceFiles,
   type FileMenuData,
 } from '../fileCompletion.js';
-import { EVERY_SHELL_WARNING, GRANT_CARD_TITLE } from '@applivity/plato-core';
+import {
+  EVERY_SHELL_WARNING,
+  GRANT_CARD_TITLE,
+  HOOK_CARD_FOOT,
+  HOOK_CARD_TITLE,
+  HOOK_CAUTION_BODY,
+  HOOK_CAUTION_LEAD,
+} from '@applivity/plato-core';
 import { Markdown } from './Markdown.js';
 import { SetupScreen } from './Setup.js';
 import { Welcome } from './Welcome.js';
@@ -409,6 +416,17 @@ export function App({
         if (!key.ctrl && !key.meta && input.length > 0) {
           session.cardNotice(`'${input.trim()}' is not a choice; nothing changed — use the arrows and Enter, or Esc.`);
         }
+        return;
+      }
+      // Box 3: `v` opens the whole hook list when the card windows some away,
+      // so nobody is asked to approve a command they cannot read.
+      if (card.kind === 'hook-consent') {
+        if ((input === 'v' || input === 'V') && card.lines.length > Math.max(2, rows - 18)) {
+          session.cardShowHookList();
+        }
+        return;
+      }
+      if (card.kind === 'hook-list') {
         return;
       }
       if (input === ' ') {
@@ -805,7 +823,7 @@ export function App({
         <LiveAnswer text={state.streaming} columns={columns} rows={rows} />
       )}
       {state.setup || state.card === null ? null : (
-        <CardView card={state.card} columns={columns} />
+        <CardView card={state.card} columns={columns} rows={rows} />
       )}
       {state.setup || state.observers.length === 0 ? null : (
         <ObserverStrip observers={state.observers} />
@@ -1452,27 +1470,39 @@ function capLines(text: string, limit: number): string {
 export function CardView({
   card,
   columns,
+  rows = 40,
 }: {
   card: Card;
   columns: number;
+  rows?: number;
 }): ReactElement {
   const resume =
     card.kind === 'resume'
       ? menuWindow(card.choices.length, card.selected)
       : null;
+  // Box 3: the consent card windows a long hook list; `v` opens it whole.
+  const hookBudget = Math.max(2, rows - 18);
+  const hookHidden = card.kind === 'hook-consent' ? Math.max(0, card.lines.length - hookBudget) : 0;
+  const listVisible = Math.max(3, rows - 8);
+  const listStart =
+    card.kind === 'hook-list'
+      ? Math.min(card.offset, Math.max(0, card.lines.length - listVisible))
+      : 0;
   return (
     <Box
       flexDirection="column"
       borderStyle="round"
       borderColor={
-        card.kind === 'approval'
-          ? 'yellow'
-          : card.kind === 'mode' ||
-              card.kind === 'invocation' ||
-              card.kind === 'grant' ||
-              card.kind === 'outside'
-            ? 'magenta'
-            : 'cyan'
+        card.kind === 'hook-consent' || card.kind === 'hook-list'
+          ? 'red'
+          : card.kind === 'approval'
+            ? 'yellow'
+            : card.kind === 'mode' ||
+                card.kind === 'invocation' ||
+                card.kind === 'grant' ||
+                card.kind === 'outside'
+              ? 'magenta'
+              : 'cyan'
       }
       paddingX={1}
       marginTop={1}
@@ -1546,6 +1576,8 @@ export function CardView({
           <Text dimColor>{MODE_MEANING[card.mode]}</Text>
           <Text dimColor>Plato is in {card.current} mode now.</Text>
           <OptionList options={card.options} selected={card.selected} />
+          {/* Box 3 (B-18): only the plan→edit switch carries this sentence. */}
+          {card.foot !== undefined ? <Text dimColor>{card.foot}</Text> : null}
           <Text dimColor>↑↓ move · Enter picks · Esc stays in {card.current}</Text>
         </>
       ) : null}
@@ -1580,6 +1612,50 @@ export function CardView({
           ) : null}
           <OptionList options={card.options} selected={card.selected} />
           <Text dimColor>{GRANT_CARD_HINT}</Text>
+        </>
+      ) : null}
+
+      {card.kind === 'hook-consent' ? (
+        <>
+          {/* Box 3: core owns every string; red belongs to this card alone. */}
+          <Text bold>{HOOK_CARD_TITLE}</Text>
+          <Text>{card.body}</Text>
+          {/* Only the hook list is windowed, so the caution and the buttons
+              stay on screen; `v` opens the whole list when lines are hidden. */}
+          {(hookHidden > 0 ? card.lines.slice(0, hookBudget) : card.lines).map((line, index) => (
+            <Text key={`${index}-${line}`}>{line}</Text>
+          ))}
+          {hookHidden > 0 ? (
+            <Text dimColor>
+              … {hookHidden} more lines. Press v to read them.
+            </Text>
+          ) : null}
+          <Text color="red" bold>
+            ⚠ {HOOK_CAUTION_LEAD}
+          </Text>
+          <Text color="red">{HOOK_CAUTION_BODY}</Text>
+          <Text dimColor>{HOOK_CARD_FOOT}</Text>
+          <OptionList options={card.options} selected={card.selected} />
+          <Text dimColor>{GRANT_CARD_HINT}</Text>
+        </>
+      ) : null}
+
+      {card.kind === 'hook-list' ? (
+        <>
+          <Text bold>
+            All commands the skill "{card.skill}" will run
+          </Text>
+          {card.lines
+            .slice(listStart, listStart + listVisible)
+            .map((line, index) => (
+              <Text key={`${index}-${line}`}>{line}</Text>
+            ))}
+          <Text dimColor>
+            {card.lines.length > 0
+              ? `${listStart + 1}–${Math.min(listStart + listVisible, card.lines.length)} of ${card.lines.length} · `
+              : ''}
+            ↑↓ scroll · Esc back to the card
+          </Text>
         </>
       ) : null}
 

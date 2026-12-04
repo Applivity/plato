@@ -61,4 +61,88 @@ describe('a turn in the transcript', () => {
     const answer = draw({ kind: 'assistant', text: 'a reply that is short' });
     expect(answer[0]?.startsWith('│')).toBe(true);
   });
+
+  it('draws the hook consent card with its caution, foot and options (Box 3)', () => {
+    const out = renderToString(
+      createElement(CardView, {
+        card: {
+          kind: 'hook-consent',
+          skill: 'guard',
+          body: 'The skill "guard" wants to run these commands by itself while it works:',
+          lines: ['Before a tool call · exit 2'],
+          options: ['Allow this time', 'Allow for this session', 'Do not run them'],
+          selected: 0,
+        },
+        columns: 90,
+        rows: 40,
+      }),
+      { columns: 90 },
+    );
+    expect(out).toContain('Let this skill run its commands?');
+    expect(out).toContain('Before a tool call · exit 2');
+    expect(out).toContain('Plato cannot check this code.');
+    expect(out).toContain('These commands run with your permissions.');
+    expect(out).toContain('They run only while this skill is working.');
+    expect(out).toContain('Allow this time');
+    expect(out).toContain('Do not run them');
+    expect(out).toContain('↑↓ move · Enter picks · Esc closes');
+  });
+
+  it('windows a long hook list so the caution and buttons stay on screen', () => {
+    const lines = Array.from({ length: 20 }, (_, index) => `Before a tool call · exit ${index}`);
+    const out = renderToString(
+      createElement(CardView, {
+        card: {
+          kind: 'hook-consent',
+          skill: 'guard',
+          body: 'The skill "guard" wants to run these commands by itself while it works:',
+          lines,
+          options: ['Allow this time', 'Allow for this session', 'Do not run them'],
+          selected: 0,
+        },
+        columns: 90,
+        rows: 20,
+      }),
+      { columns: 90 },
+    );
+    // rows 20 → a 2-line list budget: the first and last entries are dropped.
+    expect(out).toContain('… 18 more lines. Press v to read them.');
+    expect(out).not.toContain('exit 19');
+    expect(out).toContain('Plato cannot check this code.');
+    expect(out).toContain('Allow this time');
+  });
+
+  it('the full-list view shows a line the consent window hid (Box 3)', () => {
+    const lines = Array.from({ length: 20 }, (_, index) => `Before a tool call · exit ${index}`);
+    const consent = renderToString(
+      createElement(CardView, {
+        card: {
+          kind: 'hook-consent',
+          skill: 'guard',
+          body: 'The skill "guard" wants to run these commands by itself while it works:',
+          lines,
+          options: ['Allow this time', 'Allow for this session', 'Do not run them'],
+          selected: 2,
+        },
+        columns: 90,
+        rows: 20,
+      }),
+      { columns: 90 },
+    );
+    expect(consent).not.toContain('exit 19');
+
+    const list = renderToString(
+      createElement(CardView, {
+        card: { kind: 'hook-list', skill: 'guard', lines, offset: 16 },
+        columns: 90,
+        rows: 20,
+      }),
+      { columns: 90 },
+    );
+    expect(list).toContain('All commands the skill "guard" will run');
+    expect(list).toContain('exit 19');
+    expect(list).toContain('↑↓ scroll · Esc back to the card');
+    // The window scrolled to the end: the first line is not drawn.
+    expect(list).not.toContain('exit 0');
+  });
 });

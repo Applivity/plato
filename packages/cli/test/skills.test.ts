@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   ChatProvider,
+  HookProcessRequest,
+  HookProcessResult,
+  HookProcessRunner,
   Mode,
   SkillCommandRunner,
   TurnRequest,
@@ -105,7 +108,12 @@ function setup(options: { source?: string; folder?: string; body?: string } = {}
 function session(
   workspace: ReturnType<typeof setup>,
   provider: ChatProvider,
-  extra: { skillsHomeDir?: string; mode?: Mode; skillRunner?: SkillCommandRunner } = {},
+  extra: {
+    skillsHomeDir?: string;
+    mode?: Mode;
+    skillRunner?: SkillCommandRunner;
+    hookRunner?: HookProcessRunner;
+  } = {},
 ): Session {
   return new Session({
     root: workspace.root,
@@ -118,6 +126,7 @@ function session(
     skillsHomeDir: extra.skillsHomeDir ?? workspace.home,
     ...(extra.mode === undefined ? {} : { mode: extra.mode }),
     ...(extra.skillRunner === undefined ? {} : { skillRunner: extra.skillRunner }),
+    ...(extra.hookRunner === undefined ? {} : { hookRunner: extra.hookRunner }),
   });
 }
 
@@ -795,6 +804,341 @@ describe("a skill's allowed-tools grant", () => {
         (row) => row.kind === 'notice' && row.text.includes('Let Plato run this command?'),
       ),
     ).toHaveLength(0);
+  });
+});
+
+describe("a skill's hooks consent", () => {
+  // The command never really runs: the injected runner answers with code 2 and
+  // the reason on stderr, which is how a PreToolUse hook blocks (B-9).
+  const GUARD =
+    '---\nname: guard-skill\ndescription: A hook skill.\n' +
+    'hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n' +
+    "          command: 'echo blocked >&2; exit 2'\n" +
+    '---\nDo the guard.\n';
+  const CARD_LINE = 'Before a tool call · echo blocked >&2; exit 2';
+
+  interface FakeHooks {
+    calls: HookProcessRequest[];
+    runner: HookProcessRunner;
+  }
+
+  function fakeHooks(results: HookProcessResult[] = []): FakeHooks {
+    const calls: HookProcessRequest[] = [];
+    return {
+      calls,
+      runner: async (request) => {
+        calls.push(request);
+        return results.shift() ?? { code: 0, stdout: '', stderr: '', timedOut: false };
+      },
+    };
+  }
+
+  async function imported(
+    body: string,
+    provider: ChatProvider,
+    extra: { mode?: Mode; hookRunner: HookProcessRunner },
+  ): Promise<Session> {
+    const workspace = setup({ folder: 'guard-skill', body });
+    const active = session(workspace, provider, extra);
+    await active.skillsReady;
+    await active.answerSkillsOffer('import');
+    return active;
+  }
+
+  it('offers the card in auto, before the body expands', async () => {
+    const hooks = fakeHooks();
+    const active = await imported(GUARD, scripted([{ text: 'ok' }]), {
+      mode: 'auto',
+      hookRunner: hooks.runner,
+    });
+
+    const run = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    const card = active.getSnapshot().card;
+    if (card?.kind === 'hook-consent') {
+      expect(card.body).toBe(
+        'The skill "guard-skill" wants to run these commands by itself while it works:',
+      );
+      expect(card.lines).toEqual([CARD_LINE]);
+      expect(card.options).toEqual([
+        'Allow this time',
+        'Allow for this session',
+        'Do not run them',
+      ]);
+      // The default never widens permission on an unanswered card.
+      expect(card.selected).toBe(0);
+    }
+    active.cardConfirm();
+    await run;
+
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Hooks: allowed for this run.',
+    );
+    // No tool call happened, so the hook itself never ran.
+    expect(hooks.calls).toHaveLength(0);
+  });
+
+  it('a Pre hook block refuses one call, and the run continues', async () => {
+    const hooks = fakeHooks([
+      { code: 2, stdout: '', stderr: 'blocked', timedOut: false },
+    ]);
+    let seen = '';
+    const provider = scripted(
+      [
+        { tool: { name: 'shell', input: { command: 'touch hooked.txt' } } },
+        { text: 'Done.' },
+      ],
+      (request) => {
+        seen = JSON.stringify(request.messages);
+      },
+    );
+    const active = await imported(GUARD, provider, { mode: 'auto', hookRunner: hooks.runner });
+
+    const run = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(active.root, 'hooked.txt'))).toBe(false);
+    expect(hooks.calls).toHaveLength(1);
+    expect(hooks.calls[0]?.event).toBe('PreToolUse');
+    expect(hooks.calls[0]?.command).toBe('echo blocked >&2; exit 2');
+    expect(hooks.calls[0]?.payload).toContain('"tool_name":"Bash"');
+    // The reason is the tool result the model reads, not a run failure.
+    expect(seen.replace(/\\"/g, '"')).toContain(
+      'The skill "guard-skill" stopped this call: blocked',
+    );
+    // The run continued: the model's next answer was taken.
+    expect(
+      active.getSnapshot().rows.some(
+        (row) => row.kind === 'assistant' && row.text.includes('Done.'),
+      ),
+    ).toBe(true);
+  });
+
+  it('a non-matching call runs and fires no hook', async () => {
+    const WRITE_GUARD = GUARD.replace('matcher: Bash', 'matcher: Write');
+    const hooks = fakeHooks();
+    const active = await imported(
+      WRITE_GUARD,
+      scripted([
+        { tool: { name: 'shell', input: { command: 'touch not-matched.txt' } } },
+        { text: 'Done.' },
+      ]),
+      { mode: 'auto', hookRunner: hooks.runner },
+    );
+
+    const run = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(active.root, 'not-matched.txt'))).toBe(true);
+    expect(hooks.calls).toHaveLength(0);
+  });
+
+  it('a session consent survives the next load; the hook still runs', async () => {
+    const hooks = fakeHooks();
+    const active = await imported(GUARD, scripted([{ text: 'ok' }]), {
+      mode: 'edit',
+      hookRunner: hooks.runner,
+    });
+
+    const first = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardMove(1);
+    active.cardConfirm();
+    await first;
+    expect(active.getSnapshot().rows.map((row) => row.text)).toContain(
+      'Hooks: allowed for this session.',
+    );
+
+    const second = active.handleCommand('/guard-skill');
+    await second;
+    expect(active.getSnapshot().card).toBeNull();
+  });
+
+  it('a decline is remembered, and the model is told the hooks are off', async () => {
+    const hooks = fakeHooks();
+    let seen = '';
+    const provider = scripted([{ text: 'ok' }], (request) => {
+      seen = JSON.stringify(request.messages);
+    });
+    const active = await imported(GUARD, provider, { mode: 'edit', hookRunner: hooks.runner });
+
+    const first = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardMove(2);
+    active.cardConfirm();
+    await first;
+
+    const rows = active.getSnapshot().rows.map((row) => row.text);
+    expect(rows).toContain('Hooks: will not run.');
+    // The host's line is the only one: the person just answered the card, so
+    // core does not restate it with its "defines hooks" notice.
+    expect(rows).not.toContain('The skill "guard-skill" defines hooks. They will not run.');
+    expect(seen.replace(/\\"/g, '"')).toContain(
+      'Hooks from the skill "guard-skill" are not running. Do not rely on them.',
+    );
+
+    const second = active.handleCommand('/guard-skill');
+    await second;
+    expect(active.getSnapshot().card).toBeNull();
+  });
+
+  it('Esc dismisses without storing; the next load asks again', async () => {
+    const hooks = fakeHooks();
+    const active = await imported(GUARD, scripted([{ text: 'ok' }]), {
+      mode: 'edit',
+      hookRunner: hooks.runner,
+    });
+
+    const first = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardCancel();
+    await first;
+    const rows = active.getSnapshot().rows.map((row) => row.text);
+    expect(rows).not.toContain('Hooks: will not run.');
+    expect(rows).not.toContain('Hooks: allowed for this run.');
+
+    const second = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card again',
+    );
+    active.cardCancel();
+    await second;
+  });
+
+  it('opens the full hook list with v, and Esc returns with the same selection', async () => {
+    const hooks = fakeHooks();
+    const active = await imported(GUARD, scripted([{ text: 'ok' }]), {
+      mode: 'auto',
+      hookRunner: hooks.runner,
+    });
+
+    const run = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardMove(1);
+    active.cardShowHookList();
+    let card = active.getSnapshot().card;
+    expect(card?.kind).toBe('hook-list');
+    if (card?.kind === 'hook-list') {
+      expect(card.skill).toBe('guard-skill');
+      expect(card.lines).toEqual([CARD_LINE]);
+    }
+    // Enter answers nothing while the view is open.
+    active.cardConfirm();
+    expect(active.getSnapshot().card?.kind).toBe('hook-list');
+
+    active.cardCancel();
+    card = active.getSnapshot().card;
+    expect(card?.kind).toBe('hook-consent');
+    if (card?.kind === 'hook-consent') {
+      expect(card.selected).toBe(1);
+    }
+
+    active.cardCancel();
+    await run;
+  });
+
+  it('/skills shows the session consent and Stop running them revokes it', async () => {
+    const hooks = fakeHooks();
+    const active = await imported(GUARD, scripted([{ text: 'ok' }]), {
+      mode: 'edit',
+      hookRunner: hooks.runner,
+    });
+
+    const first = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardMove(1);
+    active.cardConfirm();
+    await first;
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    let card = active.getSnapshot().card;
+    if (card?.kind === 'skills') {
+      expect(card.lines.join('\n')).toContain('Hooks: allowed for this session.');
+      expect(card.options).toContain('Stop running them');
+      active.cardMove(card.options.indexOf('Stop running them'));
+      active.cardConfirm();
+    }
+    await waitUntil(
+      () => {
+        const current = active.getSnapshot().card;
+        return current?.kind === 'skills' && !current.lines.join('\n').includes('Hooks: allowed');
+      },
+      'the refreshed page without the consent',
+    );
+    active.cardCancel();
+    await page;
+
+    // The consent is gone, so the next load asks again.
+    const third = active.handleCommand('/guard-skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card after revoking',
+    );
+    active.cardCancel();
+    await third;
+  });
+
+  it('a model-loaded skill asks consent in the run, and a decline reaches it', async () => {
+    const hooks = fakeHooks();
+    let seen = '';
+    const provider = scripted(
+      [
+        { tool: { name: 'skill', input: { name: 'guard-skill' } } },
+        { tool: { name: 'shell', input: { command: 'touch model-hooked.txt' } } },
+        { text: 'Done.' },
+      ],
+      (request) => {
+        seen = JSON.stringify(request.messages);
+      },
+    );
+    const active = await imported(GUARD, provider, { mode: 'auto', hookRunner: hooks.runner });
+
+    const run = active.submit('use the guard skill');
+    await waitUntil(
+      () => active.getSnapshot().card?.kind === 'hook-consent',
+      'the consent card',
+    );
+    active.cardMove(2);
+    active.cardConfirm();
+    await run;
+
+    expect(existsSync(join(active.root, 'model-hooked.txt'))).toBe(true);
+    expect(hooks.calls).toHaveLength(0);
+    // One system note in the skill's own tool result, not one per call (A7).
+    const notes =
+      seen.replace(/\\"/g, '"').split('Hooks from the skill "guard-skill" are not running.')
+        .length - 1;
+    expect(notes).toBe(1);
   });
 });
 

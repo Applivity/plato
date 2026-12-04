@@ -14,6 +14,9 @@
  */
 import {
   GRANT_CONVERSATION_HEADING,
+  HOOKS_ALLOWED_SESSION_LINE,
+  HOOKS_DECLINED_LINE,
+  HOOK_STOP_ACTION,
   allowedCountLine,
   editDistance,
   grantAskAgainAction,
@@ -197,12 +200,20 @@ export type SkillsPageAction =
       label: string;
     }
   /** Box 2: take back one conversation grant, so the card asks again. */
-  | { kind: 'revoke'; pattern: string; label: string };
+  | { kind: 'revoke'; pattern: string; label: string }
+  /** Box 3: stop a skill's hooks and drop this conversation's consent. */
+  | { kind: 'revoke-hooks'; typed: string; label: string };
 
 /** One session-lifetime grant, as the page row shows it. */
 export interface SkillsPageGrant {
   pattern: string;
   skills: string[];
+}
+
+/** One conversation hook consent, as the page row shows it. */
+export interface SkillsPageHook {
+  skill: string;
+  state: 'allowed' | 'declined';
 }
 
 /** What the page needs to describe a skill's grants on this platform. */
@@ -211,6 +222,8 @@ export interface SkillsPageInput {
   platform?: NodeJS.Platform;
   /** The conversation's stored grants, from the session's grant store. */
   grants?: readonly SkillsPageGrant[];
+  /** The conversation's hook consents, from the session's hook store. */
+  hooks?: readonly SkillsPageHook[];
 }
 
 /**
@@ -315,6 +328,18 @@ export function buildSkillsPage(
       }).length,
     );
     if (allowedLine !== null) lines.push(`  ${allowedLine}`);
+    // Box 3: the consent state of this skill's hooks. The row appears only
+    // once this conversation has answered the consent card; the store is per
+    // skill and per command set, so the last matching entry is the current one.
+    const consent =
+      skill.hooks.length === 0
+        ? undefined
+        : [...(input.hooks ?? [])].reverse().find((entry) => entry.skill === skill.typed);
+    if (consent !== undefined) {
+      lines.push(
+        `  ${consent.state === 'allowed' ? HOOKS_ALLOWED_SESSION_LINE : HOOKS_DECLINED_LINE}`,
+      );
+    }
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
       typed: skill.typed,
@@ -332,6 +357,10 @@ export function buildSkillsPage(
       source: skill.source,
       label: `Remove ${skill.typed}`,
     });
+    // Box 3: one way to take a session consent back; the next load asks again.
+    if (consent?.state === 'allowed') {
+      actions.push({ kind: 'revoke-hooks', typed: skill.typed, label: HOOK_STOP_ACTION });
+    }
   }
 
   // Box 2: what this conversation allowed without a card, with one way to take

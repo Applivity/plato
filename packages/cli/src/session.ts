@@ -1,6 +1,11 @@
 import {
   GRANT_CARD_OPTIONS,
   GRANT_KEEP_ASKING,
+  HOOKS_ALLOWED_RUN_LINE,
+  HOOKS_ALLOWED_SESSION_LINE,
+  HOOK_CARD_OPTIONS,
+  HOOKS_DECLINED_LINE,
+  HookRuntime,
   IdleFold,
   RunController,
   SKILL_BODY_MAX_CHARS,
@@ -17,6 +22,7 @@ import {
   buildApprovalPreview,
   createProvider,
   createSkillGrantStore,
+  createSkillHookConsentStore,
   createVault,
   decideWithArgs,
   declineSource,
@@ -28,6 +34,8 @@ import {
   grantCardBody,
   grantRevokedLine,
   historyTokens,
+  hookCardBody,
+  hookSetHash,
   seedVault,
   importSource,
   inboundTask,
@@ -49,6 +57,9 @@ import {
   writePathsOf,
   type ApprovalRequest,
   type ChatProvider,
+  type HookConsentAnswer,
+  type HookConsentRequest,
+  type HookProcessRunner,
   type Mode,
   type NamedSkill,
   type OutsidePathCard,
@@ -62,9 +73,12 @@ import {
   type SkillGrantAnswer,
   type SkillGrantRequest,
   type SkillGrantStore,
+  type SkillHookConsentStore,
   type SkillMenuRow,
   type StuckRequest,
 } from '@applivity/plato-core';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { replayAttachments } from './attachments.js';
 import {
   chatRowsFromHistory,
@@ -114,7 +128,8 @@ import {
   type RunSink,
 } from './host.js';
 import type { ObserverEvent, ObserverSpec } from './team.js';
-import { platoHome, projectKey, type Env } from './paths.js';
+import { runHookProcess } from './hooks.js';
+import { platoHome, projectKey, runsDir, type Env } from './paths.js';
 import {
   DECLINED_LINE,
   buildSkillsPage,
@@ -167,6 +182,11 @@ export interface SessionOptions {
    * through the shell tool's executor, with its mode rule and approval card.
    */
   skillRunner?: SkillCommandRunner;
+  /**
+   * A test seam for a skill's hooks. Production spawns the argv core builds
+   * (`hookShellCommand`) through `runHookProcess`.
+   */
+  hookRunner?: HookProcessRunner;
 }
 
 export type RowKind =
@@ -319,6 +339,11 @@ export interface ModeCard {
   reason: string;
   options: string[];
   selected: number;
+  /**
+   * Box 3 (B-18): only the plan→edit switch carries the muted sentence that
+   * says the switch persists and how to undo it.
+   */
+  foot?: string;
 }
 
 /**
@@ -355,10 +380,37 @@ export interface GrantCard {
 }
 
 /**
+ * Box 3 (D49gd): a skill's `hooks`, drawn at load in every mode — a hook is
+ * consent to code, not a permission grant, so auto still asks this one card.
+ * Core owns the title, the body, the caution, the foot and the options; the
+ * lines are `<moment> · <command>`. Esc dismisses without storing a decline.
+ */
+export interface HookConsentCard {
+  kind: 'hook-consent';
+  skill: string;
+  body: string;
+  lines: string[];
+  options: string[];
+  selected: number;
+}
+
+/**
+ * The consent card's full hook list, opened with `v` when the card windows it.
+ * Esc returns to the card with the same selection; the consent promise is
+ * untouched until the card itself is answered.
+ */
+export interface HookListCard {
+  kind: 'hook-list';
+  skill: string;
+  lines: string[];
+  /** The first line the view should show; the view clamps it. */
+  offset: number;
+}
+
+/**
  * A path outside the project — read or write. Core supplies the three answers
  * and their hints; the session remembers the wider one in memory only.
- */
-export interface OutsideCard {
+ */export interface OutsideCard {
   kind: 'outside';
   title: string;
   lines: string[];
@@ -399,6 +451,8 @@ export type Card =
   | ModeCard
   | InvocationCard
   | GrantCard
+  | HookConsentCard
+  | HookListCard
   | OutsideCard
   | ModelCard
   | ResumeCard
@@ -450,6 +504,12 @@ const HELP_WIDTH = Math.max(...COMMANDS.map((command) => slashText(command).leng
 const KEY_WIDTH = 10;
 /** How long the first Esc of a paused run waits for its partner. */
 const ESC_STOP_MS = 1500;
+/**
+ * Box 3 (B-18): the plan→edit switch is remembered for the conversation, so
+ * the card that makes it says how to undo it. Only that card carries it: not
+ * the stay card, not the skill's plan card, not any other.
+ */
+const MODE_FOOT_PLAN_TO_EDIT = 'Edit stays on until you change it back with Shift+Tab.';
 /**
  * The longest name a conversation can carry (`/title`). It matches the length
  * the live registry publishes in core (`MAX_PUBLISHED_NAME_CHARS`), and the
@@ -645,8 +705,17 @@ export class Session {
    * conversation.
    */
   private skillGrants: SkillGrantStore = createSkillGrantStore();
+  /**
+   * Box 3: the conversation's hook consents — memory only, never saved. `/new`
+   * and `/resume` replace it, so consent cannot outlive its conversation.
+   */
+  private hookConsents: SkillHookConsentStore = createSkillHookConsentStore();
   /** The run's skill runtime, for a `request_mode` switch into edit. */
   private activeSkills: SkillRuntime | undefined;
+  /** The latest run's hook runtime, for the `/skills` revoke action. */
+  private activeHooks: HookRuntime | undefined;
+  /** The consent card the full-list view returns to, with its selection. */
+  private hookListReturn: HookConsentCard | undefined;
   private nextRow = 1;
   /** D49cq: the shared transport, attached by the interactive host. */
   private live: LiveSession | undefined;
@@ -1074,6 +1143,18 @@ export class Session {
   private skillRuntime(): SkillRuntime | undefined {
     const skills = this.skillsState?.catalog.skills;
     if (skills === undefined || skills.length === 0) return undefined;
+    // Box 3: the run's hooks. The armed set lives in this runtime and is
+    // cleared by `beginRun` (B-3); the consent store is the conversation's.
+    const hooks = new HookRuntime({
+      root: this.base.root,
+      sessionId: this.sessionId,
+      platform: process.platform,
+      transcriptPath: (runId) => this.runTranscriptPath(runId),
+      processRunner: this.base.hookRunner ?? runHookProcess,
+      requestConsent: (request) => this.askHookConsent(request),
+      store: this.hookConsents,
+    });
+    this.activeHooks = hooks;
     const runtime: SkillRuntime = new SkillRuntime({
       skills,
       projectDir: this.base.root,
@@ -1088,8 +1169,71 @@ export class Session {
       // session. Neither is saved; a resume starts from an empty store.
       requestGrant: (request) => this.askSkillGrant(request),
       grantStore: this.skillGrants,
+      hooks,
     });
     return runtime;
+  }
+
+  /** The run's JSONL file, found by the run id its name ends with. */
+  private runTranscriptPath(runId: string): string | undefined {
+    try {
+      const dir = runsDir(this.base.root, this.base.env);
+      const name = readdirSync(dir).find((file) => file.endsWith(`-${runId}.jsonl`));
+      return name === undefined ? undefined : join(dir, name);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Box 3: the consent card. Core owns every string; the session renders them
+   * and turns the answer into core's shape. Esc dismisses (no decline is
+   * stored, so the next run asks again); "Do not run them" is remembered for
+   * the conversation. The card is drawn in every mode (B-1a).
+   */
+  private async askHookConsent(request: HookConsentRequest): Promise<HookConsentAnswer> {
+    const choice = await this.present<number>({
+      kind: 'hook-consent',
+      skill: request.skill,
+      body: hookCardBody(request.skill),
+      lines: [...request.lines],
+      options: [...HOOK_CARD_OPTIONS],
+      selected: 0,
+    });
+    if (choice < 0) return { approved: false, dismissed: true };
+    if (choice === 1) {
+      this.append('notice', HOOKS_ALLOWED_SESSION_LINE);
+      return { approved: true, scope: 'session' };
+    }
+    if (choice === 2) {
+      this.append('notice', HOOKS_DECLINED_LINE);
+      return { approved: false };
+    }
+    this.append('notice', HOOKS_ALLOWED_RUN_LINE);
+    return { approved: true, scope: 'run' };
+  }
+
+  /**
+   * The consent card windows a long hook list; `v` opens the whole set so a
+   * person can read every command they are asked to approve. The consent
+   * promise stays pending until the card itself is answered.
+   */
+  cardShowHookList(): void {
+    const card = this.state.card;
+    if (card === null || card.kind !== 'hook-consent') return;
+    this.hookListReturn = card;
+    this.update({
+      card: { kind: 'hook-list', skill: card.skill, lines: [...card.lines], offset: 0 },
+    });
+  }
+
+  /** Esc in the full-list view: back to the card, its selection unchanged. */
+  cardCloseHookList(): void {
+    const card = this.state.card;
+    if (card === null || card.kind !== 'hook-list') return;
+    const back = this.hookListReturn;
+    this.hookListReturn = undefined;
+    if (back !== undefined) this.update({ card: back });
   }
 
   /**
@@ -1149,6 +1293,9 @@ export class Session {
         projectDir: this.base.root,
         platform: process.platform,
         grants: this.skillGrants.list(),
+        hooks: this.hookConsents
+          .list()
+          .map((entry) => ({ skill: entry.skill, state: entry.state })),
       });
       if (page.actions.length === 0) {
         this.append('notice', [page.title, ...page.lines].join('\n'));
@@ -1210,13 +1357,18 @@ export class Session {
             source: action.source,
           });
           this.append('notice', `Removed ${removed} ${removed === 1 ? 'copy' : 'copies'}.`);
+          // Box 3: consent names a command set; a removed copy keeps none.
+          for (const entry of this.hookConsents.list()) this.hookConsents.purge(entry.skill, '');
           break;
         }
         case 'enable':
         case 'disable':
           await setSkillEnabledInStore(input, action, action.kind === 'enable');
           // Box 2: a skill that can no longer run keeps no grant of its own.
-          if (action.kind === 'disable') this.skillGrants.revokeSkill(action.typed);
+          if (action.kind === 'disable') {
+            this.skillGrants.revokeSkill(action.typed);
+            this.hookConsents.purge(action.typed, '');
+          }
           this.append(
             'notice',
             `${action.kind === 'enable' ? 'Enabled' : 'Disabled'} ${action.typed}.`,
@@ -1225,17 +1377,31 @@ export class Session {
         case 'remove':
           await removeSkillCopy(input, action);
           this.skillGrants.revokeSkill(action.typed);
+          this.hookConsents.purge(action.typed, '');
           this.append('notice', `Removed ${action.typed}.`);
           break;
         case 'revoke':
           this.skillGrants.revoke(action.pattern);
           this.append('notice', grantRevokedLine([action.pattern]));
           break;
+        case 'revoke-hooks':
+          // Box 3: the runtime stops the hooks now and drops the consent, so
+          // the next load draws the card again.
+          if (this.activeHooks === undefined) this.hookConsents.purge(action.typed, '');
+          else this.activeHooks.revoke(action.typed);
+          break;
       }
     } catch (error) {
       this.append('error', `Skills: ${(error as Error).message}`);
     }
     await this.refreshSkills();
+    // Box 3: Update changed a skill's command set, so an older consent no
+    // longer names what will run; drop every stale key, and the next load asks.
+    if (action.kind === 'update') {
+      for (const skill of this.skillsState?.catalog.skills ?? []) {
+        this.hookConsents.purge(skill.typed, hookSetHash(skill.hooks));
+      }
+    }
   }
 
   /** The status fields that depend on how full the conversation is. */
@@ -1764,14 +1930,20 @@ export class Session {
     // but a cancel can arrive from anywhere, and the loop has nothing that can
     // interrupt the wait — so an unanswered card would outlive the cancel. The
     // safe answer is the default one: No for the approval, Stay for the mode.
-    const card = this.state.card;
+    let card = this.state.card;
+    // The full-list view is not the question: a stop while reading it must
+    // answer the consent card underneath, not the view.
+    if (card !== null && card.kind === 'hook-list') {
+      this.cardCloseHookList();
+      card = this.state.card;
+    }
     if (card !== null) {
       this.settle(
         card.kind === 'question'
           ? ''
           : card.kind === 'outside'
             ? 2
-            : card.kind === 'grant'
+            : card.kind === 'grant' || card.kind === 'hook-consent'
               ? -1
               : 0,
       );
@@ -2279,6 +2451,9 @@ export class Session {
     // Box 2: a resumed conversation starts with no grants; the store is never
     // saved, so this is a fresh one rather than the store of the session left.
     this.skillGrants = createSkillGrantStore();
+    // Box 3: hook consent is the same — per conversation, never saved.
+    this.hookConsents = createSkillHookConsentStore();
+    this.activeHooks = undefined;
     this.sessionId = stored.id;
     this.manualTitle =
       stored.titleManual === true && stored.title.length > 0 ? stored.title : undefined;
@@ -2453,6 +2628,9 @@ export class Session {
         this.outsideAllowed = false;
         // Box 2: grants belong to the conversation they were given in.
         this.skillGrants = createSkillGrantStore();
+        // Box 3: so does hook consent.
+        this.hookConsents = createSkillHookConsentStore();
+        this.activeHooks = undefined;
         const fresh = createSession(this.model, this.mode, this.config.team);
         this.sessionId = fresh.id;
         this.createdAt = fresh.createdAt;
@@ -2703,6 +2881,9 @@ export class Session {
       options: [`Stay in ${request.current}`, `Switch to ${request.mode}`],
       // Stay is the default: an unanswered card must not widen permission.
       selected: 0,
+      ...(request.current === 'plan' && request.mode === 'edit'
+        ? { foot: MODE_FOOT_PLAN_TO_EDIT }
+        : {}),
     });
     if (choice !== 1) {
       this.append('notice', `Plato asked to switch to ${request.mode} — the user declined.`);
@@ -2955,6 +3136,11 @@ export class Session {
     if (card === null) {
       return;
     }
+    if (card.kind === 'hook-list') {
+      const offset = Math.max(0, Math.min(card.lines.length - 1, card.offset + delta));
+      this.update({ card: { ...card, offset } });
+      return;
+    }
     const last = card.kind === 'question' ? card.options.length : card.options.length - 1;
     const selected = Math.max(0, Math.min(last, card.selected + delta));
     this.update({ card: { ...card, selected } });
@@ -2980,6 +3166,10 @@ export class Session {
   cardConfirm(): void {
     const card = this.state.card;
     if (card === null) {
+      return;
+    }
+    // The full-list view is for reading; Enter answers nothing there.
+    if (card.kind === 'hook-list') {
       return;
     }
     if (card.kind !== 'question') {
@@ -3032,6 +3222,11 @@ export class Session {
     if (card === null) {
       return;
     }
+    // Esc in the full-list view goes back to the consent card, same selection.
+    if (card.kind === 'hook-list') {
+      this.cardCloseHookList();
+      return;
+    }
     if (card.kind === 'question' && card.freeText) {
       this.update({ card: { ...card, freeText: false } });
       return;
@@ -3049,7 +3244,8 @@ export class Session {
           : card.kind === 'model' ||
               card.kind === 'resume' ||
               card.kind === 'skills' ||
-              card.kind === 'grant'
+              card.kind === 'grant' ||
+              card.kind === 'hook-consent'
             ? -1
             : 0,
     );

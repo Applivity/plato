@@ -13,7 +13,7 @@ import type {
 } from '@applivity/plato-core';
 import { outsidePathCard } from '@applivity/plato-core';
 import { loadConfig, type PlatoConfig } from '../src/config.js';
-import { Session } from '../src/session.js';
+import { Session, type Card } from '../src/session.js';
 import { latestSession, listSessions, type StoredSession } from '../src/sessions.js';
 
 const dirs: string[] = [];
@@ -150,11 +150,14 @@ function recordingProvider(): ChatProvider & { calls: number; tasks: string[] } 
   return provider;
 }
 
-async function waitForCard(session: Session, kind: string) {
+async function waitForCard<K extends Card['kind']>(
+  session: Session,
+  kind: K,
+): Promise<Extract<Card, { kind: K }>> {
   for (let attempt = 0; attempt < 400; attempt += 1) {
     const card = session.getSnapshot().card;
     if (card !== null && card.kind === kind) {
-      return card;
+      return card as Extract<Card, { kind: K }>;
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -980,6 +983,39 @@ describe('mode card (D49cb)', () => {
     const notices = active.getSnapshot().rows.map((row) => row.text);
     expect(notices).toContain('Plato asked to switch to edit — the user declined.');
     expect(notices).toContain('Plato asked to switch to auto — the user declined.');
+  });
+
+  it('only the plan→edit card carries the persistent-switch foot (Box 3)', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const provider = scripted([
+      {
+        tool: { name: 'request_mode', input: { mode: 'edit', reason: 'Need to write.' } },
+      },
+      { text: 'Declined.' },
+      {
+        tool: { name: 'request_mode', input: { mode: 'auto', reason: 'Need a command.' } },
+      },
+      { text: 'Declined again.' },
+    ]);
+    const active = session(root, environment(), provider, 'plan');
+
+    const first = active.submit('write it');
+    const edit = await waitForCard(active, 'mode');
+    expect(edit.kind).toBe('mode');
+    if (edit.kind === 'mode') {
+      expect(edit.foot).toBe('Edit stays on until you change it back with Shift+Tab.');
+    }
+    active.cardCancel();
+    await first;
+
+    const second = active.submit('run it');
+    const auto = await waitForCard(active, 'mode');
+    expect(auto.kind).toBe('mode');
+    if (auto.kind === 'mode') {
+      expect(auto.foot).toBeUndefined();
+    }
+    active.cardCancel();
+    await second;
   });
 
   it('refuses the fourth request in one run, without a card', async () => {
