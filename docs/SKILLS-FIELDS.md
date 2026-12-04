@@ -28,7 +28,7 @@ over the 594 candidates. "Plato today" is the current build.
 | `allowed-tools` | Tools Claude may use without asking for the turn that invokes the skill. | 23 | Honoured as a card-gated grant in edit; run or session scope; ask→allow only; plan is never overridden. |
 | `disallowed-tools` | Tools removed from Claude's pool while the skill is active. | 6 | Honoured as subtraction; it lasts for the run. |
 | `tools` | No documented meaning in Claude, which ignores a field it does not know; other agent products use it for the same idea as `allowed-tools`. | 2 | Preserved and ignored. |
-| `hooks` | Hook definitions keyed by event, such as `PreToolUse`. | 1 | Preserved and ignored; Plato has no hook system. |
+| `hooks` | Hook definitions keyed by event, such as `PreToolUse`. | 1 | Honoured after one consent card at load (Box 3); armed for the run that loaded the skill; asked again when the set changes. |
 | `context` | `fork` runs the skill in a forked subagent. | 1 | Preserved and ignored; Plato has one worker. |
 | `model` | Model for the turn, or for the forked subagent. | 0 | Ignored; the session model stays. |
 | `effort` | Effort level for the turn, or for the forked subagent. | 0 | Ignored. |
@@ -41,9 +41,10 @@ unmeasured.
 
 Two skills in the 594 run inline shell commands in their text. Phase 1 refused
 them at import, and the other 592 imported. Box 1 imports and runs them through
-the ordinary approval card, and Box 2 honours `allowed-tools` as a card-gated
-grant. `hooks`, `context`, `agent`, `model`, `effort`, `paths`, `background`,
-`shell` and `tools` stay ignored.
+the ordinary approval card, Box 2 honours `allowed-tools` as a card-gated
+grant, and Box 3 honours `hooks` after one consent card at load. `context`,
+`agent`, `model`, `effort`, `paths`, `background`, `shell` and `tools` stay
+ignored.
 
 ## 3. Observed values
 
@@ -110,9 +111,9 @@ The narrow scope was chosen:
   and the Visual Studio 2022 window on 2026-12-02, and the `/skills` page on
   reload in `f1170176`.
 
-`allowed-tools` is done (Box 2, 2026-12-03). `hooks` is Box 3;
-`context`, `agent`, `model`, `effort`, `paths`, `background` and the `shell`
-field follow.
+`allowed-tools` is done (Box 2, 2026-12-03) and `hooks` is done (Box 3,
+2026-12-04). `context`, `agent`, `model`, `effort`, `paths`, `background` and
+the `shell` field follow.
 
 ### 5.2 `allowed-tools` semantics — decided 2026-12-03: honoured as a grant (Box 2)
 
@@ -151,6 +152,31 @@ Defer. Plato chooses the interpreter by platform today (`/bin/bash` on macOS and
 Linux, `cmd.exe` on Windows) and has no per-command choice. The field has 0
 measured uses. To honour it, the executor would need a shell choice for each
 command, which it does not have.
+
+### 5.5 `hooks` — decided 2026-12-04: honoured after consent (Box 3)
+
+A skill's hooks run only after an explicit consent card at load, in plan, edit
+and auto. The hooks are armed for the run that loaded the skill; the answer is
+kept in memory for the conversation, and `/new`, `/resume`, a closed editor
+panel and a changed hook set each void it. A dismissed card stores nothing and
+is not offered again in that run. A declined or unanswered skill still runs,
+without hooks, and the model is told not to rely on them. A hook may block one
+tool call or add labelled context, and nothing else: it never allows, defers,
+rewrites the input or stops the run, and it cannot bring back a tool that
+`disallowed-tools` removed. A failure is fail-open with a visible notice. On
+Windows Plato uses Git Bash first, PowerShell when Git Bash is absent, and
+`shell: powershell` anywhere; the card names the shell. Round 1 events are
+`PreToolUse`, `PostToolUse` and `PostToolUseFailure`; a hook that declares `if`
+is not offered. The research, the limits and the exact copy are in
+`plato-artifacts/RND-skills-hooks-build-20261204.md`.
+
+**The card, for the field harness.** The editor draws `.card.skills-hooks` with
+`data-skill` on the card and `data-value` `run`, `session` or `decline` on the
+three answers; `.skills-close` closes it; `.sh-line` is one hook line,
+`.sh-caution` the red caution, and `.skills-foot` the foot. The plan → edit
+card's foot is `.card.mode-card .mode-foot`. The `/skills` action that revokes
+a session consent is `hook-revoke` in the editor and `revoke-hooks` in the
+terminal.
 
 ## 6. The card design that follows
 

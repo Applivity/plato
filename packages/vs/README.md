@@ -106,7 +106,16 @@ in memory and taken back on `/skills` with Ask again. An approval never turns a
 denial into an allow, and plan still blocks. A shell entry covers only a plain
 command; on Windows, shell grants do nothing.
 
-A field Plato does not use yet, such as `hooks`, `context: fork` or `agent`,
+`hooks` is a consent, not a grant. A skill that lists hooks draws one card when
+it loads, in plan, edit and auto: Allow this time, Allow for this session, or
+Do not run them. Allow this time covers the run that loaded the skill. Allow
+for this session is kept in memory; New Chat, History and a closed panel clear
+it, and `/skills` takes it back with Stop running them. A hook can stop one
+tool call or add a note for the model, and nothing else. If it cannot run, the
+call continues and Plato says so. On Windows Plato uses Git Bash first, then
+PowerShell, and the card names the shell.
+
+A field Plato does not use yet, such as `context: fork`, `agent` or `model`,
 stays in the file and is named on the skill's card.
 
 Type `/name` to run a skill, with arguments after it. The model can also load a

@@ -10118,3 +10118,58 @@ a qualified name, and the argument rules are Claude's exactly.**
   passed and 1 skipped; CLI 496 passed and 24/24 in a real pty; VS Code 21/21
   with every render suite and the screenshots. No Box 2 package is published;
   the release awaits the founder.
+- **Amendment, 2026-12-04 — `hooks` is honoured after consent (Box 3).** This
+  supersedes the 2026-12-02 sentence that kept `hooks` preserved and ignored.
+  A skill's hooks are honoured only after an explicit consent card at load, and
+  the card is drawn in `plan`, `edit` and `auto`. The hooks are armed for the
+  run that loaded the skill only. The answer is remembered in memory for the
+  conversation: `/new`, `/resume`, a closed editor panel and a changed hook set
+  each void it, and the next load draws the card again. A dismissed card (Esc
+  or close) stores nothing and is not asked again in that run. A declined or
+  unanswered skill still runs, without hooks; one line says so, and the model
+  is told not to rely on them. A typed `/name` draws its card before the body
+  expands.
+- **The limits are hard.** A hook may block one tool call or add labelled
+  context, and nothing else. It can never allow, defer, rewrite the input or
+  stop the run. A hook cannot resurrect a tool that `disallowed-tools` removed;
+  if an earlier skill, or the same one, removes the shell, no hook is armed. A
+  failure — timeout, missing command, invalid output — is fail-open: the call
+  continues, and a visible notice says the hook did not run. The vault scrubs
+  the payload and the hook's output. The run record carries a `hook-event`
+  with the event, skill, tool, outcome and duration, and never the command,
+  its output or an argument. A `PreToolUse` block is its own event with
+  outcome `blocked`; a mode or removal refusal stays a `tool-event`.
+- **Windows and round 1.** On Windows Plato uses Git Bash first and PowerShell
+  when Git Bash is absent; `shell: powershell` is honoured on every platform,
+  and the card names the shell it will use. Substituted paths are normalized to
+  `/`. Round 1 carries `PreToolUse`, `PostToolUse` and `PostToolUseFailure`.
+  `if` is not supported: a hook that declares it is not offered, with a line on
+  the card, because ignoring `if` would run the hook on calls its author
+  excluded. At most 32 hooks and 16,384 characters of command text per skill;
+  over the cap no hook from that skill runs, and the card says why.
+- **The consent card copy is settled.** Title "Let this skill run its
+  commands?"; body `The skill "<name>" wants to run these commands by itself
+  while it works:`; one line per hook `<moment> · <command>`, with the shell
+  appended on Windows. The caution reads "Plato cannot check this code." and
+  "These commands run with your permissions." The foot reads "They run only
+  while this skill is working." The options, in order, are "Allow this time"
+  (the default), "Allow for this session" and "Do not run them". After an
+  answer the notice is "Hooks: allowed for this run.", "Hooks: allowed for this
+  session." or "Hooks: will not run."; a load without consent says `The skill
+  "<name>" defines hooks. They will not run.` The `/skills` row says "Hooks:
+  allowed for this session." with one action, "Stop running them". Red belongs
+  to this card alone — icon, left stripe and bold lead; amber keeps the
+  whole-shell grant; muted carries the foot and information. No user string
+  says "tab": the editor says "this chat" and "the mode button". In the
+  terminal, `v` opens the full list so every command can be read before the
+  answer, and an explicit decline prints one person-facing line. The plan →
+  edit card carries one foot in all three surfaces: "Edit stays on until you
+  change it back with Shift+Tab." in the terminal, and "Edit stays on for this
+  chat until you change it back with the mode button." in the editor. Core owns
+  every string; the hosts render it and add nothing.
+- **Box 3 evidence (2026-12-04).** Core `4b3365d` and `8f52719` (61 files,
+  1,445 passed, 1 skipped); CLI `a835c53` (0.5.20; 39 files, 513 passed, and
+  32/32 in a real pty); VS Code `cc677d1` (0.31.24; 23/23 test files, every
+  render suite); Visual Studio 0.5.23 is in build. The build spec is
+  `plato-artifacts/RND-skills-hooks-build-20261204.md`. No Box 3 package is
+  published; the release awaits the founder.
