@@ -10169,7 +10169,22 @@ a qualified name, and the argument rules are Claude's exactly.**
   every string; the hosts render it and add nothing.
 - **Box 3 evidence (2026-12-04).** Core `4b3365d` and `8f52719` (61 files,
   1,445 passed, 1 skipped); CLI `a835c53` (0.5.20; 39 files, 513 passed, and
-  32/32 in a real pty); VS Code `cc677d1` (0.31.24; 23/23 test files, every
-  render suite); Visual Studio 0.5.23 is in build. The build spec is
-  `plato-artifacts/RND-skills-hooks-build-20261204.md`. No Box 3 package is
+  32/32 in a real pty; `applivity-plato-0.5.20.tgz` 958,694 B `0cb0dc8e…`);
+  VS Code `cc677d1` (0.31.24; 23/23 test files, every
+  render suite; `plato-0.31.24.vsix` 787,734 B `dc2be274…`); Visual Studio
+  `e35bb14` (0.5.23; 28/28 on macOS and Windows, sidecar `bc1d3ff3…` identical
+  on both; `Plato.Vs.0.5.23.vsix` 34,030,727 B `b2373899…`). All seven field
+  cases 57–63 PASS: 57, 58, 59, 60 and 63 on macOS, and 61 and 62 on Windows.
+  Case 62 ran after the founder installed Git for Windows on the Win11 box
+  (`C:\Program Files\Git\bin\bash.exe`, bash 5.3.15): the card line ends
+  `· Git Bash`, the `[[ ]]` hook ran once (`hook-event` `PostToolUse`/`Bash`/
+  `ran`, 142 ms), `gb-ran.txt` was written, the verdict is 4/4, and the record
+  holds no command text. All three real-model gates pass: terminal 0.5.20, VS Code
+  0.31.24 and Visual Studio 0.5.23 each drew the consent card, ran the hook
+  once after Allow this time, and replied `GATE OK`, with no command text in
+  the record. On Windows every shell command asks in edit, so the VS gate's
+  shell call drew an ordinary card; a PowerShell hook that calls a `.ps1`
+  obeys the machine's execution policy (Restricted on the box fails with a
+  notice), while an inline `-EncodedCommand` hook is unaffected. The build spec
+  is `plato-artifacts/RND-skills-hooks-build-20261204.md`. No Box 3 package is
   published; the release awaits the founder.
