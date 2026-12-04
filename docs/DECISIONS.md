@@ -10114,10 +10114,12 @@ a qualified name, and the argument rules are Claude's exactly.**
   `plato-artifacts/RND-skills-allowed-tools-20261203.md`.
 - **Box 2 evidence (2026-12-03).** Core `145fe01`, with the settled wording at
   `8d113f5` and the icon/sentence split at `f0d7539`; CLI `dba119f` (0.5.19);
-  VS Code `697d022` (0.31.23); Visual Studio 0.5.22 is pending. Core 1,377
-  passed and 1 skipped; CLI 496 passed and 24/24 in a real pty; VS Code 21/21
-  with every render suite and the screenshots. No Box 2 package is published;
-  the release awaits the founder.
+  VS Code `697d022` (0.31.23); Visual Studio 0.5.22 (27/27 on macOS and
+  Windows). Core 1,377 passed and 1 skipped; CLI 496 passed and 24/24 in a
+  real pty; VS Code 21/21 with every render suite and the screenshots.
+  Published 2026-12-03 on all five surfaces: npm 0.5.19, Open VSX 0.31.23,
+  GitHub `cli-v0.5.19`, `vscode-v0.31.23` and `vs-v0.5.22`, and both
+  Marketplaces.
 - **Amendment, 2026-12-04 — `hooks` is honoured after consent (Box 3).** This
   supersedes the 2026-12-02 sentence that kept `hooks` preserved and ignored.
   A skill's hooks are honoured only after an explicit consent card at load, and
@@ -10186,5 +10188,8 @@ a qualified name, and the argument rules are Claude's exactly.**
   shell call drew an ordinary card; a PowerShell hook that calls a `.ps1`
   obeys the machine's execution policy (Restricted on the box fails with a
   notice), while an inline `-EncodedCommand` hook is unaffected. The build spec
-  is `plato-artifacts/RND-skills-hooks-build-20261204.md`. No Box 3 package is
-  published; the release awaits the founder.
+  is `plato-artifacts/RND-skills-hooks-build-20261204.md`. **Published
+  2026-12-04:** npm 0.5.20 (shasum `a97da1de…`), Open VSX 0.31.24 at
+  15:11:46Z, and GitHub `cli-v0.5.20`, `vscode-v0.31.24` and `vs-v0.5.23`,
+  each asset read back and identical. The two Marketplaces await the founder's
+  uploads; all five surfaces carry Box 3 when they land.
