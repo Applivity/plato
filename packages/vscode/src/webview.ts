@@ -437,14 +437,15 @@ export function chatHtml(
      shape; the card is an invitation, not a warning, so it takes the focus
      colour like the mode and undo cards. The close is the × every other card
      answers with. */
-  .card.skills-card, .card.skills-page, .card.skills-grant {
+  .card.skills-card, .card.skills-page, .card.skills-grant, .card.skills-hooks {
     border-left:2px solid var(--vscode-focusBorder,#007fd4); }
   .card.skills-card.answered, .card.skills-page.answered,
-  .card.skills-grant.answered {
+  .card.skills-grant.answered, .card.skills-hooks.answered {
     opacity:.75; border-left-color:var(--pl-border); }
   .card.skills-card.answered .actions,
   .card.skills-page.answered .actions,
-  .card.skills-grant.answered .actions { display:none; }
+  .card.skills-grant.answered .actions,
+  .card.skills-hooks.answered .actions { display:none; }
   /* Box 2 (2026-12-03): three answers, so a narrow panel wraps them instead of
      clipping the last one, as the outside card does. */
   .card.skills-grant .actions { flex-wrap:wrap; }
@@ -467,6 +468,24 @@ export function chatHtml(
   /* Box 2: core's grant body puts each pattern on its own line; the shared
      body rule would collapse those newlines into one run-on sentence. */
   .card.skills-grant .skills-body { white-space:pre-wrap; }
+  /* Box 3 (2026-12-04): the hook consent card. Red is used on this card only:
+     a 3px left stripe, the 14px caution icon and the bold lead. The body and
+     the hook list are ordinary text; the foot is muted information. Only the
+     LIST scrolls, so the title, the caution and the three answers stay on
+     screen however many hooks the skill ships (amendment 5). */
+  .card.skills-hooks { border-left:3px solid var(--vscode-errorForeground,#e5534b); }
+  .card.skills-hooks.answered { border-left-color:var(--pl-border); }
+  .card.skills-hooks .actions { flex-wrap:wrap; }
+  .card.skills-hooks .sh-list { margin:6px 10px 0; padding:6px 8px;
+                                max-height:30vh; overflow-y:auto;
+                                border:1px solid var(--pl-border); border-radius:4px; }
+  .card.skills-hooks .sh-line { font-family:var(--vscode-editor-font-family,monospace);
+                                font-size:12px; line-height:1.5; white-space:pre-wrap; }
+  .card.skills-hooks .sh-caution { display:flex; align-items:baseline; gap:6px;
+                                   padding:8px 10px 0; font-size:12px; line-height:1.45;
+                                   color:var(--vscode-errorForeground,#e5534b); }
+  .card.skills-hooks .sh-caution-icon { flex:none; align-self:baseline; }
+  .card.skills-hooks .sh-caution-lead { font-weight:600; }
   .card .skills-foot { padding:6px 10px 0; font-size:11.5px; line-height:1.45;
                        color:var(--pl-muted); }
   .card .skills-foot:last-child { padding-bottom:8px; }
@@ -519,6 +538,8 @@ export function chatHtml(
   .card .mode-what { padding:8px 10px 0; font-size:11.5px; line-height:1.45;
                      color:var(--pl-muted); }
   .card .mode-from { padding:4px 10px 0; font-size:11px; color:var(--pl-muted); }
+  .card .mode-foot { padding:4px 10px 0; font-size:11px; line-height:1.45;
+                     color:var(--pl-muted); }
   .card .undo-list { margin:8px 0 0; padding:0 10px; list-style:none; }
   .card .undo-list li { padding:2px 0; font-size:12.5px; line-height:1.45;
                         font-family:var(--vscode-editor-font-family, monospace);
@@ -1962,6 +1983,8 @@ export function chatHtml(
   let openSkillsPageCard = null;
   /** Box 2 (2026-12-03): the allowed-tools grant card. */
   let openSkillsGrantCard = null;
+  /** Box 3 (2026-12-04): the hook consent card. */
+  let openSkillsHooksCard = null;
   // D37 state. The caption + ring + pill all read from here.
   let lastMaxContext = null;
   let lastThreshold = 0.8;
@@ -2259,6 +2282,9 @@ export function chatHtml(
       // Box 2: Esc dismisses the grant card, which is not a refusal for the
       // conversation — the host remembers only an explicit Keep asking.
       if (openSkillsGrantCard) { answerSkillsGrant('dismiss'); }
+      // Box 3: the same rule for the hook consent card. Esc dismisses this
+      // run's question and stores nothing, so the next run asks again.
+      if (openSkillsHooksCard) { answerSkillsHooks('dismiss'); }
       for (const pop of document.querySelectorAll('.popover.open')) {
         closePopover(pop);
         const trig = pop.dataset.trigger;
@@ -6016,6 +6042,7 @@ export function chatHtml(
         // the grant card is re-posted the same way.
         openSkillsPageCard = null;
         openSkillsGrantCard = null;
+        openSkillsHooksCard = null;
         // D40: restore the conversation title with the log.
         if (typeof m.title === 'string') setTitle(m.title);
         // D39: restore the chat's prior model selection. If the value
@@ -6217,6 +6244,14 @@ export function chatHtml(
         break;
       case 'skills-grant-done':
         dismissSkillsGrant();
+        break;
+      // Box 3 (2026-12-04): a skill's hooks, asked once at load. Core owns the
+      // card's title, body, caution, foot and options; the page draws them.
+      case 'skills-hooks':
+        showSkillsHooks(m);
+        break;
+      case 'skills-hooks-done':
+        dismissSkillsHooks();
         break;
       // S-H.4: the line after an answer, in the transcript.
       case 'skills-line':
@@ -7727,6 +7762,16 @@ export function chatHtml(
     from.textContent = 'Plato is in ' + current + ' mode now. You can also change it with the picker.';
     card.appendChild(from);
 
+    // B-18 (2026-12-04): the switch is REMEMBERED, so the plan -> edit card says
+    // how to undo it. Only that card: the stay card and every other card keep
+    // their words, and the sentence is muted information, not a warning.
+    if (current === 'plan' && target === 'edit') {
+      const foot = document.createElement('div');
+      foot.className = 'mode-foot';
+      foot.textContent = 'Edit stays on for this chat until you change it back with the mode button.';
+      card.appendChild(foot);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'actions';
     const answer = (label, allow, status, primary) => {
@@ -8041,6 +8086,137 @@ export function chatHtml(
     const card = openSkillsGrantCard;
     if (!card) return;
     openSkillsGrantCard = null;
+    card.classList.add('answered');
+    const actions = card.querySelector('.actions');
+    if (actions) actions.remove();
+  }
+
+  /**
+   * Box 3 (2026-12-04): a skill asks to run its hooks. This is consent to
+   * code, so it is asked in every mode and the red stripe is this card's
+   * alone. Core owns the title, the body, each hook line, the caution, the
+   * foot and the three answers; the page only lays them out. The hook list
+   * is the one part that scrolls: the caution and the answers must stay on
+   * screen however long the list is. A reload re-posts the card, so it is
+   * drawn fresh, never reused from a detached node.
+   */
+  function showSkillsHooks(m) {
+    flushToolBuffer();
+    const card = document.createElement('div');
+    card.className = 'card skills-hooks';
+    card.dataset.skill = String(m.skill || '');
+
+    const h = document.createElement('h3');
+    h.textContent = String(m.title || '');
+    const close = document.createElement('button');
+    close.className = 'skills-close';
+    close.type = 'button';
+    close.title = 'Dismiss';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', () => answerSkillsHooks('dismiss'));
+    h.appendChild(close);
+    card.appendChild(h);
+
+    const body = document.createElement('div');
+    body.className = 'skills-body';
+    body.textContent = String(m.body || '');
+    card.appendChild(body);
+
+    // One line per hook: the moment and the command, in core's words.
+    const list = document.createElement('div');
+    list.className = 'sh-list';
+    const lines = Array.isArray(m.lines) ? m.lines : [];
+    for (const line of lines) {
+      const row = document.createElement('div');
+      row.className = 'sh-line';
+      row.textContent = String(line);
+      list.appendChild(row);
+    }
+    if (lines.length > 0) card.appendChild(list);
+
+    // The caution: a 14px triangle on the sentence's baseline, in the theme's
+    // error colour, with the bold lead core names first.
+    const caution = document.createElement('div');
+    caution.className = 'sh-caution';
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('class', 'sh-caution-icon');
+    icon.setAttribute('viewBox', '0 0 16 16');
+    icon.setAttribute('width', '14');
+    icon.setAttribute('height', '14');
+    icon.setAttribute('role', 'img');
+    icon.setAttribute('aria-label', String(m.cautionLead || ''));
+    const tri = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    tri.setAttribute('d', 'M8 2 14.4 13.4H1.6Z');
+    tri.setAttribute('fill', 'none');
+    tri.setAttribute('stroke', 'currentColor');
+    tri.setAttribute('stroke-width', '1.3');
+    tri.setAttribute('stroke-linejoin', 'round');
+    icon.appendChild(tri);
+    const stem = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    stem.setAttribute('d', 'M8 6v4');
+    stem.setAttribute('stroke', 'currentColor');
+    stem.setAttribute('stroke-width', '1.6');
+    stem.setAttribute('stroke-linecap', 'round');
+    icon.appendChild(stem);
+    const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    dot.setAttribute('cx', '8');
+    dot.setAttribute('cy', '12.2');
+    dot.setAttribute('r', '0.9');
+    dot.setAttribute('fill', 'currentColor');
+    icon.appendChild(dot);
+    caution.appendChild(icon);
+    const cautionText = document.createElement('span');
+    cautionText.className = 'sh-caution-text';
+    const lead = document.createElement('strong');
+    lead.className = 'sh-caution-lead';
+    lead.textContent = String(m.cautionLead || '');
+    cautionText.appendChild(lead);
+    cautionText.appendChild(document.createTextNode(' ' + String(m.cautionBody || '')));
+    caution.appendChild(cautionText);
+    card.appendChild(caution);
+
+    const foot = document.createElement('div');
+    foot.className = 'skills-foot';
+    foot.textContent = String(m.foot || '');
+    card.appendChild(foot);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const values = ['run', 'session', 'decline'];
+    const options = Array.isArray(m.options) ? m.options : [];
+    for (let i = 0; i < options.length && i < values.length; i++) {
+      const b = document.createElement('button');
+      if (i > 0) b.className = 'no';
+      b.dataset.value = values[i];
+      b.textContent = String(options[i]);
+      b.addEventListener('click', () => answerSkillsHooks(values[i]));
+      actions.appendChild(b);
+    }
+    card.appendChild(actions);
+
+    // Only the newest card stays live, the rule every card here follows.
+    if (openSkillsHooksCard) { openSkillsHooksCard.classList.add('answered'); }
+    openSkillsHooksCard = card;
+    log.appendChild(card);
+    scroll();
+  }
+
+  /** An answer closes the card; the host prints core's line after it. */
+  function answerSkillsHooks(value) {
+    const card = openSkillsHooksCard;
+    if (!card) return;
+    openSkillsHooksCard = null;
+    card.classList.add('answered');
+    const actions = card.querySelector('.actions');
+    if (actions) actions.remove();
+    vsapi.postMessage({ type: 'skills-hooks-answer', value });
+  }
+
+  /** The host closed the card; an answer to it is now inert. */
+  function dismissSkillsHooks() {
+    const card = openSkillsHooksCard;
+    if (!card) return;
+    openSkillsHooksCard = null;
     card.classList.add('answered');
     const actions = card.querySelector('.actions');
     if (actions) actions.remove();

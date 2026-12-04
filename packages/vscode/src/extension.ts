@@ -188,6 +188,21 @@ import {
   grantRevokedLine,
   EVERY_SHELL_WARNING,
   EVERY_SHELL_TOOLTIP,
+  // Box 3 (2026-12-04): a skill's hooks run only after a consent card at load.
+  // Core owns the store, the runner, the shells and every word; this host
+  // draws the card and supplies the process primitive. Core never spawns.
+  createSkillHookConsentStore,
+  HookRuntime,
+  hookShellCommand,
+  HOOK_CARD_TITLE,
+  HOOK_CARD_OPTIONS,
+  hookCardBody,
+  HOOK_CAUTION_LEAD,
+  HOOK_CAUTION_BODY,
+  HOOK_CARD_FOOT,
+  HOOKS_ALLOWED_RUN_LINE,
+  HOOKS_ALLOWED_SESSION_LINE,
+  HOOKS_DECLINED_LINE,
 } from '@applivity/plato-core';
 import type {
   NamedSkill,
@@ -197,6 +212,11 @@ import type {
   SkillGrantAnswer,
   SkillGrantRequest,
   SkillGrantStore,
+  SkillHookConsentStore,
+  HookConsentAnswer,
+  HookConsentRequest,
+  HookProcessRequest,
+  HookProcessResult,
   SkillLoaderInput,
   SourceView,
 } from '@applivity/plato-core';
@@ -233,8 +253,9 @@ import {
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, join } from 'node:path';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 
 const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
 
@@ -1630,6 +1651,19 @@ class ChatHost {
     resolve: (answer: SkillGrantAnswer) => void;
     card: { skill: string; patterns: string[]; wholeShell: boolean };
   } | null = null;
+  /**
+   * Box 3 (2026-12-04): the conversation's hook consents. In memory, per
+   * conversation, never saved; `/new`, `/resume` and a closed panel drop them,
+   * and a changed command set no longer matches its stored hash.
+   */
+  private hookStore: SkillHookConsentStore = createSkillHookConsentStore();
+  /** The consent card the skill load is parked on, so a reload re-posts it. */
+  private pendingHooks: {
+    resolve: (answer: HookConsentAnswer) => void;
+    card: { skill: string; lines: string[] };
+  } | null = null;
+  /** The active run's hook runtime, for the /skills Stop action. */
+  private currentHookRuntime: HookRuntime | null = null;
   /** The active run's skill runtime; entering edit asks its pending grants. */
   private currentSkillRuntime: SkillRuntime | null = null;
   /**
@@ -2798,6 +2832,12 @@ class ChatHost {
           this.answerSkillGrant(m.value);
           return;
         }
+        // Box 3 (2026-12-04): the hook consent card. Only the three values the
+        // card offers are answers; anything else is a dismissal.
+        if (m.type === 'skills-hooks-answer') {
+          this.answerSkillHooks(m.value);
+          return;
+        }
         if (m.type === 'ask' && typeof m.text === 'string') {
           // 2026-12-02 (skills): `/name args` starts a run from the expanded
           // body. The row keeps the expanded text as what the model read, and
@@ -2895,6 +2935,9 @@ class ChatHost {
           // parked on it, so it is posted again — not replayed from the log,
           // because the run's question is the host's live state.
           this.postSkillGrant();
+          // Box 3: the hook consent card went with the restore too, and the
+          // skill load is still parked on that answer.
+          this.postSkillHooks();
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -4499,6 +4542,8 @@ class ChatHost {
     const root = this.workspaceRoot();
     const page = buildSkillsPage(state.catalog, changes, {
       store: this.grantStore,
+      // Box 3: the conversation's hook consents, read at draw time.
+      hooks: this.hookStore,
       platform: process.platform,
       ...(root === null ? {} : { projectDir: root }),
     });
@@ -4607,6 +4652,171 @@ class ChatHost {
   }
 
   /**
+   * Box 3 (2026-12-04): the hook consent card. Core asks once per skill per run
+   * when no consent is stored; the run is parked on the answer, so the reload
+   * path re-posts the same card and Cancel dismisses it like every other card.
+   */
+  private askSkillConsent(request: HookConsentRequest): Promise<HookConsentAnswer> {
+    return new Promise<HookConsentAnswer>((resolve) => {
+      this.pendingHooks = {
+        resolve,
+        card: { skill: request.skill, lines: [...request.lines] },
+      };
+      this.postSkillHooks();
+    });
+  }
+
+  /** The card itself. Core owns every word on it; the host only carries them. */
+  private postSkillHooks(): void {
+    const pending = this.pendingHooks;
+    if (pending === null) return;
+    const { skill, lines } = pending.card;
+    void this.panel.webview.postMessage({
+      type: 'skills-hooks',
+      title: HOOK_CARD_TITLE,
+      body: hookCardBody(skill),
+      lines,
+      cautionLead: HOOK_CAUTION_LEAD,
+      cautionBody: HOOK_CAUTION_BODY,
+      foot: HOOK_CARD_FOOT,
+      options: [...HOOK_CARD_OPTIONS],
+      skill,
+    });
+  }
+
+  /**
+   * The card's answer. "Allow this time" arms the run and stores nothing;
+   * "Allow for this session" stores consent for the conversation; "Do not run
+   * them" is a decline that the store remembers. A dismissal is this run's
+   * business alone. The person answered the card, so the HOST prints the state
+   * line (as the CLI does); core tells the model instead of restating the
+   * answer. A load with a remembered decline has no card, so core prints its
+   * own line there.
+   */
+  private answerSkillHooks(value: unknown): void {
+    const pending = this.pendingHooks;
+    if (pending === null) return;
+    this.pendingHooks = null;
+    let answer: HookConsentAnswer;
+    if (value === 'run') {
+      answer = { approved: true, scope: 'run' };
+      this.saySkillLine(HOOKS_ALLOWED_RUN_LINE);
+    } else if (value === 'session') {
+      answer = { approved: true, scope: 'session' };
+      this.saySkillLine(HOOKS_ALLOWED_SESSION_LINE);
+    } else if (value === 'decline') {
+      answer = { approved: false };
+      this.saySkillLine(HOOKS_DECLINED_LINE);
+    } else {
+      // Dismissed (× or Esc): not offered again this run, asked again next run.
+      answer = { approved: false, dismissed: true };
+    }
+    this.send('skills-hooks-done');
+    pending.resolve(answer);
+  }
+
+  /**
+   * The hook consents belong to the conversation. New Chat, an opened History
+   * conversation and a closed panel each start with none; a reload keeps them
+   * because it keeps the conversation.
+   */
+  private forgetHooks(): void {
+    const pending = this.pendingHooks;
+    this.pendingHooks = null;
+    pending?.resolve({ approved: false, dismissed: true });
+    this.send('skills-hooks-done');
+    this.hookStore = createSkillHookConsentStore();
+    this.currentHookRuntime = null;
+  }
+
+  /**
+   * Box 3: the process primitive core asks for but never supplies itself. Core
+   * builds the argv (`hookShellCommand`); this host spawns it, writes the JSON
+   * payload on stdin and reads the result. The child gets the PARENT
+   * environment merged with the three variables core names — a hook is a shell
+   * command and needs PATH like any other, so the three are additions, never
+   * the whole environment.
+   */
+  private runHookProcess(request: HookProcessRequest): Promise<HookProcessResult> {
+    const command = hookShellCommand(request.shell, request.command, process.env);
+    if (command === null) {
+      return Promise.resolve({
+        code: null,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        spawnError: 'no shell',
+      });
+    }
+    return new Promise<HookProcessResult>((resolve) => {
+      const child = execFile(
+        command.file,
+        command.args,
+        {
+          cwd: request.cwd,
+          env: { ...process.env, ...request.env },
+          timeout: request.timeoutMs,
+          maxBuffer: 1_000_000,
+          windowsHide: command.windowsHide ?? false,
+        },
+        (error, stdout, stderr) => {
+          const err = error as NodeJS.ErrnoException & { killed?: boolean } | null;
+          if (err === null) {
+            resolve({ code: 0, stdout: String(stdout), stderr: String(stderr), timedOut: false });
+            return;
+          }
+          if (err.killed === true) {
+            // Node's timeout kill: the hook took too long, not a spawn failure.
+            resolve({
+              code: null,
+              stdout: String(stdout),
+              stderr: String(stderr),
+              timedOut: true,
+            });
+            return;
+          }
+          if (typeof err.code === 'number') {
+            resolve({
+              code: err.code,
+              stdout: String(stdout),
+              stderr: String(stderr),
+              timedOut: false,
+            });
+            return;
+          }
+          resolve({
+            code: null,
+            stdout: String(stdout),
+            stderr: String(stderr),
+            timedOut: false,
+            spawnError: err.code ?? err.message,
+          });
+        },
+      );
+      // The payload is one JSON object followed by EOF (section 1.1). A child
+      // that exits before reading it raises EPIPE; that is its business, not a
+      // reason to fail the call here.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(request.payload);
+    });
+  }
+
+  /** The live run's JSONL, for the hook payload's `transcript_path`. */
+  private runRecordPath(runId: string): string | undefined {
+    const dir = this.runsDir();
+    if (dir === null || runId.length === 0) return undefined;
+    try {
+      const file = readdirSync(dir)
+        .filter((name) => name.endsWith(`-${runId}.jsonl`))
+        .sort()
+        .pop();
+      return file === undefined ? undefined : join(dir, file);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * One action from the page. The message is a boundary, so the action is
    * matched against the skills the catalog holds, not trusted as a description.
    */
@@ -4661,7 +4871,11 @@ class ChatHost {
           await setSkillEnabledInStore(input, action, action.kind === 'enable');
           // Box 2: a skill that is off cannot load, so its grants are moot;
           // dropping them means an Enable later starts from no grant.
-          if (action.kind === 'disable') this.grantStore.revokeSkill(action.typed);
+          if (action.kind === 'disable') {
+            this.grantStore.revokeSkill(action.typed);
+            // Box 3: consent to code does not outlive the skill being off.
+            this.hookStore.purge(action.typed, '');
+          }
           this.saySkillLine(
             `${action.kind === 'enable' ? 'Enabled' : 'Disabled'} ${action.typed}.`,
           );
@@ -4685,6 +4899,12 @@ class ChatHost {
           this.grantStore.revoke(action.pattern);
           this.saySkillLine(grantRevokedLine([action.pattern]));
           break;
+        case 'hook-revoke':
+          // Box 3: later calls in this run skip the skill's hooks, and the
+          // stored consent is dropped, so the next load draws the card again.
+          this.currentHookRuntime?.revoke(action.typed);
+          this.hookStore.purge(action.typed, '');
+          break;
       }
     } catch (error) {
       this.send('error', `Skills: ${(error as Error).message}`);
@@ -4704,6 +4924,17 @@ class ChatHost {
       const pattern = a['pattern'];
       if (typeof pattern !== 'string' || !this.grantStore.has(pattern)) return null;
       return { kind, pattern, label: '' };
+    }
+    // Box 3: "Stop running them" names a catalog skill that has hooks. The
+    // catalog decides the name is real; the store is read at answer time.
+    if (kind === 'hook-revoke') {
+      const typed = a['typed'];
+      if (typeof typed !== 'string') return null;
+      const known = this.skillsState?.catalog.skills.some(
+        (skill) => skill.typed === typed && skill.hooks.length > 0,
+      );
+      if (known !== true) return null;
+      return { kind, typed, label: '' };
     }
     const scope = a['scope'];
     const source = a['source'];
@@ -4750,6 +4981,11 @@ class ChatHost {
     const skills = this.skillsState?.catalog.skills;
     if (skills === undefined || skills.length === 0) return undefined;
     const root = this.workspaceRoot();
+    // Box 3: core asks for `transcriptPath` once per hook, on this thread, and
+    // the run's record path does not change while the run lives. Resolve it on
+    // first use and reuse it; the map belongs to this run's runtime, so it is
+    // dropped with the run and can never outlive the conversation it describes.
+    const recordPaths = new Map<string, string | undefined>();
     const runtime = new SkillRuntime({
       skills,
       ...(root === null ? {} : { projectDir: root }),
@@ -4767,6 +5003,28 @@ class ChatHost {
       // and remembered for the message or the conversation.
       requestGrant: (request) => this.askSkillGrant(request),
       grantStore: this.grantStore,
+      // Box 3 (2026-12-04): the run's hook runtime. It is built here, with the
+      // conversation's consent store and this host's process primitive, so the
+      // typed path (which has no loop yet) and the model path arm hooks the
+      // same way. `beginRun` clears what an earlier run armed.
+      ...(root === null
+        ? {}
+        : {
+            hooks: new HookRuntime({
+              root,
+              sessionId: this.tabId,
+              platform: process.platform,
+              transcriptPath: (runId) => {
+                if (!recordPaths.has(runId)) {
+                  recordPaths.set(runId, this.runRecordPath(runId));
+                }
+                return recordPaths.get(runId);
+              },
+              processRunner: (request) => this.runHookProcess(request),
+              requestConsent: (request) => this.askSkillConsent(request),
+              store: this.hookStore,
+            }),
+          }),
     });
     // The counters start with the person's initial skill counted (S-C6.3).
     runtime.beginRun(initial);
@@ -5581,6 +5839,12 @@ class ChatHost {
     this.pendingGrant = null;
     g?.resolve({ approved: false, dismissed: true });
     this.send('skills-grant-done');
+    // Box 3: and the hook consent card — a dismissal, so the skill loads and
+    // runs without hooks rather than being silently armed.
+    const hk = this.pendingHooks;
+    this.pendingHooks = null;
+    hk?.resolve({ approved: false, dismissed: true });
+    this.send('skills-hooks-done');
   }
 
   /** D34: ask_user — posts stacked question cards (one per question). */
@@ -6272,6 +6536,8 @@ class ChatHost {
     this.forgetSkillsPage();
     // Box 2: grants belong to the conversation, so another one starts with none.
     this.forgetGrants();
+    // Box 3: hook consents are per conversation too.
+    this.forgetHooks();
     // D40: resuming adopts the archived session's title.
     this.chatTitle = s.title || '';
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), this.chatTitle);
@@ -7133,6 +7399,8 @@ class ChatHost {
     this.forgetSkillsPage();
     // Box 2: a fresh chat gets no grants from the last one.
     this.forgetGrants();
+    // Box 3: and no hook consents.
+    this.forgetHooks();
     // D40: a fresh chat gets a fresh title.
     this.chatTitle = '';
     this.titleManuallySet = false;
@@ -8231,6 +8499,8 @@ class ChatHost {
       const skillRun = ctx.skillRuntime ?? this.skillRuntime(ctx.skill);
       // Box 2: the live run's grants are asked when the mode enters edit.
       this.currentSkillRuntime = skillRun ?? null;
+      // Box 3: the live run's hooks, for the /skills Stop action.
+      this.currentHookRuntime = skillRun?.hookRuntime() ?? null;
       const result = await runAgentLoop({
         root,
         task: modelTask,
@@ -8608,6 +8878,9 @@ class ChatHost {
       // Box 2: the run's grants (and its pending card) go with the run; the
       // conversation-lifetime ones live in the store.
       this.currentSkillRuntime = null;
+      // Box 3: the armed hooks went with the run too (B-3); the consent the
+      // store remembers does not.
+      this.currentHookRuntime = null;
       // D49aq: cleared with the run, so no later approval can report against a
       // run that has ended.
       this.runBus = null;

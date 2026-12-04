@@ -24,6 +24,10 @@ import {
   grantCardDisplays,
   grantStoreRow,
   GRANT_CONVERSATION_HEADING,
+  hookSetHash,
+  HOOK_STOP_ACTION,
+  HOOKS_ALLOWED_SESSION_LINE,
+  HOOKS_DECLINED_LINE,
   projectState,
   shellCountLine,
   slashMenu,
@@ -33,6 +37,7 @@ import type {
   SkillCatalog,
   SkillChange,
   SkillGrantStore,
+  SkillHookConsentStore,
   SkillLoaderInput,
   SkillScope,
   SkillSourceId,
@@ -48,7 +53,7 @@ export const SKILL_HOST_ID = 'editor' as const;
  * `hostVersion`; a test asserts it equals `package.json`, so a release cannot
  * silently compare against a stale string (S-E3b).
  */
-export const EDITOR_VERSION = '0.31.23';
+export const EDITOR_VERSION = '0.31.24';
 
 /** The host's own command names; a built-in wins the bare name (S-D4, S-F2). */
 export function builtinCommandNames(): string[] {
@@ -243,7 +248,9 @@ export type SkillsPageAction =
       label: string;
     }
   /** Box 2: take back one conversation-lifetime grant. */
-  | { kind: 'revoke'; pattern: string; label: string };
+  | { kind: 'revoke'; pattern: string; label: string }
+  /** Box 3: stop running one skill's hooks and forget its consent. */
+  | { kind: 'hook-revoke'; typed: string; label: string };
 
 /**
  * The page's own view of the conversation's grants (Box 2). The store is the
@@ -252,6 +259,8 @@ export type SkillsPageAction =
  */
 export interface SkillsPageGrants {
   store: SkillGrantStore;
+  /** Box 3: the conversation's hook consents, read at draw time. */
+  hooks?: SkillHookConsentStore;
   platform?: NodeJS.Platform;
   projectDir?: string;
 }
@@ -364,6 +373,18 @@ export function buildSkillsPage(
       }).length;
       const allowed = allowedCountLine(count);
       if (allowed !== null) lines.push(`  ${allowed}`);
+    }
+    // Box 3 (2026-12-04): the conversation's consent for this skill's exact
+    // command set. A changed set has a new hash, so an older consent draws no
+    // row and the next load asks again. No row when the skill has no hooks.
+    if (grants?.hooks !== undefined && skill.hooks.length > 0) {
+      const consent = grants.hooks.state(skill.typed, hookSetHash(skill.hooks));
+      if (consent === 'allowed') {
+        lines.push(`  ${HOOKS_ALLOWED_SESSION_LINE}`);
+        actions.push({ kind: 'hook-revoke', typed: skill.typed, label: HOOK_STOP_ACTION });
+      } else if (consent === 'declined') {
+        lines.push(`  ${HOOKS_DECLINED_LINE}`);
+      }
     }
     actions.push({
       kind: skill.enabled ? 'disable' : 'enable',
