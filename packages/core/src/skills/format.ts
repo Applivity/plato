@@ -12,6 +12,8 @@
  * argument append.
  */
 
+import { parseHooksValue, type RawHook } from './hooks.js';
+
 /** The required file name at a skill folder's root (S-A1). */
 export const SKILL_FILE = 'SKILL.md';
 
@@ -27,7 +29,6 @@ export const COMMAND_MAX_CHARS = 64;
  * order the note on a skill's card uses, so the sentence is deterministic.
  */
 export const IGNORED_FIELDS = [
-  'hooks',
   'context',
   'agent',
   'model',
@@ -58,6 +59,8 @@ export interface SkillFrontmatter {
    * ignored at mapping time (phase 2, D49gd).
    */
   disallowedTools: string[];
+  /** `hooks`, as the frontmatter wrote them (Box 3, 2026-12-04). */
+  hooks: RawHook[];
   disableModelInvocation: boolean;
   userInvocable: boolean;
   license?: string;
@@ -254,15 +257,20 @@ function parseYaml(lines: readonly string[]): ParsedLine[] {
 
     // An empty value starts a block list, a nested map, or is empty.
     const block: string[] = [];
+    // `hooks` is a nested structure, so its block keeps the indentation that
+    // says which list a line belongs to (Box 3).
+    const rawBlock: string[] = [];
     while (i < lines.length) {
       const next = lines[i]!;
       if (isBlank(next)) {
         block.push('');
+        rawBlock.push('');
         i++;
         continue;
       }
       if (leadingSpaces(next) === 0) break;
       block.push(next.trim());
+      rawBlock.push(next);
       i++;
     }
     while (block.length > 0 && block[block.length - 1] === '') block.pop();
@@ -272,6 +280,12 @@ function parseYaml(lines: readonly string[]): ParsedLine[] {
     }
     // Comments inside a block are YAML structure, not values.
     const significant = block.filter((line) => line.length > 0 && !line.startsWith('#'));
+    if (key === 'hooks') {
+      // Box 3: kept as written (indentation included); `hooks.ts` reads it and
+      // drops what it cannot honour, never the skill.
+      out.push({ key, value: { nested: rawBlock.join('\n') } });
+      continue;
+    }
     if (key === 'arguments') {
       // The one nested value phase 1 interprets: a list of argument names.
       if (significant.length === 0) {
@@ -504,6 +518,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
       argumentsList: [],
       allowedTools: [],
       disallowedTools: [],
+      hooks: [],
       disableModelInvocation: false,
       userInvocable: true,
       ignored: [],
@@ -530,6 +545,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
       'allowedTools',
       'disallowed-tools',
       'disallowedTools',
+      'hooks',
       'disable-model-invocation',
       'user-invocable',
       'license',
@@ -579,6 +595,7 @@ export function parseSkillFile(text: string, folderName: string): ParseResult {
             ...disallowedOf(values.get('disallowedTools')),
           ]),
         ],
+        hooks: parseHooksValue(values.get('hooks')),
         disableModelInvocation: flag('disable-model-invocation', false),
         userInvocable: flag('user-invocable', true),
         ...(optional('license') === undefined ? {} : { license: optional('license')! }),

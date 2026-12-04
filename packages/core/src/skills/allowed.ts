@@ -51,11 +51,51 @@ export interface GrantCompileInput {
   projectDir?: string;
 }
 
-const SKILL_DIR = '${CLAUDE_SKILL_DIR}';
-const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}';
+export const SKILL_DIR = '${CLAUDE_SKILL_DIR}';
+export const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}';
 
 /** Any `${...}` token; the two supported ones are checked by value. */
 const VARIABLE = /\$\{([^}]*)\}/g;
+
+/** Which of the two supported variables a piece of text used. */
+export type UsedVariable = 'skill' | 'project';
+
+/**
+ * The result of expanding the two supported variables. On failure `token` is
+ * the first `${...}` that could not be honoured — either an unknown name or a
+ * supported one with no value. Box 3's hooks report that token to the person;
+ * Box 2's grants simply drop the entry.
+ */
+export type VariableExpansion =
+  | { ok: true; text: string; used: readonly UsedVariable[] }
+  | { ok: false; token: string };
+
+/**
+ * Expand `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PROJECT_DIR}` as plain text. One
+ * implementation, two callers (Box 2 grants, Box 3 hooks). The replacement is
+ * a function, so a `$` or a backtick in a value is never rescanned.
+ */
+export function expandKnownVariables(
+  text: string,
+  values: { skillDir?: string; projectDir?: string },
+): VariableExpansion {
+  const used = new Set<UsedVariable>();
+  let unknown: string | null = null;
+  const out = text.replace(VARIABLE, (whole) => {
+    if (whole === SKILL_DIR && values.skillDir !== undefined) {
+      used.add('skill');
+      return values.skillDir;
+    }
+    if (whole === PROJECT_DIR && values.projectDir !== undefined) {
+      used.add('project');
+      return values.projectDir;
+    }
+    if (unknown === null) unknown = whole;
+    return whole;
+  });
+  if (unknown !== null) return { ok: false, token: unknown };
+  return { ok: true, text: out, used: [...used] };
+}
 
 /** Split `Tool` or `Tool(content)`; `content` is null for a bare name. */
 function splitEntry(entry: string): { name: string; content: string | null } {
@@ -72,26 +112,11 @@ function splitEntry(entry: string): { name: string; content: string | null } {
  * The replacement is a function, so a `$` in a value is never re-scanned.
  */
 function expandVariables(text: string, input: GrantCompileInput): string | null {
-  let unresolved = false;
-  const out = text.replace(VARIABLE, (whole) => {
-    if (whole === SKILL_DIR) {
-      if (input.skillDir === undefined) {
-        unresolved = true;
-        return whole;
-      }
-      return input.skillDir;
-    }
-    if (whole === PROJECT_DIR) {
-      if (input.projectDir === undefined) {
-        unresolved = true;
-        return whole;
-      }
-      return input.projectDir;
-    }
-    unresolved = true;
-    return whole;
+  const expanded = expandKnownVariables(text, {
+    ...(input.skillDir === undefined ? {} : { skillDir: input.skillDir }),
+    ...(input.projectDir === undefined ? {} : { projectDir: input.projectDir }),
   });
-  return unresolved ? null : out;
+  return expanded.ok ? expanded.text : null;
 }
 
 /**

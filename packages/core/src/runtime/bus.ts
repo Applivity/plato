@@ -119,6 +119,22 @@ export type AgentEvent =
        */
       relay?: { kind: 'send' | 'reply'; to: string; chars: number };
     }
+  /**
+   * Box 3: a skill's hook ran, blocked, failed or could not be checked. Its
+   * own phase, so a hook block never reads as a mode denial (a mode refusal
+   * stays `tool-event`). The record carries the event, skill, tool, outcome
+   * and duration — never the command, its stdout or its stderr (B-14).
+   */
+  | {
+      type: 'hook-event';
+      runId: string;
+      event: 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure';
+      skill: string;
+      /** The Claude-vocabulary tool name the hook saw. */
+      tool: string;
+      outcome: 'ran' | 'blocked' | 'failed' | 'timeout' | 'declined' | 'unchecked';
+      durationMs: number;
+    }
   | { type: 'approval-requested'; runId: string; tool: string; preview: string }
   /**
    * D49aq: what the HOST did with an ask, which the loop cannot know.

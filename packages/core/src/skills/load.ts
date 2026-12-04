@@ -13,6 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { collectShellCommands, firstNonEmptyLine, parseSkillFile } from './format.js';
 import { mappedDisallowedTools } from './disallowed.js';
+import { compileHooks, type CompiledHookSet, type RawHook } from './hooks.js';
 import {
   scanSource,
   skillProjectKey,
@@ -82,6 +83,8 @@ export interface SkillLoaderInput {
   builtins?: readonly string[];
   /** `${CLAUDE_SESSION_ID}` (S-B7). */
   sessionId?: string;
+  /** The platform hooks are compiled for; defaults to this one (Box 3). */
+  platform?: NodeJS.Platform;
   /** Tokens left in the model's context, when known (S-C6.5). */
   remainingTokens?: () => number | undefined;
   /** A clock seam; the ledger stores ISO timestamps. */
@@ -152,12 +155,25 @@ function stateFor(
   return projectState(ledger, args.projectKey, args.scope, args.source);
 }
 
+/** Compile one skill's `hooks` for this catalog's platform and folder. */
+type HookCompiler = (raw: readonly RawHook[], dir: string) => CompiledHookSet;
+
+function hookCompiler(input: SkillLoaderInput, root: string): HookCompiler {
+  const platform = input.platform ?? process.platform;
+  return (raw, dir) =>
+    compileHooks(raw, {
+      platform,
+      ...(dir.length === 0 ? {} : { skillDir: dir }),
+      projectDir: root,
+    });
+}
+
 /** Read an imported copy as a record, or null when the copy cannot be used. */
 async function recordOf(copy: {
   folder: string;
   dir: string;
   origin: OriginRecord;
-}, state: SourceState | undefined): Promise<SkillRecord | null> {
+}, state: SourceState | undefined, compile: HookCompiler): Promise<SkillRecord | null> {
   let text: string;
   try {
     const raw = await readFile(join(copy.dir, 'SKILL.md'));
@@ -168,6 +184,7 @@ async function recordOf(copy: {
   const parsed = parseSkillFile(text, copy.folder);
   if (!parsed.ok) return null;
   const fm = parsed.skill.frontmatter;
+  const hooks = compile(fm.hooks, copy.dir);
   return {
     command: copy.origin.command,
     sourceName: copy.origin.name,
@@ -183,6 +200,8 @@ async function recordOf(copy: {
     argumentsList: fm.argumentsList,
     allowedTools: fm.allowedTools,
     disallowedTools: mappedDisallowedTools(fm.disallowedTools),
+    hooks: hooks.hooks,
+    hookNotes: hooks.notes,
     disableModelInvocation: fm.disableModelInvocation,
     userInvocable: fm.userInvocable,
     body: parsed.skill.body,
@@ -234,6 +253,7 @@ export async function loadSkills(input: SkillLoaderInput): Promise<SkillCatalog>
     ...(await listCopies(homeRoot)),
     ...(await listCopies(projectRoot)),
   ];
+  const compile = hookCompiler(input, root);
   const skills: SkillRecord[] = [];
   for (const copy of copies) {
     const state = stateFor(ledger, {
@@ -241,7 +261,7 @@ export async function loadSkills(input: SkillLoaderInput): Promise<SkillCatalog>
       source: copy.origin.source,
       projectKey,
     });
-    const record = await recordOf(copy, state);
+    const record = await recordOf(copy, state, compile);
     if (record !== null) skills.push(record);
   }
   const named = assignNames(skills, input.builtins ?? []);
@@ -336,8 +356,9 @@ export interface ImportSummary {
   copiesFailed: string[];
 }
 
-function provisionalRecord(candidate: SkillCandidate): SkillRecord {
+function provisionalRecord(candidate: SkillCandidate, compile: HookCompiler): SkillRecord {
   const fm = candidate.frontmatter;
+  const hooks = compile(fm.hooks, candidate.dir);
   return {
     command: candidate.command,
     sourceName: candidate.sourceName,
@@ -353,6 +374,8 @@ function provisionalRecord(candidate: SkillCandidate): SkillRecord {
     argumentsList: fm.argumentsList,
     allowedTools: fm.allowedTools,
     disallowedTools: mappedDisallowedTools(fm.disallowedTools),
+    hooks: hooks.hooks,
+    hookNotes: hooks.notes,
     disableModelInvocation: fm.disableModelInvocation,
     userInvocable: fm.userInvocable,
     body: candidate.body,
@@ -389,12 +412,13 @@ export async function importSource(
     ...(await listCopies(homeRoot)),
     ...(await listCopies(projectRoot)),
   ];
+  const compile = hookCompiler(input, root);
   const existing: SkillRecord[] = [];
   for (const copy of existingCopies) {
-    const record = await recordOf(copy, undefined);
+    const record = await recordOf(copy, undefined, compile);
     if (record !== null) existing.push(record);
   }
-  const provisional = scan.candidates.map(provisionalRecord);
+  const provisional = scan.candidates.map((candidate) => provisionalRecord(candidate, compile));
   const namedProvisional = assignNames([...existing, ...provisional], input.builtins ?? []);
 
   const summary: ImportSummary = {

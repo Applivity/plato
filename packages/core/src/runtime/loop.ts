@@ -42,11 +42,13 @@ import { seedVault } from './seedVault.js';
 import {
   AgentBus,
   RunController,
+  type AgentEvent,
   type Guidance,
   type RefusalReason,
   type RunEndReason,
   type ToolPhase,
 } from './bus.js';
+import { hookContextBlock } from '../skills/hooks.js';
 import { DEFAULT_RETRY, withRetry } from '../providers/retry.js';
 import type { RetryOptions } from '../providers/retry.js';
 import { estimateCost } from './cost.js';
@@ -1033,6 +1035,9 @@ async function runLoop(
     platform: opts.platform ?? process.platform,
     toolUniverse: allTools.map((t) => t.name),
   });
+  // Box 3: the run's hook runtime, reached through the skill runtime so a host
+  // wires the card and the process runner in one place.
+  const hooks = opts.skills?.hookRuntime();
 
   // Generous default, clamped to the model's hard provider cap: asking
   // above it is a 400 error (e.g. Haiku 3.5 tops out at 8192).
@@ -1092,6 +1097,22 @@ async function runLoop(
     }
     // S-C6.2: the per-turn skill counter and duplicate set start fresh here.
     opts.skills?.beginTurn();
+    // Box 3: what the TYPED skill's arming decided before the run began. The
+    // person sees one notice per arming (amendment 6); the model is told when
+    // hooks are off, so it does not rely on a guard that is not running (B-15).
+    // A skill the MODEL loads is answered in its own tool result below, so its
+    // note never enters the saved conversation (D2, review 2026-12-04).
+    for (const text of opts.skills?.takeHookNotices() ?? []) {
+      bus.emit({ type: 'notice', runId, text });
+    }
+    for (const note of opts.skills?.takeHookModelNotes() ?? []) {
+      const lastUser = messages[messages.length - 1];
+      if (lastUser?.role === 'user') {
+        lastUser.content.push({ type: 'text', text: note });
+      } else {
+        messages.push({ role: 'user', content: [{ type: 'text', text: note }] });
+      }
+    }
     // Phase 2 (D49gd): a skill loaded earlier in this run may have subtracted
     // tools. The list is built once (allTools); each request filters it, so a
     // disallowed tool is gone from the model's next request and a direct call
@@ -1623,6 +1644,38 @@ async function runLoop(
         continue;
       }
 
+      // Box 3 (B-9): a consented `PreToolUse` hook runs after the mode and
+      // removal decisions and BEFORE the approval card, so a call a hook will
+      // stop never asks the person to approve it. A block is a tool result and
+      // the run continues (B-22); it is not a mode denial. Context a Pre hook
+      // added before a LATER one blocked is dropped with the result: the call
+      // never ran, so there is nothing to annotate.
+      const hookCtx =
+        hooks === undefined
+          ? undefined
+          : {
+              runId,
+              mode,
+              emit: (event: AgentEvent) => bus.emit(event),
+              ...(opts.secretVault === undefined ? {} : { vault: opts.secretVault }),
+            };
+      const before =
+        hooks === undefined || hookCtx === undefined
+          ? { context: [] as Array<{ skill: string; text: string }> }
+          : await hooks.beforeTool({ toolUseId: call.id, name, args }, hookCtx);
+      if (before.blocked !== undefined) {
+        results.push({
+          type: 'tool_result',
+          toolUseId: call.id,
+          content: before.blocked,
+          isError: true,
+        });
+        // A deterministic block, so a repeat IS a loop — but it is not a tool
+        // failure and must not count toward the no-progress watch.
+        judge(name, args, before.blocked, 'blocked');
+        continue;
+      }
+
       if (decision === 'ask' && !granted) {
         bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
         const preview = await buildApprovalPreview(
@@ -1980,6 +2033,38 @@ async function runLoop(
           }
         } catch {
           /* best effort — see the comment above */
+        }
+      }
+      // Box 3 (B-10, B-23): a Post event fires only for a call that ran. It can
+      // add labelled context or a note; it can never change the result.
+      if (hooks !== undefined && hookCtx !== undefined) {
+        const after = await hooks.afterTool(
+          { toolUseId: call.id, name, args },
+          {
+            ok: outcome.ok,
+            output: outcome.output,
+            ...(outcome.timeout === true ? { timeout: true } : {}),
+          },
+          hookCtx,
+        );
+        for (const note of after.notes) {
+          content = content.length > 0 ? `${content}\n\n${note}` : note;
+        }
+        for (const piece of [...before.context, ...after.context]) {
+          const block = hookContextBlock(piece.skill, piece.text);
+          content = content.length > 0 ? `${content}\n\n${block}` : block;
+        }
+      }
+      // Box 3 (D2, review 2026-12-04): a skill the MODEL loaded is answered in
+      // its own tool result. Draining here reaches the model in this turn and
+      // keeps the note out of the saved user message, so it is not re-sent
+      // forever — including after the skill's hooks are armed and it is false.
+      if (name === 'skill' && outcome.ok) {
+        for (const text of opts.skills?.takeHookNotices() ?? []) {
+          bus.emit({ type: 'notice', runId, text });
+        }
+        for (const note of opts.skills?.takeHookModelNotes() ?? []) {
+          content = content.length > 0 ? `${content}\n\n${note}` : note;
         }
       }
       results.push({

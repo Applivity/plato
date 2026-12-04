@@ -12,6 +12,8 @@ export * from './state.js';
 export * from './expand.js';
 export * from './disallowed.js';
 export * from './allowed.js';
+export * from './hooks.js';
+export * from './hookStore.js';
 export * from './registry.js';
 export * from './tool.js';
 export * from './load.js';

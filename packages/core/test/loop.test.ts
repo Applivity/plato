@@ -9,6 +9,8 @@ import { isWindows } from '../src/tools/shellPlatform.js';
 import { createSkillGrantStore, SkillRuntime } from '../src/skills/tool.js';
 import { compiledGrants } from '../src/skills/allowed.js';
 import { assignNames, type SkillRecord } from '../src/skills/registry.js';
+import { HookRuntime } from '../src/runtime/hookRunner.js';
+import { hookContextBlock, type CompiledHook } from '../src/skills/hooks.js';
 import { LONG_RUNNING, nodeCommand, readMatching } from './portable.js';
 import type {
   ChatProvider,
@@ -3262,6 +3264,8 @@ describe('skills in the run (phase 2, D49gd)', () => {
       argumentsList: [],
       allowedTools: [],
       disallowedTools: ['shell'],
+      hooks: [],
+      hookNotes: [],
       disableModelInvocation: false,
       userInvocable: true,
       body: 'Use the tools.',
@@ -3329,6 +3333,8 @@ describe('skills in the run (phase 2, D49gd)', () => {
       argumentsList: [],
       allowedTools: [],
       disallowedTools: [],
+      hooks: [],
+      hookNotes: [],
       disableModelInvocation: false,
       userInvocable: true,
       body: 'Use the tools.',
@@ -3499,5 +3505,275 @@ describe('skills in the run (phase 2, D49gd)', () => {
     expect(cards).toEqual([]);
     expect(secrets[1]).toContain('references a protected file');
     expect(existsSync(join(root, 'keystore.properties'))).toBe(false);
+  });
+});
+
+describe('skill hooks in the run (Box 3)', () => {
+  function hookRecord(overrides: Partial<SkillRecord>): SkillRecord {
+    return {
+      command: 'demo',
+      sourceName: 'demo',
+      source: 'claude',
+      scope: 'home',
+      folder: 'demo',
+      dir: '/tmp/demo',
+      sourcePath: '/tmp/src/demo',
+      sourceRelative: 'demo',
+      description: 'A demo skill.',
+      argumentsList: [],
+      allowedTools: [],
+      disallowedTools: [],
+      hooks: [],
+      hookNotes: [],
+      disableModelInvocation: false,
+      userInvocable: true,
+      body: 'Use the tools.',
+      shellCount: 0,
+      ignored: [],
+      enabled: true,
+      ...overrides,
+    };
+  }
+
+  function armed(
+    root: string,
+    hooks: CompiledHook[],
+    process: () => Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; spawnError?: string }>,
+    mode: 'plan' | 'edit' | 'auto' = 'edit',
+  ): SkillRuntime {
+    const runner = new HookRuntime({
+      root,
+      sessionId: 'session-1',
+      platform: 'linux',
+      requestConsent: async () => ({ approved: true }),
+      processRunner: process,
+    });
+    const skills = new SkillRuntime({
+      skills: assignNames([hookRecord({ hooks })]),
+      projectDir: root,
+      getMode: () => mode,
+      hooks: runner,
+      requestGrant: async () => ({ approved: false }),
+    });
+    skills.beginRun();
+    return skills;
+  }
+
+  it('a PreToolUse block refuses the call before the approval card, and the run continues', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-hook-block-'));
+    const skills = armed(
+      root,
+      [
+        {
+          event: 'PreToolUse',
+          matcher: 'Write',
+          command: 'guard.sh',
+          shell: 'bash',
+          timeoutMs: 1000,
+          once: false,
+        },
+      ],
+      async () => ({ code: 2, stdout: '', stderr: 'blocked by guard', timedOut: false }),
+    );
+
+    const seenMessages: string[] = [];
+    const cards: string[] = [];
+    const hookEvents: Array<Record<string, unknown>> = [];
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [
+          { type: 'tool_use', id: 'call-skill', name: 'skill', input: { name: 'demo' } },
+          {
+            type: 'tool_use',
+            id: 'call-write',
+            name: 'write_file',
+            input: { path: 'out.txt', content: 'hi' },
+          },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seenMessages.push(JSON.stringify(req.messages));
+        return turns[i++]!;
+      },
+    };
+    const bus = new AgentBus();
+    bus.on((event) => {
+      if (event.type === 'hook-event') hookEvents.push(event as unknown as Record<string, unknown>);
+    });
+
+    const r = await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      bus,
+      skills,
+      approve: async (req) => {
+        cards.push(req.tool);
+        return true;
+      },
+    });
+
+    expect(r.reason).toBe('complete');
+    // The hook ran before the card, so the write never asked the person.
+    expect(cards).toEqual([]);
+    expect(existsSync(join(root, 'out.txt'))).toBe(false);
+    expect(seenMessages[1]).toContain(
+      JSON.stringify('The skill "demo" stopped this call: blocked by guard').slice(1, -1),
+    );
+    expect(hookEvents).toHaveLength(1);
+    expect(hookEvents[0]).toMatchObject({
+      event: 'PreToolUse',
+      skill: 'demo',
+      tool: 'Write',
+      outcome: 'blocked',
+    });
+    expect(JSON.stringify(hookEvents[0])).not.toContain('blocked by guard');
+  });
+
+  it('a model-loaded skill gets its "hooks are not running" note in its own result (D2)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-hook-note-'));
+    const runner = new HookRuntime({
+      root,
+      platform: 'linux',
+      // Declined: the skill still loads, without hooks.
+      requestConsent: async () => ({ approved: false }),
+    });
+    const named = assignNames([
+      hookRecord({
+        hooks: [
+          {
+            event: 'PreToolUse',
+            matcher: 'Bash',
+            command: 'guard.sh',
+            shell: 'bash',
+            timeoutMs: 1000,
+            once: false,
+          },
+        ],
+      }),
+    ]);
+    const skills = new SkillRuntime({
+      skills: named,
+      projectDir: root,
+      getMode: () => 'edit',
+      hooks: runner,
+    });
+    skills.beginRun();
+
+    const seenMessages: string[] = [];
+    const notices: string[] = [];
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [{ type: 'tool_use', id: 'call-skill', name: 'skill', input: { name: 'demo' } }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seenMessages.push(JSON.stringify(req.messages));
+        return turns[i++]!;
+      },
+    };
+    const bus = new AgentBus();
+    bus.on((event) => {
+      if (event.type === 'notice') notices.push(event.text);
+    });
+
+    const r = await runAgentLoop({ ...BASE, root, provider: p, bus, skills });
+    expect(r.reason).toBe('complete');
+
+    const note = 'Hooks from the skill "demo" are not running. Do not rely on them.';
+    const turnsSeen = JSON.parse(seenMessages[1]!) as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    const lastUser = turnsSeen[turnsSeen.length - 1]!;
+    const userTexts = lastUser.content
+      .filter((block) => block['type'] === 'text')
+      .map((block) => String(block['text']))
+      .join('\n');
+    expect(userTexts).not.toContain(note);
+    const skillResult = lastUser.content.find(
+      (block) => block['type'] === 'tool_result' && block['toolUseId'] === 'call-skill',
+    );
+    expect(String(skillResult?.['content'])).toContain(note);
+    // The person's line was emitted at the load, not at the next turn.
+    expect(notices).toContain('The skill "demo" defines hooks. They will not run.');
+  });
+
+  it('a PostToolUse additionalContext joins the tool result, labelled', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-hook-post-'));
+    writeFileSync(join(root, 'a.txt'), 'hello');
+    const skills = armed(
+      root,
+      [
+        {
+          event: 'PostToolUse',
+          matcher: 'Read',
+          command: 'after.sh',
+          shell: 'bash',
+          timeoutMs: 1000,
+          once: false,
+        },
+      ],
+      async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'observed' },
+        }),
+        stderr: '',
+        timedOut: false,
+      }),
+    );
+
+    const seenMessages: string[] = [];
+    let i = 0;
+    const turns: TurnResponse[] = [
+      {
+        content: [
+          { type: 'tool_use', id: 'call-skill', name: 'skill', input: { name: 'demo' } },
+          { type: 'tool_use', id: 'call-read', name: 'read_file', input: { path: 'a.txt' } },
+        ],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'tool_use',
+      },
+      {
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: 'stop',
+      },
+    ];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seenMessages.push(JSON.stringify(req.messages));
+        return turns[i++]!;
+      },
+    };
+
+    const r = await runAgentLoop({ ...BASE, root, provider: p, skills });
+    expect(r.reason).toBe('complete');
+    expect(seenMessages[1]).toContain(JSON.stringify(hookContextBlock('demo', 'observed')).slice(1, -1));
+    // The tool's own result is untouched: the context is appended, not swapped.
+    expect(seenMessages[1]).toContain('hello');
   });
 });

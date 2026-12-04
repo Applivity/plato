@@ -129,6 +129,8 @@ describe('the Skills listing (S-F5)', () => {
       description: 'A demo skill.',
       argumentsList: [],
       disallowedTools: [],
+      hooks: [],
+      hookNotes: [],
       disableModelInvocation: false,
       userInvocable: true,
       body: 'body',

@@ -110,6 +110,8 @@ function record(overrides: Partial<SkillRecord>): SkillRecord {
     description: 'A demo skill.',
     argumentsList: [],
     disallowedTools: [],
+    hooks: [],
+    hookNotes: [],
     disableModelInvocation: false,
     userInvocable: true,
     body: 'Do the thing.',
@@ -259,20 +261,20 @@ describe('the skill file format (S-A)', () => {
     const parsed = parseSkillFile(
       // `allowed-tools` is read now (Box 2), so another ignored field stands in
       // for the note's spelling.
-      skillText('context: fork\nhooks: x\nmodel: sonnet', 'body'),
+      skillText('context: fork\nmodel: sonnet', 'body'),
       'f',
     );
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.skill.frontmatter.ignored).toEqual(['hooks', 'context', 'model']);
+    expect(parsed.skill.frontmatter.ignored).toEqual(['context', 'model']);
     expect(ignoredFieldsNote(parsed.skill.frontmatter.ignored)).toBe(
-      'Plato does not use hooks, context or model in this skill yet.',
+      'Plato does not use context or model in this skill yet.',
     );
     expect(ignoredFieldsNote(['context'])).toBe(
       'Plato does not use context in this skill yet.',
     );
-    expect(ignoredFieldsNote(['context', 'hooks'])).toBe(
-      'Plato does not use hooks or context in this skill yet.',
+    expect(ignoredFieldsNote(['model', 'context'])).toBe(
+      'Plato does not use context or model in this skill yet.',
     );
     expect(ignoredFieldsNote([])).toBeNull();
   });
@@ -508,8 +510,9 @@ describe('the copy store (S-I)', () => {
       sourcePath: '.claude/skills/deploy',
       sourceRelative: 'deploy',
     });
-    // `allowed-tools` is read now (Box 2) and is no longer an ignored field.
-    expect(origin['ignored']).toEqual(['hooks']);
+    // `allowed-tools` (Box 2) and `hooks` (Box 3) are read now, so nothing in
+    // this file is an ignored field.
+    expect(origin['ignored']).toEqual([]);
     expect(String(origin['skillHash'])).toMatch(/^sha256:[0-9a-f]{64}$/);
     // A project record is committed: no absolute path, no user name.
     expect(originText).not.toContain(root);

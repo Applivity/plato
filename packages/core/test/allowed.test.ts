@@ -73,6 +73,8 @@ function record(overrides: Partial<SkillRecord>): SkillRecord {
     argumentsList: [],
     allowedTools: [],
     disallowedTools: [],
+    hooks: [],
+    hookNotes: [],
     disableModelInvocation: false,
     userInvocable: true,
     body: 'Do the thing.',
@@ -144,10 +146,10 @@ describe('allowed-tools parsing (Box 2)', () => {
 
   it('is no longer an ignored field, so the card note does not name it', () => {
     const parsed = parseSkillFile(
-      '---\nallowed-tools: Read\nhooks: PreToolUse\n---\nbody',
+      '---\nallowed-tools: Read\ncontext: fork\n---\nbody',
       'folder',
     );
-    expect(parsed.ok && parsed.skill.frontmatter.ignored).toEqual(['hooks']);
+    expect(parsed.ok && parsed.skill.frontmatter.ignored).toEqual(['context']);
   });
 
   it('parses every corpus value from SKILLS-FIELDS section 3', () => {

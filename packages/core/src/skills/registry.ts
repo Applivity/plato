@@ -9,6 +9,7 @@
  */
 import type { SkillScope, SkillSourceId } from './discover.js';
 import { sourceRank } from './discover.js';
+import type { CompiledHook } from './hooks.js';
 
 /** A skill, as it sits in Plato's store. */
 export interface SkillRecord {
@@ -39,6 +40,10 @@ export interface SkillRecord {
   allowedTools: string[];
   /** `disallowed-tools`, mapped to Plato's names (phase 2, D49gd). */
   disallowedTools: string[];
+  /** `hooks`, compiled for this platform (Box 3, 2026-12-04). */
+  hooks: CompiledHook[];
+  /** Compile-time lines: entries (or the whole set) not offered. */
+  hookNotes: string[];
   ignored: string[];
   /** False when the person disabled it (S-E11). */
   enabled: boolean;

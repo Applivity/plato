@@ -36,6 +36,7 @@ import {
 } from './expand.js';
 import { editDistance } from './registry.js';
 import { buildListing, modelInvocable, type NamedSkill } from './registry.js';
+import type { HookRuntime } from '../runtime/hookRunner.js';
 
 export const SKILL_TOOL_NAME = 'skill';
 
@@ -227,6 +228,11 @@ export interface SkillRuntimeOptions {
   requestGrant?: SkillGrantRequester;
   /** The host's per-conversation grant store (Box 2). */
   grantStore?: SkillGrantStore;
+  /**
+   * The run's hook runtime (Box 3). The host builds it with its own consent
+   * card and process runner; absent, no hook is armed and nothing changes.
+   */
+  hooks?: HookRuntime;
 }
 
 /** What the loop tells the run's runtime once it knows these (phase 2). */
@@ -256,6 +262,7 @@ export class SkillRuntime {
   private readonly runCommand?: SkillCommandRunner;
   private readonly requestGrant?: SkillGrantRequester;
   private readonly grantStore?: SkillGrantStore;
+  private readonly hooks?: HookRuntime;
 
   private getMode?: () => Mode;
   private platform?: NodeJS.Platform;
@@ -280,6 +287,7 @@ export class SkillRuntime {
     this.runCommand = opts.runCommand;
     this.requestGrant = opts.requestGrant;
     this.grantStore = opts.grantStore;
+    this.hooks = opts.hooks;
     this.getMode = opts.getMode;
     this.platform = opts.platform;
   }
@@ -327,6 +335,8 @@ export class SkillRuntime {
     this.loadedSkills = [];
     this.runGrants = [];
     this.grantAsked.clear();
+    // Box 3: nothing armed by an earlier run survives (B-3).
+    this.hooks?.beginRun();
     this.pendingInitial =
       initial === undefined ? undefined : { name: initial.name, args: initial.args ?? '' };
     if (initial !== undefined) {
@@ -513,6 +523,34 @@ export class SkillRuntime {
     return this.effectiveDisallowed().set;
   }
 
+  /** The run's hook runtime, for the loop's two call sites (Box 3). */
+  hookRuntime(): HookRuntime | undefined {
+    return this.hooks;
+  }
+
+  /** Person-facing lines a hook arming or run raised; the loop renders them. */
+  takeHookNotices(): string[] {
+    return this.hooks?.takeNotices() ?? [];
+  }
+
+  /** "Hooks are not running" notes; the loop injects them into the model's turn. */
+  takeHookModelNotes(): string[] {
+    return this.hooks?.takeModelNotes() ?? [];
+  }
+
+  /**
+   * The tools this skill's load removes: the active union plus its own list,
+   * unless its own list would remove every offered tool (phase 2).
+   */
+  private removedToolsFor(skill: NamedSkill): Set<string> {
+    const removed = new Set(this.disallowedTools());
+    const would = new Set([...removed, ...skill.disallowedTools]);
+    const ownIgnored =
+      this.toolUniverse.length > 0 && this.toolUniverse.every((tool) => would.has(tool));
+    if (!ownIgnored) for (const tool of skill.disallowedTools) removed.add(tool);
+    return removed;
+  }
+
   /** The skill that removed `tool`, if any. */
   disallowedBy(tool: string): string | undefined {
     return this.effectiveDisallowed().by.get(tool);
@@ -541,6 +579,26 @@ export class SkillRuntime {
   }
 
   /**
+   * Arm this skill's hooks (Box 3). The consent card is drawn in every mode
+   * (amendment 1: a hook is consent to code, not a grant), once per skill per
+   * run, and a declined or unconsented skill still loads without hooks. Also
+   * called at the top of `considerGrant` so the typed `/name` path — which
+   * hosts already route through that method — asks before its body expands.
+   */
+  async considerHooks(skill: NamedSkill): Promise<void> {
+    if (this.hooks === undefined) return;
+    await this.hooks.arm(
+      {
+        typed: skill.typed,
+        dir: skill.dir,
+        hooks: skill.hooks,
+        notes: skill.hookNotes,
+      },
+      { disallowedShell: this.removedToolsFor(skill).has('shell') },
+    );
+  }
+
+  /**
    * Offer this skill's `allowed-tools` grant (Box 2). Public for the typed
    * `/name` path; `load` calls it for the model path. It returns immediately
    * outside `edit`: a grant cannot unlock a plan deny, and `auto` asks nothing.
@@ -552,6 +610,10 @@ export class SkillRuntime {
    * another loaded skill removed.
    */
   async considerGrant(skill: NamedSkill): Promise<void> {
+    // Box 3, amendment 2: consent to the hooks comes first, before the body is
+    // expanded. `arm` is once-per-skill-per-run, so calling it here as well as
+    // in `load` asks exactly once.
+    await this.considerHooks(skill);
     if (this.getMode?.() !== 'edit') return;
     if (this.grantAsked.has(skill.typed)) return;
 
@@ -562,11 +624,7 @@ export class SkillRuntime {
     });
     if (grants.length === 0) return;
 
-    const removed = new Set(this.disallowedTools());
-    const would = new Set([...removed, ...skill.disallowedTools]);
-    const ownIgnored =
-      this.toolUniverse.length > 0 && this.toolUniverse.every((tool) => would.has(tool));
-    if (!ownIgnored) for (const tool of skill.disallowedTools) removed.add(tool);
+    const removed = this.removedToolsFor(skill);
 
     const offered = cardGrants(grants).filter((grant) => !removed.has(grant.tool));
     const pending = offered.filter((grant) => !this.isGranted(grant));
