@@ -304,7 +304,14 @@ export class HookRuntime {
     if (answer.approved !== true) {
       // Only an explicit refusal is remembered for the conversation (Box 2's
       // rule): a dismissal is this run's business alone.
-      if (answer.dismissed !== true) this.opts.store?.decline(skill.typed, hash);
+      if (answer.dismissed !== true) {
+        this.opts.store?.decline(skill.typed, hash);
+        // The person just answered the card, so the host prints the state
+        // line; a second "defines hooks" line would restate their own answer
+        // (CLI review, 2026-12-04). The model is still told (B-15).
+        this.pendingModelNotes.push(hooksModelNote(skill.typed));
+        return;
+      }
       this.notRunning(skill.typed);
       return;
     }

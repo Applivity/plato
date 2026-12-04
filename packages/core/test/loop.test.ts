@@ -3716,8 +3716,9 @@ describe('skill hooks in the run (Box 3)', () => {
       (block) => block['type'] === 'tool_result' && block['toolUseId'] === 'call-skill',
     );
     expect(String(skillResult?.['content'])).toContain(note);
-    // The person's line was emitted at the load, not at the next turn.
-    expect(notices).toContain('The skill "demo" defines hooks. They will not run.');
+    // The card was just answered, so the host prints the state line; core adds
+    // no second "defines hooks" line for an explicit decline.
+    expect(notices).not.toContain('The skill "demo" defines hooks. They will not run.');
   });
 
   it('a PostToolUse additionalContext joins the tool result, labelled', async () => {

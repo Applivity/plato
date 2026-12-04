@@ -617,20 +617,31 @@ describe('arming (section 5.4)', () => {
     expect(runtime.hasArmed()).toBe(true);
   });
 
-  it('a refusal is remembered and not offered again; the model is told', async () => {
+  it('an explicit decline tells the model but leaves the person line to the host', async () => {
     const requests: HookConsentRequest[] = [];
     const store = createSkillHookConsentStore();
     const runtime = runtimeWith({ requests, answer: { approved: false }, store });
     runtime.beginRun();
     await runtime.arm(SKILL, { disallowedShell: false });
     expect(runtime.hasArmed()).toBe(false);
-    expect(runtime.takeNotices()).toEqual([hooksNotRunningLine('guard')]);
+    // The person just answered the card; no second "defines hooks" line.
+    expect(runtime.takeNotices()).toEqual([]);
     expect(runtime.takeModelNotes()).toEqual([hooksModelNote('guard')]);
+  });
+
+  it('a remembered decline at a later load shows the line and no card', async () => {
+    const requests: HookConsentRequest[] = [];
+    const store = createSkillHookConsentStore();
+    const runtime = runtimeWith({ requests, answer: { approved: false }, store });
+    runtime.beginRun();
+    await runtime.arm(SKILL, { disallowedShell: false });
 
     runtime.beginRun();
     await runtime.arm(SKILL, { disallowedShell: false });
     expect(requests).toHaveLength(1);
     expect(runtime.hasArmed()).toBe(false);
+    expect(runtime.takeNotices()).toEqual([hooksNotRunningLine('guard')]);
+    expect(runtime.takeModelNotes()).toEqual([hooksModelNote('guard')]);
   });
 
   it('a dismissal is not remembered: the next run asks again', async () => {
