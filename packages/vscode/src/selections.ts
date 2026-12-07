@@ -101,3 +101,36 @@ export function quoteBlockForModel(quotes: PendingQuote[]): string {
   }
   return out;
 }
+
+/**
+ * Hold a chip until the page says ready (2026-12-07). Returns true when it was
+ * queued; false means the caller posts it now. The first-use path — the editor
+ * command opening a closed chat — is exactly the window this covers.
+ */
+export function holdChipPost(
+  held: Record<string, unknown>[],
+  pageReady: boolean,
+  message: Record<string, unknown>,
+): boolean {
+  if (pageReady) return false;
+  held.push(message);
+  return true;
+}
+
+/**
+ * Drop a held chip by id. A removal that arrives before the page was ready
+ * must not resurrect when the queue flushes.
+ */
+export function dropHeldChip(
+  held: Record<string, unknown>[],
+  id: string,
+): Record<string, unknown>[] {
+  return held.filter(
+    (m) => !(m['type'] === 'attach-selection' && m['id'] === id),
+  );
+}
+
+/** Empty the held-chip queue (New Chat and a host clear both use it). */
+export function clearHeldChips(held: Record<string, unknown>[]): void {
+  held.length = 0;
+}

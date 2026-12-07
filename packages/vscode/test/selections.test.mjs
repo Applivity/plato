@@ -20,6 +20,9 @@ const {
   selectionAllowedAtSend,
   normaliseQuotes,
   quoteBlockForModel,
+  holdChipPost,
+  dropHeldChip,
+  clearHeldChips,
 } = createRequire(import.meta.url)(OUT);
 
 assert.equal(
@@ -106,4 +109,42 @@ assert.equal(
   'a shortened quote says so in the model form',
 );
 
-console.log('selections: 15 checks passed');
+// A chip staged before the page is ready waits, then flushes in order; a
+// removal before ready drops it from the queue instead of resurrecting it.
+const held = [];
+assert.equal(
+  holdChipPost(held, false, { type: 'attach-selection', id: 'a', name: 'x:1 (1 line)' }),
+  true,
+  'a chip staged before ready is held',
+);
+assert.equal(held.length, 1, 'and the queue has it');
+assert.equal(
+  holdChipPost(held, true, { type: 'attach-selection', id: 'b' }),
+  false,
+  'with a live page the caller posts immediately',
+);
+assert.equal(held.length, 1, 'and nothing is added to the queue');
+assert.deepEqual(
+  dropHeldChip(held, 'a').length,
+  0,
+  'a removal before ready takes the chip out of the queue',
+);
+const two = [
+  { type: 'attach-selection', id: 'x' },
+  { type: 'attach-selection', id: 'y' },
+];
+assert.deepEqual(
+  dropHeldChip(two, 'x').map((m) => m.id),
+  ['y'],
+  'and leaves the other chips alone',
+);
+
+// A clear (New Chat, or the host consuming the pending set) leaves nothing
+// for the ready flush to resurrect.
+const held3 = [];
+holdChipPost(held3, false, { type: 'attach-selection', id: 'z' });
+assert.equal(held3.length, 1, 'one chip is held');
+clearHeldChips(held3);
+assert.equal(held3.length, 0, 'a clear leaves nothing to flush');
+
+console.log('selections: 22 checks passed');

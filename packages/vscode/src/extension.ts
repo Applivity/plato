@@ -256,6 +256,9 @@ import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises
 import {
   PendingQuote,
   PendingSelection,
+  clearHeldChips,
+  dropHeldChip,
+  holdChipPost,
   normaliseQuotes,
   quoteBlockForModel,
   selectedLineRange,
@@ -1737,6 +1740,13 @@ class ChatHost {
   private skillsOfferRecord: Promise<void> | null = null;
   /** True once the page has asked for the log; the card waits for it. */
   private pageReady = false;
+  /**
+   * 2026-12-07: host-initiated page messages that arrived before the page said
+   * ready — the editor-selection chip, today. Posting earlier races page load
+   * and the message is dropped (see the ready handler); the restore re-renders
+   * the transcript, so the flush must also come after it.
+   */
+  private heldChipPosts: Record<string, unknown>[] = [];
   /** The `/skills` page as the webview holds it, so an answer can be matched. */
   private skillsPageOpen: SkillsPage | null = null;
   /** Whether the page was open when the panel last drew it; a reload reopens it. */
@@ -2831,11 +2841,15 @@ class ChatHost {
           this.pendingSelections = this.pendingSelections.filter(
             (x) => x.id !== m.id,
           );
+          // A removal can arrive for a chip still held for a page that has not
+          // said ready; it must leave the queue too, not resurrect on flush.
+          this.heldChipPosts = dropHeldChip(this.heldChipPosts, m.id);
           return;
         }
         if (m.type === 'attach-clear') {
           this.pendingAttachments = [];
           this.pendingSelections = [];
+          clearHeldChips(this.heldChipPosts);
           this.pendingImages = [];
           this.pendingImageStore.clear();
           this.pendingPdfs = [];
@@ -3071,6 +3085,11 @@ class ChatHost {
           // Box 3: the hook consent card went with the restore too, and the
           // skill load is still parked on that answer.
           this.postSkillHooks();
+          // 2026-12-07: chips held while the page was loading go out now —
+          // after the restore and the ready-time cards, so nothing erases them.
+          for (const held of this.heldChipPosts.splice(0)) {
+            void panel.webview.postMessage(held);
+          }
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -3425,12 +3444,17 @@ class ChatHost {
       return;
     }
     this.pendingSelections.push(sel);
-    void this.panel.webview.postMessage({
+    const chip = {
       type: 'attach-selection',
       id: sel.id,
       name: sel.label,
       size: sel.body.length,
-    });
+    };
+    // The command can open the chat from closed: the page is not listening
+    // yet, and the restore would erase a chip drawn before it. Hold the chip
+    // and flush it on ready.
+    if (holdChipPost(this.heldChipPosts, this.pageReady, chip)) return;
+    void this.panel.webview.postMessage(chip);
   }
 
   private send(type: string, text?: unknown, meta?: Record<string, unknown>): void {
@@ -7601,6 +7625,15 @@ class ChatHost {
     // A file the user agreed to show once is not agreed to for the next chat.
     this.revealedPaths.clear();
     this.pendingAttachments = [];
+    // 2026-12-07: a new chat is a new message; staged selections and any chip
+    // still held for a loading page go with the old conversation.
+    this.pendingSelections = [];
+    clearHeldChips(this.heldChipPosts);
+    // The same rule for images and PDFs: a staged file that survives into a
+    // chat whose chips were cleared is payload the person cannot see.
+    this.pendingImages = [];
+    this.pendingImageStore.clear();
+    this.pendingPdfs = [];
     this.pendingHistory = null;
     this.pendingApproval = null;
     this.pendingApprovalCard = null;
