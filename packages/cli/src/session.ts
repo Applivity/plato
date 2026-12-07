@@ -2636,8 +2636,11 @@ export class Session {
         this.createdAt = fresh.createdAt;
         // A new conversation is unnamed again: its first message derives one.
         this.manualTitle = undefined;
+        // No notice row: an empty conversation draws the start screen, the
+        // same one a first launch shows. The previous transcript is already
+        // in the terminal's scrollback and stays there; only the rows list
+        // for the new conversation is replaced.
         this.update({ rows: [], streaming: '', card: null });
-        this.append('notice', 'New conversation.');
         // Not saved here: an empty conversation must not become a saved row.
         // Its first run saves it, under this id, like any new session.
         return 'handled';

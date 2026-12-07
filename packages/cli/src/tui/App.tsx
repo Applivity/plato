@@ -235,12 +235,16 @@ export function App({
         : null;
   // The banner belongs to the empty conversation only: a first prompt is about
   // to replace it, and a resumed session already has a transcript (D49ce).
+  // The first-prompt guard names the session that prompt started; it is read
+  // once at mount, so it does not follow a replaced Session object, and /new
+  // starts another session, which gets the start screen back.
+  const [launchSessionId] = useState(() => session.sessionId);
   const showWelcome =
     state.rows.length === 0 &&
     state.streaming.length === 0 &&
     state.card === null &&
     !state.running &&
-    firstPrompt === undefined;
+    (firstPrompt === undefined || session.sessionId !== launchSessionId);
   // Reverse search: newest first, and the chosen row is clamped as the query
   // narrows so a shorter result list never points past its end.
   const hits = search === null ? [] : searchHistory(entries, search.query);

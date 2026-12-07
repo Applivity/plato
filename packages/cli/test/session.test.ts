@@ -1593,7 +1593,9 @@ describe('commands and mode', () => {
     });
     active.addNotice('hello');
     await active.handleCommand('/new');
-    expect(active.getSnapshot().rows.map((row) => row.text)).toEqual(['New conversation.']);
+    // An empty list is what draws the start screen again; the terminal's
+    // scrollback keeps the previous conversation above it.
+    expect(active.getSnapshot().rows).toEqual([]);
     expect(active.history).toEqual([]);
   });
 
