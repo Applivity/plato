@@ -10195,3 +10195,69 @@ a qualified name, and the argument rules are Claude's exactly.**
   VS Code 0.31.24 appeared `2026-12-04T15:29:31Z` and Visual Studio 0.5.23
   appeared `15:23:31Z`, each downloaded back byte-identical, so all five
   surfaces carry it.
+
+## The chat panel reads as itself (2026-12-07)
+
+The founder reported the first item from a real window; the other three were
+found in the same pass. The round is committed at `1975a54` and is not
+released.
+
+**D49ge — The question card's tabs are panel titles, a configured new chat
+draws a welcome block, an answered question is its own row in the view and the
+record, and the composer toolbar wraps under 420 pixels.**
+
+- **The tab strip was painted as primary buttons, and the answered tab was
+  unreadable.** A generic rule, `.card button` at (0,1,1), outranked `.q-tab`
+  at (0,1,0), so the strip drew with the button fill and the button's label
+  colour. An answered tab set its label to the accent while the fill stayed
+  the button blue: 1:1 in the Visual Studio light theme. The active tab was
+  white on a 70% accent: 3.35:1 in VS Code light. The generic rule now
+  excludes `.q-tab`, so a tab rule cannot lose the collision again.
+- **The tabs are panel titles now.** The active tab is foreground text at
+  weight 600 over a 2px underline; an idle tab is muted; hover is a hairline
+  that cannot read as selection. An answered tab carries a check glyph from a
+  `::before`, and its `aria-label` adds "(answered)".
+- **The check is not in the text.** Two readers match a tab by its
+  `textContent` — the render harness and the field driver — so the text stays
+  the bare label and the state reaches assistive technology through
+  `aria-label`. The glyph still paints on a tab that is also active.
+- **A configured new chat was blank.** `#emptyState` is the no-provider state,
+  and it hides as soon as a provider exists, so the transcript stayed empty
+  until the first message. A welcome block now fills the free space: the owl,
+  "What are we building today?", "Type a task below and Plato will take it
+  from there.", one line naming Solo, Duo and Academy, and "Type / for
+  commands."
+- **The welcome has four rules.** It shows only when a provider exists, the
+  transcript is empty and no card is waiting. It leaves in the same frame the
+  first row lands. It never returns in that conversation, so a reconnect
+  cannot bring it back, and it returns on New chat. It does not appear with no
+  provider, where the empty state keeps its job. It is not part of `#log`, so
+  the transcript keeps its own job.
+- **An answered question is not the person's turn.** It was echoed as a You
+  bubble, so a reader saw the user ask and answer at once. It is an Answer row
+  now — the question and the answer on one row — written the same way by the
+  view and by the record, so a reload matches. The row has a 2px left rule and
+  muted text, with no fill and no radius.
+- **The composer toolbar wraps instead of overlapping.** Under about 420
+  pixels the one-row bar shrank under its content, and Pause and Stop painted
+  over the mode and tool buttons. The left cluster now takes the first row and
+  the run controls take the second, each pushed right, and no control shrinks
+  into another. There is no minimum panel width: the host lets the panel be
+  dragged narrower, so the bar adapts.
+- **Both hosts share the page.** Visual Studio starts the same compiled chat
+  HTML behind its shim, so one change reaches both. VS Code moves to 0.31.25
+  and the Visual Studio manifest to 0.5.24.
+- **CLI parity: no change was warranted.** The terminal has no tab strip, and
+  its start screen draws at 30 to 120 columns, so the narrow-panel and tab
+  work has no terminal shape. Two findings are recorded here and not fixed:
+  after `/new` the terminal does not redraw its start screen — it appends a
+  "New conversation." row, and the start screen requires an empty conversation
+  — and core's `ask_user` tool description still says the header "labels the
+  tab that switches between questions", which is true in the panel and false
+  in the terminal, where the header is only the card heading.
+- **Evidence (2026-12-07).** Unit 26/26, render 36/36, and the packaged
+  0.31.25 driven in a real VS Code window (the answered and active-answered
+  tick check). The Docs lane re-ran both suites: 26 pass, and ALL RENDER
+  SUITES PASS over 36 suites. Committed at `1975a54`; not pushed. The Visual
+  Studio build from this commit is being verified by the Visual Studio lane;
+  nothing is released.
