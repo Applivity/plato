@@ -2689,11 +2689,14 @@ class ChatHost {
           // reloaded transcript reads like the live one.
           for (let i = 0; i < this.openQuestions.length; i += 1) {
             const q = this.openQuestions[i]!;
+            // 2026-12-07: the question was recorded as a You turn, so a
+            // reload showed the user asking and answering their own question.
+            // It is an Answer row now, byte-identical to the view's echo.
             this.push({
               k: 'msg',
-              cls: 'you',
-              who: 'You',
-              text: `${q.question}: ${answers[i] ?? ''}`,
+              cls: 'answer',
+              who: 'Answer',
+              text: `${q.question} \u2192 ${answers[i] ?? ''}`,
             });
           }
           this.openQuestions = [];

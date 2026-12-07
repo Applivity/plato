@@ -202,6 +202,21 @@ export function chatHtml(
      (both are display:flex by author CSS, so [hidden] alone is not enough). */
   #log[hidden] { display:none; }
   footer[hidden] { display:none; }
+  /* 2026-12-07: a configured new chat used to be blank — #emptyState is the
+     no-provider state and hides the moment a provider exists. This block fills
+     the free space until the first row lands, then never returns in the same
+     conversation. No card, fill or shadow; host tokens only. */
+  #welcome { flex:1; display:flex; flex-direction:column; justify-content:center;
+             padding:8px 16px; min-height:0; }
+  #welcome[hidden] { display:none; }
+  .welcome-inner { width:100%; max-width:280px; margin:0 auto; text-align:left; }
+  .welcome-owl { display:block; margin:0 auto 10px; color:var(--pl-muted); }
+  #welcome h3 { margin:0 0 6px; font-size:13.5px; font-weight:600;
+                color:var(--vscode-foreground); }
+  #welcome p { margin:0 0 6px; font-size:12px; line-height:1.5;
+               color:var(--pl-muted); }
+  #welcome .welcome-hint { margin:10px 0 0; font-size:11px;
+                           color:var(--pl-muted); }
   #emptyState { flex:1; display:flex; align-items:center;
                 justify-content:center; padding:24px; }
   #emptyState[hidden] { display:none; }
@@ -297,6 +312,12 @@ export function chatHtml(
   .tool-row .d { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; opacity:.9; }
   .tool-row .t { flex:none; opacity:.65; }
   .tool-row.bad .g { color:var(--vscode-errorForeground,#e5534b); }
+  /* 2026-12-07: an answer is its own row, not a bubble on the right: a 2px
+     rule, a muted label and text, no fill and no radius. The label above the
+     text is the existing who element, so it reads "Answer". */
+  .msg.answer { margin:8px 0; max-width:90%; padding-left:8px;
+                border-left:2px solid var(--pl-border);
+                color:var(--pl-muted); font-size:12px; }
   .msg .who { display:flex; align-items:baseline; justify-content:space-between;
               gap:10px; font-size:10px; letter-spacing:.08em;
               text-transform:uppercase; color:var(--pl-muted);
@@ -425,12 +446,18 @@ export function chatHtml(
   .card pre span.add { color:var(--vscode-testing-iconPassed, #73c991); }
   .card pre span.del { color:var(--vscode-testing-iconFailed, #f14c4c); }
   .card .actions { display:flex; gap:8px; padding:8px 10px; }
-  .card button { padding:4px 16px; cursor:pointer; border:none;
+  /* 2026-12-07: the :not(.q-tab) exclusion is load-bearing. At (0,1,1) this
+     rule used to outrank the (0,1,0) tab rules, so the question card's tabs
+     painted as filled primary buttons — and the answered tab set its label to
+     the accent while the fill stayed the button blue, which is the unreadable
+     tab the founder reported. The tab rules are scoped too; this stops the
+     collision at its source so a future tab rule cannot lose again. */
+  .card button:not(.q-tab) { padding:4px 16px; cursor:pointer; border:none;
                  border-radius:3px; font-size:12px;
                  background:var(--vscode-button-background);
                  color:var(--vscode-button-foreground); }
-  .card button:disabled { opacity: 0.5; cursor: not-allowed; }
-  .card button.no { background:var(--vscode-button-secondaryBackground,
+  .card button:not(.q-tab):disabled { opacity: 0.5; cursor: not-allowed; }
+  .card button:not(.q-tab).no { background:var(--vscode-button-secondaryBackground,
                                     #3a3d41);
                     color:var(--vscode-button-secondaryForeground, #ddd); }
   /* 2026-12-02 (skills): the consent card and the /skills page share a card
@@ -591,14 +618,34 @@ export function chatHtml(
      narrow case the question suite measures; flex-shrink:0 was tried as a guard
      and dropped, because with wrapping on it changed nothing and it would clip a
      single over-long label instead of letting it wrap.) */
-  .q-tabs { display:flex; gap:4px; padding:2px 0; flex-wrap:wrap; }
-  .q-tab { min-width:22px; min-height:22px; padding:0 8px; border-radius:11px;
-           font-size:11px;
-           font-family:inherit; cursor:pointer; color:var(--pl-muted);
-           background:transparent; border:1px solid var(--pl-muted); }
-  .q-tab:hover { color:var(--vscode-foreground); border-color:var(--vscode-focusBorder); }
-  .q-tab.answered { color:var(--pl-accent); border-color:var(--pl-accent); }
-  .q-tab.active { color:#fff; background:var(--pl-accent); border-color:var(--pl-accent); }
+  /* 2026-12-07: the tabs are panel TITLES, not pills. Every rule is scoped
+     under .q-tabs because the card's generic button rule (.card button,
+     0-1-1) outranks a bare .q-tab (0-1-0) — which is why the strip used to
+     paint as a row of filled buttons, with #fff on a translucent accent for
+     the active one. The underline is a 2px bottom border pulled 1px down over
+     the strip's hairline; nothing is filled, and the label carries the state
+     (muted idle, foreground + 600 active). */
+  .q-tabs { display:flex; gap:16px; padding:0; flex-wrap:wrap;
+            border-bottom:1px solid var(--vscode-panel-border, var(--pl-border)); }
+  .q-tabs .q-tab { border:none; border-radius:0; background:transparent;
+           font-size:12px; font-weight:400; color:var(--pl-muted);
+           font-family:inherit; cursor:pointer; padding:6px 0 4px;
+           margin-bottom:-1px; min-width:0; min-height:0; flex:0 0 auto;
+           border-bottom:2px solid transparent;
+           white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+           max-width:9em; }
+  /* Order matters: hover comes after answered so a pointed-at answered tab
+     still lifts its label; active comes last so it is never displaced. */
+  .q-tabs .q-tab.answered { color:var(--pl-muted); }
+  /* The tick is a pseudo-element: visible, not text — see the loop's comment. */
+  .q-tabs .q-tab.answered::before { content:"\\2713  "; }
+  .q-tabs .q-tab:hover { color:var(--vscode-editor-foreground);
+           border-bottom-color:var(--vscode-panel-border, var(--pl-border)); }
+  .q-tabs .q-tab.active { color:var(--vscode-editor-foreground); font-weight:600;
+           background:transparent;
+           border-bottom-color:var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder, #4a90d9)); }
+  .q-tabs .q-tab:focus-visible { outline:1px solid var(--pl-accent);
+                                 outline-offset:1px; }
   .q-block { display:flex; flex-direction:column; gap:6px; }
   .q-title { font-weight:600; font-size:12px; color:var(--vscode-foreground); }
   .q-context { font-size:11.5px; color:var(--pl-muted); line-height:1.4; margin-bottom:2px; }
@@ -1487,6 +1534,24 @@ export function chatHtml(
                             gap:2px; min-width:0; }
   .composer-bar .bar-spacer { flex:1; }
   .composer-bar .future-attach { display:inline-flex; gap:4px; min-width:0; }
+  /* 2026-12-07: a ~400px panel made the one-row toolbar shrink under its
+     content and paint Pause/Stop over the mode and tool buttons. The host
+     lets the panel go narrower than any min-width could stop, so the bar
+     adapts: the left cluster takes row one and the run controls row two,
+     pushed right, with nothing shrinking into another control. */
+  @media (max-width: 420px) {
+    .composer-bar { flex-wrap:wrap; row-gap:6px; }
+    .composer-bar .bar-spacer { display:none; }
+    /* The left cluster takes the whole first row, so the run controls (Pause
+       + Stop + Send) wrap together onto row two. With only flex-start sizing,
+       Pause stayed on row one and Stop dropped to row two alone. */
+    .composer-bar .bar-left { flex:1 0 100%; }
+    .composer-bar .bar-left > button,
+    .composer-bar .cmd-btn, .composer-bar .clip-btn,
+    #modeBtn, #go, .run-btn { flex:0 0 auto; }
+    #pp { margin-left:auto; }
+    #goWrap { margin-left:auto; flex:0 0 auto; }
+  }
   /* D44c: the far-left composer cluster — the / command button and the
      paperclip — sits under the chat box's left edge. */
   .cmd-btn { display:inline-flex; align-items:center; justify-content:center;
@@ -1764,6 +1829,20 @@ export function chatHtml(
   </div>
 </header>
 <div id="log"></div>
+<div id="welcome" hidden>
+  <div class="welcome-inner">
+    <svg class="welcome-owl" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false">
+      <path fill="currentColor" d="M4.4 6.6 L3.6 0.6 L9.2 3.4 Z"/>
+      <path fill="currentColor" d="M19.6 6.6 L20.4 0.6 L14.8 3.4 Z"/>
+      <path fill="currentColor" fill-rule="evenodd" d="M12 2.6 C6.4 2.6 3.6 6.6 3.6 11.2 L3.6 15.8 C3.6 19.4 7.0 21.6 12 21.6 C17.0 21.6 20.4 19.4 20.4 15.8 L20.4 11.2 C20.4 6.6 17.6 2.6 12 2.6 Z M8.4 7.2 a3.4 3.4 0 1 0 0 6.8 a3.4 3.4 0 1 0 0 -6.8 z M8.4 9.1 a1.5 1.5 0 1 0 0 3 a1.5 1.5 0 1 0 0 -3 z M15.6 7.2 a3.4 3.4 0 1 0 0 6.8 a3.4 3.4 0 1 0 0 -6.8 z M15.6 9.1 a1.5 1.5 0 1 0 0 3 a1.5 1.5 0 1 0 0 -3 z"/>
+      <path fill="currentColor" d="M12 13.2 L14.0 16.6 L10.0 16.6 Z"/>
+    </svg>
+    <h3>What are we building today?</h3>
+    <p>Type a task below and Plato will take it from there.</p>
+    <p>Solo works alone; Duo adds a philosopher reading along; Academy seats up to five, each watching for something different.</p>
+    <p class="welcome-hint">Type / for commands.</p>
+  </div>
+</div>
 <div id="emptyState" hidden>
   <div class="empty-card">
     <svg class="empty-logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
@@ -1991,6 +2070,9 @@ export function chatHtml(
   let lastModelMaxContext = null;
   // D43: no provider connected yet — drives the empty composer state.
   let hasConnections = true;
+  // 2026-12-07: once a conversation has a row, the welcome block stays gone
+  // for that conversation (a reconnect must not bring it back).
+  let welcomeSpent = false;
   // D45a-2: null = not asked yet; true = no project rule file exists, so the
   // "Set up this project's rules" card shows under the connect card.
   let projMissing = null;
@@ -2151,6 +2233,27 @@ export function chatHtml(
   }
   setInterval(refreshChip, 1000);
 
+  /**
+   * 2026-12-07: a configured new chat draws the welcome block instead of a
+   * blank panel. It is not part of #log — the transcript keeps its own job —
+   * and shows only while a provider exists, the log is empty and no card is
+   * waiting. It leaves in the same frame the first row lands, and
+   * welcomeSpent makes that one-way for the conversation.
+   */
+  function updateWelcome() {
+    const el = document.getElementById('welcome');
+    if (!el) return;
+    const logEl = document.getElementById('log');
+    const rows = logEl ? logEl.children.length : 0;
+    if (rows > 0) welcomeSpent = true;
+    const show = hasConnections && !welcomeSpent && rows === 0
+      && !openApprovalCard && !openQuestionCard;
+    el.hidden = !show;
+    // While the welcome fills the free space, an empty transcript must not
+    // take half of it; the log returns the moment it has a row.
+    if (logEl) logEl.hidden = !hasConnections || show;
+  }
+
   // D43: swap the composer for the friendly empty state while no
   // provider is connected. Driven by the hasConnections signal that
   // every models/restore payload now carries; sendSettings() reposts
@@ -2180,6 +2283,7 @@ export function chatHtml(
     } else if (projMissing === null) {
       vsapi.postMessage({ type: 'proj-files' });
     }
+    updateWelcome();
   }
 
   // D39: modes live in a popover (#modePicker) anchored under
@@ -6374,6 +6478,8 @@ export function chatHtml(
     flushToolBuffer();
     chipOff();
     runT0 = 0;
+    welcomeSpent = entries.length > 0;
+    updateWelcome();
     scanPaths(log);
     applyHideBefore();
     scroll();
@@ -6868,6 +6974,7 @@ export function chatHtml(
     // line are not things anyone said at a time.
     const turn = cls === 'you' || cls === 'bot' || cls === 'in';
     if (turn && who !== 'Error' && typeof at === 'number') stampTime(div, at);
+    updateWelcome();
     scroll();
     return div;
   }
@@ -7120,6 +7227,7 @@ export function chatHtml(
     }
     openApprovalCard = card;
     log.appendChild(card);
+    updateWelcome();
     scroll();
   }
 
@@ -7140,6 +7248,7 @@ export function chatHtml(
       markDecision(card, title, 'cancelled', Date.now());
     }
     clearStatus();
+    updateWelcome();
   }
 
   // D34/D35: question card — one question at a time (stepper); the last
@@ -7206,12 +7315,23 @@ export function chatHtml(
           tab.type = 'button';
           tab.className = 'q-tab';
           tab.setAttribute('role', 'tab');
-          tab.textContent = tabLabel(i);
+          // 2026-12-07: the answered tick is a ::before, never part of the
+          // text. Two readers match a tab by its textContent — the render
+          // harness and the field driver — and the text contract is the bare
+          // label. The state reaches assistive tech through aria-label, and
+          // the glyph still paints on a tab that is also active.
+          const answered = Boolean(answerOf(i));
+          const label = tabLabel(i);
+          tab.textContent = label;
+          tab.title = label;
+          if (answered) {
+            tab.setAttribute('aria-label', label + ' (answered)');
+            tab.classList.add('answered');
+          }
           if (i === idx) {
             tab.classList.add('active');
             tab.setAttribute('aria-selected', 'true');
           }
-          if (answerOf(i)) tab.classList.add('answered');
           tab.addEventListener('click', () => {
             idx = i;
             render();
@@ -7352,8 +7472,13 @@ export function chatHtml(
           vsapi.postMessage({ type: 'user-answer', answers });
           card.remove();
           if (openQuestionCard === card) openQuestionCard = null;
+          // 2026-12-07: the question was echoed as a You bubble, so the
+          // transcript read as the user asking and answering it. It is an
+          // Answer row now — the same row the record writes, so a reload
+          // matches the live view.
           questions.forEach((qq, i) =>
-            addMsg('you', 'You', String(qq.question) + ': ' + answers[i]),
+            addMsg('answer', 'Answer',
+              String(qq.question) + ' \u2192 ' + answers[i]),
           );
           clearStatus();
         } else {
@@ -7366,6 +7491,7 @@ export function chatHtml(
     }
 
     openQuestionCard = card;
+    updateWelcome();
     log.appendChild(card);
     render();
     scroll();
@@ -7382,6 +7508,7 @@ export function chatHtml(
       openQuestionCard.remove();
       openQuestionCard = null;
       clearStatus();
+      updateWelcome();
     }
   }
 
