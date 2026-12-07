@@ -10252,12 +10252,70 @@ record, and the composer toolbar wraps under 420 pixels.**
   work has no terminal shape. Two findings are recorded here and not fixed:
   after `/new` the terminal does not redraw its start screen — it appends a
   "New conversation." row, and the start screen requires an empty conversation
-  — and core's `ask_user` tool description still says the header "labels the
-  tab that switches between questions", which is true in the panel and false
-  in the terminal, where the header is only the card heading.
+  — and core's `ask_user` tool description said, at the time of this round,
+  the header "labels the tab that switches between questions", which is true
+  in the panel and false in the terminal, where the header is only the card
+  heading.
 - **Evidence (2026-12-07).** Unit 26/26, render 36/36, and the packaged
   0.31.25 driven in a real VS Code window (the answered and active-answered
   tick check). The Docs lane re-ran both suites: 26 pass, and ALL RENDER
   SUITES PASS over 36 suites. Committed at `1975a54`; not pushed. The Visual
   Studio build from this commit is being verified by the Visual Studio lane;
   nothing is released.
+
+## References — a selection from the editor, a quote from the panel (2026-12-07)
+
+**D49gf — An editor selection can be added to the next message as a snapshot,
+and a message in the panel can be quoted into the next message as its own
+field. Both are references, not text.**
+
+- **The editor selection is captured when it is added.** The command
+  `plato.addSelectionToChat`, titled "Plato: Add to Chat", sits in the editor
+  context menu only while text is selected. The text the person can see is
+  the text the message carries. A send-time re-read by line range was
+  rejected: after an edit it would silently send different lines from the
+  ones the chip promised.
+- **The chip and the model block share one label.** It reads
+  `src/foo.ts:12-20 (9 lines)`, or `src/foo.ts:12 (1 line)` for one line. A
+  selection outside the workspace is labelled by its base name. A selection
+  that ends at column 0 of the next line does not count that line; the label
+  drops it, because the person did not select it.
+- **A selection obeys the attachment rules.** It counts toward the 20-item
+  and 1 MB limits. It dedupes by path and range, so one file may hold two
+  selections. A secret path and an Office, OpenDocument or ZIP container are
+  refused with the existing sentences. The secret rule is checked again at
+  send, because a file can join the deny-list after the selection was added;
+  the body is the snapshot, so only the path is re-checked.
+- **A quote is a field, not glued text.** Selecting text in a message offers
+  Quote: a floating button, dismissed by Escape, never offered on a card. The
+  excerpt rides the next message in a `quotes` field.
+- **The row draws one bubble with an inset.** The author sits alone in small
+  muted text, the excerpt is muted behind a 2px accent rule, and the person's
+  words follow below. The model reads a plain block — `[quoted from <author>]`
+  and then each line prefixed `> ` — and the compaction fold is given the
+  same block, so a summary cannot drop it.
+- **A quote has a cap.** 2,000 characters or 40 lines, whichever comes first,
+  and the stored quote is marked when it was shortened.
+- **Storage and replay keep the two apart.** A stored row keeps `text` and
+  `quotes` as separate fields, so a replay draws the same inset and not a
+  glued line. At most 20 quotes are carried.
+- **The founder's words shaped it.** The first version glued the quote into
+  the message. He said the quote and his words "don't look like a single
+  thing", and that "quoted from Plato, [time]" did not sit right. That is why
+  the quote is a field, the row is an inset with the author alone, and the
+  excerpt carries no second timestamp.
+- **A defect was caught before packaging.** The first build of the quote
+  feature had an unescaped newline inside the template literal that builds
+  the page, so the page script did not parse and the panel would have been
+  blank in every host. It was fixed before packaging. A new test,
+  `webview-script-parses.test.mjs`, extracts the script from `chatHtml()` and
+  asks Node's parser, so this class of fault cannot ship again.
+- **Scope.** The context-menu entry is VS Code's. Visual Studio renders no
+  workbench menus; its command-table entry and selection source are queued,
+  not done. The CLI has no equivalent: it has no editor menu and no panel.
+- **Evidence (2026-12-07).** Unit 30/30 and render 38/38, both re-run by the
+  Docs lane (30 pass; ALL RENDER SUITES PASS over 38 suites); the page script
+  parses; installed checks 2/2 (the menu states and the chip and send path).
+  Versions are unchanged from the chat-panel round: VS Code 0.31.25 and the
+  Visual Studio manifest 0.5.24. Committed at `e3cfd2a`; not pushed. The
+  Visual Studio rebuild from this commit is in progress; nothing is released.
