@@ -22,6 +22,7 @@ import {
 import type {
   SecretStorageLike,
   ShimTransport,
+  StagedSelection,
 } from './shim/vscode.ts';
 import { __setRoot } from './shim/vscode.ts';
 
@@ -78,6 +79,48 @@ function log(level: 'info' | 'warn' | 'error', message: string): void {
 
 function fail(code: number | string, message: string): never {
   throw Object.assign(new Error(message), { code });
+}
+
+/**
+ * 2026-12-07: the shell's captured editor selection, or null when the command
+ * carries none. A malformed value is a protocol error, not a silent no-op —
+ * the shared command would otherwise refuse with "select some text".
+ */
+function stagedSelectionFrom(raw: unknown): StagedSelection | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  if (typeof raw !== 'object') {
+    fail(-32602, 'command.selection must be an object');
+  }
+  const s = raw as Record<string, unknown>;
+  const path = s['path'];
+  const body = s['body'];
+  const startLine = s['startLine'];
+  const endLine = s['endLine'];
+  const startCharacter = s['startCharacter'];
+  const endCharacter = s['endCharacter'];
+  if (
+    typeof path !== 'string' ||
+    path.length === 0 ||
+    typeof body !== 'string' ||
+    !Number.isInteger(startLine) ||
+    !Number.isInteger(endLine) ||
+    !Number.isInteger(startCharacter) ||
+    !Number.isInteger(endCharacter) ||
+    (startLine as number) < 0 ||
+    (endLine as number) < (startLine as number)
+  ) {
+    fail(-32602, 'command.selection is not a selection');
+  }
+  return {
+    path,
+    startLine: startLine as number,
+    endLine: endLine as number,
+    startCharacter: startCharacter as number,
+    endCharacter: endCharacter as number,
+    body,
+  };
 }
 
 const transport: ShimTransport = {
@@ -204,7 +247,20 @@ async function handleRequest(message: {
           fail(-32602, 'command.command is required');
         }
         const args = Array.isArray(params['args']) ? params['args'] : [];
-        result = await host.execute(command, ...args);
+        // 2026-12-07: "Plato: Add to Chat" reads its selection from the shell.
+        // The shape is checked here because the shared command trusts it: the
+        // shell read it from the real text buffer a moment ago.
+        const staged = stagedSelectionFrom(params['selection']);
+        if (staged !== null) {
+          host.setSelection(staged);
+        }
+        try {
+          result = await host.execute(command, ...args);
+        } finally {
+          if (staged !== null) {
+            host.setSelection(null);
+          }
+        }
         break;
       }
       case 'webview.message': {

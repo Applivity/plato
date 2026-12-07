@@ -30,6 +30,11 @@ export interface StartedHost {
   execute(id: string, ...args: unknown[]): Promise<unknown>;
   panel(): unknown;
   receive(msg: unknown): void;
+  /**
+   * 2026-12-07: the Visual Studio shell's editor selection, presented to the
+   * shared command as `vscode.window.activeTextEditor` for one invocation.
+   */
+  setSelection(selection: vscode.StagedSelection | null): void;
 }
 
 export function start(config: ShimConfig): StartedHost {
@@ -46,6 +51,7 @@ export function start(config: ShimConfig): StartedHost {
       vscode.commands.executeCommand(id, ...args),
     panel: () => vscode.__panel(),
     receive: (msg: unknown) => vscode.__receive(msg),
+    setSelection: (selection) => vscode.__setStagedSelection(selection),
   };
 }
 

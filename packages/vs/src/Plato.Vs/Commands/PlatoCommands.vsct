@@ -35,6 +35,18 @@
           <ButtonText>Plato: New Window</ButtonText>
         </Strings>
       </Button>
+      <!-- 2026-12-07: the editor's own context menu. DefaultInvisible +
+           DynamicVisibility make the item's state come from QueryStatus, which
+           the package answers from the live text view selection, so it is
+           shown only while text is selected. -->
+      <Button guid="guidPlatoCmdSet" id="cmdidAddToChat" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Plato: Add to Chat</ButtonText>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -46,6 +58,7 @@
       <IDSymbol name="cmdidSetApiKey" value="0x0102" />
       <IDSymbol name="cmdidManageKeys" value="0x0103" />
       <IDSymbol name="cmdidNewWindow" value="0x0104" />
+      <IDSymbol name="cmdidAddToChat" value="0x0105" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>

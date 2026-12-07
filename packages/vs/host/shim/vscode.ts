@@ -71,6 +71,29 @@ export const __capabilities = {
 
 let config: ShimConfig | null = null;
 
+/**
+ * 2026-12-07: the editor selection the Visual Studio shell staged for
+ * "Plato: Add to Chat". The shared command reads
+ * `vscode.window.activeTextEditor`; the shell has no VS Code editor model, so
+ * it sends the selection it read from the real text view and this module
+ * presents it in that shape. It is set only for the duration of the command.
+ */
+export interface StagedSelection {
+  path: string;
+  /** 0-based, as VS Code's selection is. */
+  startLine: number;
+  endLine: number;
+  startCharacter: number;
+  endCharacter: number;
+  body: string;
+}
+
+let stagedSelection: StagedSelection | null = null;
+
+export function __setStagedSelection(next: StagedSelection | null): void {
+  stagedSelection = next;
+}
+
 function cfg(): ShimConfig {
   if (config === null) {
     throw new Error('vscode shim: __configure() was not called');
@@ -907,6 +930,15 @@ export interface FileSystemWatcher {
 
 export interface WorkspaceApi {
   workspaceFolders: Array<{ uri: Uri; name: string; index: number }>;
+  /**
+   * 2026-12-07: the shim's workspace root is the open solution/folder. The
+   * shared Add to Chat command asks these two to build a relative label; both
+   * are also what VS Code returns for the open folder.
+   */
+  getWorkspaceFolder(
+    uri: Uri | string,
+  ): { uri: Uri; name: string; index: number } | undefined;
+  asRelativePath(uri: Uri | string, includeWorkspaceFolder?: boolean): string;
   getConfiguration(section?: string): WorkspaceConfiguration;
   onDidChangeConfiguration: Event<{
     affectsConfiguration(section: string): boolean;
@@ -941,6 +973,30 @@ export interface WorkspaceApi {
 
 export const workspace: WorkspaceApi = {
   workspaceFolders: [] as Array<{ uri: Uri; name: string; index: number }>,
+
+  getWorkspaceFolder(uri: Uri | string): { uri: Uri; name: string; index: number } | undefined {
+    const file = pathOf(uri).replaceAll('\\', '/');
+    const root = (config?.root ?? '').replaceAll('\\', '/');
+    if (root.length === 0 || (file !== root && !file.startsWith(root + '/'))) {
+      return undefined;
+    }
+    return { uri: Uri.file(root), name: basename(root), index: 0 };
+  },
+
+  asRelativePath(uri: Uri | string, includeWorkspaceFolder?: boolean): string {
+    // Both sides use '/' so the same rule holds on Windows, where the buffer
+    // path arrives with backslashes but the chip must read like a VS Code
+    // relative path.
+    const file = pathOf(uri).replaceAll('\\', '/');
+    const root = (config?.root ?? '').replaceAll('\\', '/');
+    if (root.length === 0 || (file !== root && !file.startsWith(root + '/'))) {
+      return file;
+    }
+    const relative = file === root ? '' : file.slice(root.length + 1);
+    return includeWorkspaceFolder === true
+      ? basename(root) + (relative.length > 0 ? '/' + relative : '')
+      : relative;
+  },
 
   getConfiguration(section = ''): WorkspaceConfiguration {
     return new WorkspaceConfiguration(section);
@@ -1066,6 +1122,12 @@ export interface LanguagesApi {
 }
 
 export interface WindowApi {
+  /**
+   * 2026-12-07: present only while the Visual Studio shell runs
+   * "Plato: Add to Chat" with a captured selection (see __setStagedSelection).
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly activeTextEditor: any;
   createWebviewPanel(
     viewType: string,
     title: string,
@@ -1177,6 +1239,34 @@ async function showMessage(
 }
 
 export const window: WindowApi = {
+  /**
+   * The VS Code shape of a text editor, backed by the selection the shell
+   * captured. Only the members the shared Add to Chat command reads are here;
+   * `vscode.window.activeTextEditor` is undefined at every other moment, which
+   * is what the shared command already treats as "no editor".
+   */
+  get activeTextEditor(): any {
+    const staged = stagedSelection;
+    if (staged === null) {
+      return undefined;
+    }
+    const start = { line: staged.startLine, character: staged.startCharacter };
+    const end = { line: staged.endLine, character: staged.endCharacter };
+    const selection = { start, end, anchor: start, active: end, isEmpty: false };
+    return {
+      document: {
+        uri: Uri.file(staged.path),
+        fileName: staged.path,
+        isUntitled: false,
+        lineCount: staged.endLine + 1,
+        // The command asks for the selected range, and the staged body IS
+        // that range; no other range is modeled.
+        getText: () => staged.body,
+      },
+      selection,
+      selections: [selection],
+    };
+  },
   createWebviewPanel(
     viewType: string,
     title: string,

@@ -87,6 +87,20 @@ namespace Plato.Vs
                 commands.AddCommand(new MenuCommand(
                     (_, __) => _ = RunGuardedAsync(() => ExecutePlatoCommandAsync("plato.manageKeys")),
                     new CommandID(CommandSet, PackageIds.ManageKeys)));
+                // 2026-12-07: shown in the editor's context menu only while
+                // text is selected. Visual Studio's QueryStatus is the live
+                // selector (the item is DefaultInvisible + DynamicVisibility
+                // in VSCT); the log records the state it answered.
+                var addToChat = new OleMenuCommand(
+                    (_, __) => _ = RunGuardedAsync(() => AddSelectionToChatAsync()),
+                    new CommandID(CommandSet, PackageIds.AddToChat));
+                addToChat.BeforeQueryStatus += (sender, _) =>
+                {
+                    var visible = SelectionSource.HasSelection();
+                    ((OleMenuCommand)sender).Visible = visible;
+                    LogAddToChatVisibility(visible);
+                };
+                commands.AddCommand(addToChat);
             }
         }
 
@@ -257,6 +271,79 @@ namespace Plato.Vs
                     "command",
                     new { command },
                     TimeSpan.FromMinutes(10));
+            }
+        }
+
+        /// <summary>
+        /// 2026-12-07: "Plato: Add to Chat". The selection is read from the
+        /// active text view and handed to the extension's own command, so the
+        /// label, the caps, the secret and Office refusals and the chip are
+        /// the shared ones — never a second implementation. With nothing
+        /// selected the command is still handed over, so the shared
+        /// "Select some text in the editor first." is the one answer to a
+        /// programmatic invocation (the menu item itself is hidden then).
+        /// </summary>
+        public async Task AddSelectionToChatAsync()
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+            var selection = SelectionSource.Read();
+
+            var pane = await OpenChatAsync();
+            if (pane == null)
+            {
+                return;
+            }
+
+            object payload = selection == null
+                ? new { command = "plato.addSelectionToChat" }
+                : (object)new
+                {
+                    command = "plato.addSelectionToChat",
+                    selection = new
+                    {
+                        path = selection.Path,
+                        startLine = selection.StartLine,
+                        endLine = selection.EndLine,
+                        startCharacter = selection.StartCharacter,
+                        endCharacter = selection.EndCharacter,
+                        body = selection.Body,
+                    },
+                };
+
+            await pane.Sidecar.RequestAsync(
+                "command",
+                payload,
+                TimeSpan.FromSeconds(30));
+        }
+
+        private static bool? _lastAddToChatVisible;
+
+        /// <summary>
+        /// 2026-12-07: the Add to Chat item's QueryStatus answer, recorded
+        /// only when it changes. A context menu cannot be read from outside
+        /// Visual Studio, and on a disconnected desktop its popup may not
+        /// paint; this line is the item's state record for that case.
+        /// </summary>
+        private static void LogAddToChatVisibility(bool visible)
+        {
+            if (_lastAddToChatVisible == visible)
+            {
+                return;
+            }
+
+            _lastAddToChatVisible = visible;
+            try
+            {
+                Directory.CreateDirectory(PlatoPaths.LogsDirectory);
+                File.AppendAllText(
+                    Path.Combine(PlatoPaths.LogsDirectory, "menu.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")
+                    + " add-to-chat visible=" + (visible ? "true" : "false")
+                    + Environment.NewLine);
+            }
+            catch
+            {
+                // A diagnostic must never break the menu item it describes.
             }
         }
 

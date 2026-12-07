@@ -7,5 +7,6 @@ namespace Plato.Vs
         public const int SetApiKey = 0x0102;
         public const int ManageKeys = 0x0103;
         public const int NewWindow = 0x0104;
+        public const int AddToChat = 0x0105;
     }
 }
