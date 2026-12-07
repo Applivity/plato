@@ -312,6 +312,17 @@ export function chatHtml(
   .tool-row .d { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; opacity:.9; }
   .tool-row .t { flex:none; opacity:.65; }
   .tool-row.bad .g { color:var(--vscode-errorForeground,#e5534b); }
+  /* 2026-12-07: the quoted excerpt inside a message. No fill and no radius:
+     a 2px accent rule at 45% with the text muted, so it reads as one bubble
+     with a quiet inset. The solid accent is declared first as the fallback. */
+  .msg .msg-quote { margin:6px 0 8px; padding-left:10px;
+                    border-left:2px solid var(--pl-accent);
+                    border-left-color:color-mix(in srgb, var(--pl-accent) 45%, transparent);
+                    color:var(--pl-muted); font-size:12px; line-height:1.45;
+                    white-space:pre-wrap; }
+  .msg .mq-author { font-size:10.5px; color:var(--pl-muted); }
+  .msg .mq-text { white-space:pre-wrap; }
+  .msg .mq-short { margin-top:2px; font-size:10.5px; color:var(--pl-muted); }
   /* 2026-12-07: an answer is its own row, not a bubble on the right: a 2px
      rule, a muted label and text, no fill and no radius. The label above the
      text is the existing who element, so it reads "Answer". */
@@ -1587,6 +1598,20 @@ export function chatHtml(
                        cursor:pointer; font-size:13px; line-height:1; }
   .attach-chip .ac-x:hover { color:var(--vscode-testing-iconFailed, #f14c4c);
                              background:rgba(241,76,76,.16); }
+  /* 2026-12-07: the Quote affordance and the quote chip. The button anchors
+     to the selection and is a real button, so a keyboard selection can take
+     it too; Escape dismisses it and clears the highlight. */
+  .quote-fab { position:fixed; z-index:40; display:inline-flex;
+               align-items:center; padding:2px 10px; font-size:11.5px;
+               font-family:inherit; border-radius:12px;
+               border:1px solid var(--pl-border);
+               background:var(--vscode-button-background);
+               color:var(--vscode-button-foreground); cursor:pointer;
+               box-shadow:0 2px 8px rgba(0,0,0,.35); }
+  .quote-fab[hidden] { display:none; }
+  .quote-fab:focus-visible { outline:1px solid var(--pl-accent);
+                             outline-offset:1px; }
+  #quoteRow .attach-chip .ac-name { max-width:220px; }
   /* Attachments (2026-11-30, limits): one quiet line under the chips. Since
      2026-12-01 it shows ONLY the room used; the rules are behind the control's
      hover and focus. It appears only while something is attached. */
@@ -1918,6 +1943,7 @@ export function chatHtml(
     </div>
   </div>
   <div class="attach-row" id="attachRow" hidden></div>
+  <div class="attach-row" id="quoteRow" hidden></div>
   <!-- D49bo: its own row, not the attachment row. Attachments are consumed by
        the send; a queued message outlives runs, so the two must not share a
        container that is cleared at different times. -->
@@ -2383,6 +2409,13 @@ export function chatHtml(
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      // 2026-12-07: a quote affordance on screen is dismissed by Esc, and the
+      // selection it was anchored to is cleared with it.
+      if (quoteBtn && !quoteBtn.hidden) {
+        hideQuoteButton();
+        const sel = window.getSelection();
+        if (sel) sel.removeAllRanges();
+      }
       // Box 2: Esc dismisses the grant card, which is not a refusal for the
       // conversation — the host remembers only an explicit Keep asking.
       if (openSkillsGrantCard) { answerSkillsGrant('dismiss'); }
@@ -4960,10 +4993,14 @@ export function chatHtml(
     paintParkNote();
   }
   function sendGuidance() {
-    const text = q.value.trim();
+    // R&D: a staged quote is not silently left behind — it travels with the
+    // guidance message, the same block a normal send carries.
+    const quoteLead = quotePrefix();
+    const text = quoteLead ? quoteLead + q.value.trim() : q.value.trim();
     if (!text || !busy) { return; }
     vsapi.postMessage({ type: 'guidance', text: text });
     addMsg('you', 'You', '[guide] ' + text, false, Date.now());
+    clearQuoteChips();
     q.value = '';
     paintParkNote(); // the composer is empty again, so the park's sentence may return
     paintFooter();
@@ -5050,6 +5087,255 @@ export function chatHtml(
   // composer. Attached files render as chips that mirror the host's
   // authoritative pendingAttachments.
   const attachRow = document.getElementById('attachRow');
+  // 2026-12-07: quoted chat selections. A selection inside a .msg row offers a
+  // small Quote button; the chip above the composer stands for the excerpt and
+  // the next message carries it as a prefixed quote block. Nothing is stored
+  // host-side: the model already has the transcript, so the excerpt is text.
+  // (No backticks below — this file is one template literal.)
+  const quoteRow = document.getElementById('quoteRow');
+  // R&D (2026-12-07): a quote is capped at 2,000 characters or 40 lines, and
+  // the block says so when it was cut. The full text stays on the chip title.
+  // Newlines are built from character codes, NOT escapes: this page travels
+  // through two template layers and a minifier, and an escape written here
+  // arrives doubled (a literal backslash-n) in the served script.
+  const Q_NL = String.fromCharCode(10);
+  const Q_CR = String.fromCharCode(13);
+  const Q_TAB = String.fromCharCode(9);
+  const Q_ELLIPSIS = String.fromCharCode(8230);
+  const QUOTE_MAX_CHARS = 2000;
+  const QUOTE_MAX_LINES = 40;
+  let pendingQuotes = [];
+  let quoteBtn = null;
+  let quotePick = null;
+  let quoteTimer = null;
+
+  function capQuote(text) {
+    let t = String(text).split(Q_CR + Q_NL).join(Q_NL);
+    let lines = t.split(Q_NL);
+    let shortened = false;
+    if (lines.length > QUOTE_MAX_LINES) {
+      lines = lines.slice(0, QUOTE_MAX_LINES);
+      shortened = true;
+    }
+    t = lines.join(Q_NL);
+    if (t.length > QUOTE_MAX_CHARS) {
+      t = t.slice(0, QUOTE_MAX_CHARS);
+      shortened = true;
+    }
+    return { text: t, shortened: shortened };
+  }
+
+  function quoteSourceOf(row) {
+    let author = 'Plato';
+    if (row.classList.contains('you')) {
+      author = 'You';
+    } else if (row.classList.contains('in') || row.classList.contains('out')) {
+      const label = row.querySelector('.who');
+      const first = label && label.firstChild;
+      author = first && first.nodeValue ? String(first.nodeValue).trim() : 'a session';
+    }
+    const timeEl = row.querySelector('.msg-time');
+    const at = timeEl ? String(timeEl.textContent || '').trim() : '';
+    // The row already carries its own time at the right; the quote shows the
+    // author alone. The time travels as data so a later surface can use it.
+    return { from: author, at: at };
+  }
+
+  function msgRowOf(node) {
+    let el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+    while (el) {
+      if (el.classList && el.classList.contains('msg')) return el;
+      if (el.classList && el.classList.contains('card')) return null;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function hideQuoteButton() {
+    if (quoteBtn) quoteBtn.hidden = true;
+    quotePick = null;
+  }
+
+  function ensureQuoteButton() {
+    if (quoteBtn) return quoteBtn;
+    quoteBtn = document.createElement('button');
+    quoteBtn.id = 'quoteBtn';
+    quoteBtn.className = 'quote-fab';
+    quoteBtn.type = 'button';
+    quoteBtn.textContent = 'Quote';
+    quoteBtn.setAttribute('aria-label', 'Quote this text in the next message');
+    quoteBtn.hidden = true;
+    // A mousedown would move focus and can clear the selection before a click
+    // lands; the excerpt was captured when the button was shown.
+    quoteBtn.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    quoteBtn.addEventListener('click', () => {
+      const pick = quotePick;
+      hideQuoteButton();
+      const sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
+      if (!pick) return;
+      const capped = capQuote(pick.text);
+      pendingQuotes.push({
+        id: pick.id,
+        text: capped.text,
+        full: pick.text,
+        shortened: capped.shortened,
+        from: pick.from,
+        at: pick.at,
+      });
+      addQuoteChip(pendingQuotes[pendingQuotes.length - 1]);
+      const q = document.getElementById('q');
+      if (q) q.focus();
+    });
+    document.body.appendChild(quoteBtn);
+    return quoteBtn;
+  }
+
+  function inspectSelection(focusButton) {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) { hideQuoteButton(); return; }
+    const range = sel.getRangeAt(0);
+    const row = msgRowOf(range.startContainer);
+    if (row === null) { hideQuoteButton(); return; }
+    // A selection that runs into another row is clamped to the row where it
+    // starts: a quote belongs to ONE message.
+    let text = String(sel.toString());
+    if (msgRowOf(range.endContainer) !== row) {
+      const part = document.createRange();
+      part.setStart(range.startContainer, range.startOffset);
+      part.setEnd(row, row.childNodes.length);
+      text = String(part.toString());
+    }
+    if (!text.trim()) { hideQuoteButton(); return; }
+    const src = quoteSourceOf(row);
+    quotePick = {
+      id: 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      text: text,
+      from: src.from,
+      at: src.at,
+    };
+    const btn = ensureQuoteButton();
+    btn.hidden = false;
+    const rect = range.getBoundingClientRect();
+    const w = btn.offsetWidth || 64;
+    const h = btn.offsetHeight || 24;
+    const x = Math.min(Math.max(4, rect.right - w / 2), window.innerWidth - w - 4);
+    const y = Math.min(rect.bottom + 6, window.innerHeight - h - 6);
+    btn.style.left = x + 'px';
+    btn.style.top = Math.max(4, y) + 'px';
+    if (focusButton) btn.focus();
+  }
+
+  function scheduleInspect(focusButton) {
+    if (quoteTimer) clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(() => {
+      quoteTimer = null;
+      inspectSelection(focusButton);
+    }, 60);
+  }
+  document.addEventListener('mouseup', () => scheduleInspect(false));
+  document.addEventListener('keyup', () => scheduleInspect(true));
+  document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) hideQuoteButton();
+  });
+
+  function quoteExcerpt(pick) {
+    // R&D: about sixty characters of the excerpt on the chip; the worst case
+    // is the whole text, which the title carries anyway.
+    const raw = String(pick.full || pick.text);
+    let one = '';
+    for (const ch of raw) {
+      one += (ch === Q_NL || ch === Q_CR || ch === Q_TAB) ? ' ' : ch;
+    }
+    one = one.trim();
+    return one.length > 60 ? one.slice(0, 60) + Q_ELLIPSIS : one;
+  }
+
+  function addQuoteChip(pick) {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    chip.dataset.kind = 'quote';
+    chip.dataset.name = pick.from;
+    chip.title = pick.from + Q_NL + String(pick.full || pick.text);
+    const name = document.createElement('span');
+    name.className = 'ac-name';
+    name.textContent = quoteExcerpt(pick);
+    const x = document.createElement('button');
+    x.className = 'ac-x';
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Remove quote');
+    x.textContent = '\u00d7';
+    x.addEventListener('click', () => {
+      pendingQuotes = pendingQuotes.filter((q) => q.id !== pick.id);
+      if (chip.parentNode) chip.parentNode.removeChild(chip);
+      if (!quoteRow.hasChildNodes()) quoteRow.hidden = true;
+    });
+    chip.appendChild(name);
+    chip.appendChild(x);
+    quoteRow.appendChild(chip);
+    quoteRow.hidden = false;
+  }
+
+  function clearQuoteChips() {
+    pendingQuotes = [];
+    if (quoteRow) { quoteRow.textContent = ''; quoteRow.hidden = true; }
+    hideQuoteButton();
+  }
+
+  function quotePrefix() {
+    if (pendingQuotes.length === 0) return '';
+    let out = '';
+    for (const q of pendingQuotes) {
+      out += '[quoted from ' + q.from + ']' + Q_NL;
+      const lines = String(q.text).split(Q_CR + Q_NL).join(Q_NL).split(Q_NL);
+      for (const line of lines) out += '> ' + line + Q_NL;
+      if (q.shortened) out += '> ' + Q_ELLIPSIS + ' [quote shortened]' + Q_NL;
+      out += Q_NL;
+    }
+    return out;
+  }
+
+  /** The quotes as data on the ask: the row keeps the person's words apart. */
+  function quoteData() {
+    return pendingQuotes.map((q) => ({
+      from: q.from,
+      at: q.at,
+      text: q.text,
+      shortened: q.shortened === true,
+    }));
+  }
+
+  function addSelectionChip(a) {
+    const id = String(a.id || '');
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    chip.dataset.kind = 'selection';
+    chip.dataset.path = id;
+    chip.dataset.name = String(a.name || 'selection');
+    const size = Number(a.size);
+    if (Number.isFinite(size) && size >= 0) chip.dataset.size = String(size);
+    chip.title = String(a.name || 'selection');
+    const name = document.createElement('span');
+    name.className = 'ac-name';
+    name.textContent = String(a.name || 'selection');
+    const x = document.createElement('button');
+    x.className = 'ac-x';
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Remove ' + String(a.name || 'selection'));
+    x.textContent = '\u00d7';
+    x.addEventListener('click', () => {
+      if (chip.parentNode) chip.parentNode.removeChild(chip);
+      if (!attachRow.hasChildNodes()) attachRow.hidden = true;
+      paintAttachLimits();
+      vsapi.postMessage({ type: 'selection-remove', id: id });
+    });
+    chip.appendChild(name);
+    chip.appendChild(x);
+    attachRow.appendChild(chip);
+    attachRow.hidden = false;
+    paintAttachLimits();
+  }
   const clipBtn = document.getElementById('clip');
   const cmdsBtn = document.getElementById('cmds');
   const slashPop = document.createElement('div');
@@ -5790,7 +6076,11 @@ export function chatHtml(
     // opens the menu and Enter runs the highlighted row either way.
     if (lead) { runSlash(lead.slice(1), payloadFor(lead.slice(1))); return; }
     if (busy) { sendGuidance(); return; }
+    // 2026-12-07: the quotes travel as their own field, so the transcript can
+    // draw them apart from the person's words. The host composes the model's
+    // plain block; the text field is the person's own words only.
     const text = raw.trim();
+    const quotes = quoteData();
     // Attachments (2026-11-30): the chips on screen are the message's marker.
     // The host is authoritative for what was read; this is only the label.
     const carried = [];
@@ -5801,7 +6091,7 @@ export function chatHtml(
         name: chip.dataset.name || '',
       });
     }
-    addMsg('you', 'You', text, false, Date.now(), carried);
+    addMsg('you', 'You', text, false, Date.now(), carried, quotes);
     clearChips();           // local only - the host consumes on ask
     q.value = '';
     busy = true;
@@ -5809,7 +6099,8 @@ export function chatHtml(
     refreshChip();
     setRunUi(true);
     setStatus('Plato is thinking');
-    vsapi.postMessage({ type: 'ask', text: text });
+    clearQuoteChips();
+    vsapi.postMessage({ type: 'ask', text: text, quotes: quotes });
   }
 
   // Tool calls fold into ONE quiet line ("8 calls, 5 files read, 1 command
@@ -6128,7 +6419,9 @@ export function chatHtml(
       case 'attach-limits': applyLimits(m.limits); break;
       // Attachments (2026-11-30): the host consumed the pending files for a
       // queued message, so the chips on screen no longer stand for anything.
-      case 'attach-clear': clearChips(); break;
+      case 'attach-clear': clearChips(); clearQuoteChips(); break;
+      // 2026-12-07: an editor selection staged by the host's command.
+      case 'attach-selection': addSelectionChip(m); break;
       // The host's answer for a hovered marker: names, sizes, a thumbnail URI
       // or the stored body's first lines, and why a file cannot be shown.
       case 'attach-info': fillAttachInfo(m.entries); break;
@@ -6504,10 +6797,10 @@ export function chatHtml(
     switch (t.k) {
       case 'msg': {
         if (t.cls === 'bot' && t.html) {
-          addMsg('bot', t.who, String(t.html), true, t.t, t.att);
+          addMsg('bot', t.who, String(t.html), true, t.t, t.att, t.quotes);
           break;
         }
-        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t, t.att);
+        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t, t.att, t.quotes);
         // D49cq: a replayed incoming message keeps its sender's host, exactly
         // as the live row showed it.
         if (t.cls === 'in' && t.from) {
@@ -6944,13 +7237,37 @@ export function chatHtml(
     row.appendChild(state);
   }
 
-  function addMsg(cls, who, text, asHtml, at, att) {
+  function addMsg(cls, who, text, asHtml, at, att, quotes) {
     const div = document.createElement('div');
     div.className = 'msg ' + cls;
     const w = document.createElement('span');
     w.className = 'who';
     w.textContent = who || '';
     div.appendChild(w);
+    // 2026-12-07: a quoted excerpt is drawn as a quiet inset above the words —
+    // one bubble, not two. The author is named; the row's own time is the only
+    // time shown.
+    if (Array.isArray(quotes) && quotes.length > 0) {
+      for (const q of quotes) {
+        const block = document.createElement('div');
+        block.className = 'msg-quote';
+        const authorEl = document.createElement('div');
+        authorEl.className = 'mq-author';
+        authorEl.textContent = String((q && q.from) || '');
+        const body = document.createElement('div');
+        body.className = 'mq-text';
+        body.textContent = String((q && q.text) || '');
+        block.appendChild(authorEl);
+        block.appendChild(body);
+        if (q && q.shortened === true) {
+          const note = document.createElement('div');
+          note.className = 'mq-short';
+          note.textContent = 'shortened';
+          block.appendChild(note);
+        }
+        div.appendChild(block);
+      }
+    }
     const body = document.createElement('span');
     if (asHtml) { body.innerHTML = text; } else { body.textContent = text; }
     div.appendChild(body);

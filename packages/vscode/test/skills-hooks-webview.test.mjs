@@ -144,7 +144,7 @@ assert.match(
 /* ---------------------------------------------------------------- Esc */
 
 assert.match(
-  around("if (e.key === 'Escape')", 700),
+  around("if (e.key === 'Escape')", 1_200),
   /if \(openSkillsHooksCard\) \{ answerSkillsHooks\('dismiss'\); \}/,
   'Esc dismisses the card and stores nothing',
 );

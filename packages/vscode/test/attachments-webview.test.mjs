@@ -103,12 +103,12 @@ assert.match(
 );
 assert.match(
   around('case \'msg\'', 900),
-  /addMsg\(t\.cls \|\| 'bot', t\.who, String\(t\.text\), false, t\.t, t\.att\)/,
+  /addMsg\(t\.cls \|\| 'bot', t\.who, String\(t\.text\), false, t\.t, t\.att, t\.quotes\)/,
   'a restored message passes its stored list to the marker',
 );
 assert.match(
   around('function ask', 2_600),
-  /addMsg\('you', 'You', text, false, Date\.now\(\), carried\)/,
+  /addMsg\('you', 'You', text, false, Date\.now\(\), carried, quotes\)/,
   'a live send draws the marker from the chips it had',
 );
 assert.match(
@@ -118,6 +118,6 @@ assert.match(
 );
 assert.match(
   script,
-  /case 'attach-clear': clearChips\(\); break;/,
+  /case 'attach-clear': clearChips\(\); clearQuoteChips\(\); break;/,
   'the host can clear chips it consumed for a queued message',
 );

@@ -131,7 +131,7 @@ assert.match(
 /* ---------------------------------------------------------------- Esc */
 
 assert.match(
-  around("if (e.key === 'Escape')", 500),
+  around("if (e.key === 'Escape')", 1_200),
   /if \(openSkillsGrantCard\) \{ answerSkillsGrant\('dismiss'\); \}/,
   'Esc dismisses the card without declining the conversation',
 );

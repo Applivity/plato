@@ -253,6 +253,15 @@ import {
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, join } from 'node:path';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+  PendingQuote,
+  PendingSelection,
+  normaliseQuotes,
+  quoteBlockForModel,
+  selectedLineRange,
+  selectionAllowedAtSend,
+  selectionLabel,
+} from './selections';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -859,6 +868,72 @@ export function activate(ctx: vscode.ExtensionContext): void {
   );
 
   ctx.subscriptions.push(
+    vscode.commands.registerCommand('plato.addSelectionToChat', async () => {
+      const editor = vscode.window.activeTextEditor;
+      const selection = editor?.selection;
+      if (editor === undefined || selection === undefined || selection.isEmpty) {
+        void vscode.window.showInformationMessage(
+          'Select some text in the editor first.',
+        );
+        return;
+      }
+      const doc = editor.document;
+      if (doc.uri.scheme !== 'file') {
+        void vscode.window.showWarningMessage(
+          'Only files on disk can be added to Plato.',
+        );
+        return;
+      }
+      const abs = doc.uri.fsPath;
+      if (isSecretPath(abs)) {
+        void vscode.window.showWarningMessage(
+          'That file is on the secret deny-list, so it cannot be added.',
+        );
+        return;
+      }
+      const office = await officeRefusalAt(abs, basename(abs));
+      if (office !== null) {
+        void vscode.window.showWarningMessage(office);
+        return;
+      }
+      const body = doc.getText(selection);
+      if (body.length === 0) return;
+      if (body.length > MAX_TEXT_ATTACH_BYTES) {
+        void vscode.window.showWarningMessage(
+          'A text file can be at most ' +
+            humanBytes(MAX_TEXT_ATTACH_BYTES) +
+            ' of text.',
+        );
+        return;
+      }
+      const lines = selectedLineRange(
+        selection.start.line + 1,
+        selection.end.line + 1,
+        selection.end.character,
+      );
+      const ws = vscode.workspace;
+      const folder =
+        typeof ws.getWorkspaceFolder === 'function'
+          ? ws.getWorkspaceFolder(doc.uri)
+          : undefined;
+      const fileLabel =
+        folder === undefined || folder === null
+          ? basename(abs)
+          : vscode.workspace.asRelativePath(doc.uri, false);
+      const tab = activeTab() ?? (await openTab());
+      tab.panel.reveal();
+      tab.host.addSelection({
+        id:
+          Date.now().toString(36) +
+          '-' +
+          Math.random().toString(36).slice(2, 8),
+        path: abs,
+        label: selectionLabel(fileLabel, lines.startLine, lines.endLine),
+        startLine: lines.startLine,
+        endLine: lines.endLine,
+        body,
+      });
+    }),
     vscode.commands.registerCommand('plato.openChat', async () => {
       // Command targeting: the active tab, else the last focused, else the
       // most recent; with nothing open, an indexed conversation is adopted
@@ -1347,6 +1422,8 @@ type Entry =
    * the message as an ordinary turn from the person at this keyboard.
    */
   | { k: 'msg'; cls: string; who: string; text: string;
+      /** 2026-12-07: quoted excerpts the message carried, kept apart from text. */
+      quotes?: PendingQuote[];
       /**
        * 2026-12-02 (skills): a typed `/name args` row keeps the expanded body
        * in `text`, because that is what the model read and what later turns
@@ -1492,6 +1569,8 @@ type Entry =
 interface RunCtx {
   /** Root-relative pending attachment paths; content is read at run start. */
   attach?: string[];
+  /** 2026-12-07: editor selections, already captured, sent as text blocks. */
+  selections?: PendingSelection[];
   /** D49o: root-relative image paths, read as BYTES at run start. */
   images?: string[];
   /** Limits (2026-11-30): attached PDFs, read as bytes at run start. */
@@ -1573,6 +1652,29 @@ interface ChatHostOptions {
   newTab?: () => void;
   /** D49cq: what this window can do. */
   capabilities: ChatCaps;
+}
+
+/**
+ * Office guard (2026-12-02): core's sentence for a Word, Excel, PowerPoint or
+ * OpenDocument container, or null when the bytes are not one. Only the
+ * signature bytes are read — the file is never decoded as text. Shared by the
+ * attach path and the editor-selection command.
+ */
+async function officeRefusalAt(
+  abs: string,
+  name: string,
+): Promise<string | null> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    fh = await open(abs, 'r');
+    const head = Buffer.alloc(8);
+    const { bytesRead } = await fh.read(head, 0, head.length, 0);
+    return officeRefusalReason(head.subarray(0, bytesRead), name);
+  } catch {
+    return null;
+  } finally {
+    await fh?.close();
+  }
 }
 
 class ChatHost {
@@ -1810,6 +1912,7 @@ class ChatHost {
   private queue: {
     text: string;
     attach: string[];
+    selections: PendingSelection[];
     images: string[];
     pdfs: string[];
   }[] = [];
@@ -1856,6 +1959,12 @@ class ChatHost {
   private linkedChatId = '';
   /** D44a: root-relative paths awaiting send; host-authoritative. */
   private pendingAttachments: string[] = [];
+  /**
+   * 2026-12-07: editor selections awaiting send, with their captured text.
+   * Kept apart from whole-file paths because a selection has a range and a
+   * snapshot, and because two selections may name the same file.
+   */
+  private pendingSelections: PendingSelection[] = [];
   /** D49o: attached images, kept apart from text so they never enter the task. */
   private pendingImages: string[] = [];
   /**
@@ -2718,8 +2827,15 @@ class ChatHost {
           this.pendingPdfs = this.pendingPdfs.filter((p) => p !== m.path);
           return;
         }
+        if (m.type === 'selection-remove' && typeof m.id === 'string') {
+          this.pendingSelections = this.pendingSelections.filter(
+            (x) => x.id !== m.id,
+          );
+          return;
+        }
         if (m.type === 'attach-clear') {
           this.pendingAttachments = [];
+          this.pendingSelections = [];
           this.pendingImages = [];
           this.pendingImageStore.clear();
           this.pendingPdfs = [];
@@ -2847,8 +2963,14 @@ class ChatHost {
           // the typed line as what the transcript shows (S-C5, S-F).
           const invocation = await this.typedSkillInvocation(m.text);
           if (invocation.kind === 'refused') return;
+          // 2026-12-07: the rows keep the person's words and the quotes apart,
+          // so the transcript can draw one bubble with an inset quote. The
+          // model still reads the plain "> " block.
+          const quotes = normaliseQuotes(m.quotes);
+          const lead = quotes.length > 0 ? quoteBlockForModel(quotes) : '';
           // consume now
           const attach = this.pendingAttachments.splice(0);
+          const selections = this.pendingSelections.splice(0);
           const images = this.pendingImages.splice(0);
           const pdfs = this.pendingPdfs.splice(0);
           if (invocation.kind === 'run') {
@@ -2858,9 +2980,11 @@ class ChatHost {
               who: 'You',
               text: invocation.task,
               display: invocation.display,
+              ...(quotes.length > 0 ? { quotes } : {}),
             });
-            this.startRun(invocation.task, {
+            this.startRun(lead + invocation.task, {
               attach,
+              selections,
               images,
               pdfs,
               row,
@@ -2871,8 +2995,14 @@ class ChatHost {
             });
             return;
           }
-          const row = this.push({ k: 'msg', cls: 'you', who: 'You', text: m.text });
-          this.startRun(m.text, { attach, images, pdfs, row });
+          const row = this.push({
+            k: 'msg',
+            cls: 'you',
+            who: 'You',
+            text: m.text,
+            ...(quotes.length > 0 ? { quotes } : {}),
+          });
+          this.startRun(lead + m.text, { attach, selections, images, pdfs, row });
           return;
         }
         // The webview asks for the log once its script is live; posting
@@ -3263,6 +3393,46 @@ class ChatHost {
     return true;
   }
 
+  /**
+   * 2026-12-07: stage an editor selection for the next message. The host owns
+   * the item; the page only draws the chip, exactly as it does for files.
+   */
+  addSelection(sel: PendingSelection): void {
+    // R&D (2026-12-07): the same file and range is one item, not two; and a
+    // selection counts toward the same per-message cap as a file, which is
+    // why the count includes every kind.
+    if (
+      this.pendingSelections.some(
+        (p) =>
+          p.path === sel.path &&
+          p.startLine === sel.startLine &&
+          p.endLine === sel.endLine,
+      )
+    ) {
+      return;
+    }
+    const held =
+      this.pendingAttachments.length +
+      this.pendingSelections.length +
+      this.pendingImages.length +
+      this.pendingPdfs.length;
+    if (held >= MAX_MESSAGE_ATTACH_FILES) {
+      void vscode.window.showWarningMessage(
+        'One message holds at most ' +
+          MAX_MESSAGE_ATTACH_FILES +
+          ' attachments.',
+      );
+      return;
+    }
+    this.pendingSelections.push(sel);
+    void this.panel.webview.postMessage({
+      type: 'attach-selection',
+      id: sel.id,
+      name: sel.label,
+      size: sel.body.length,
+    });
+  }
+
   private send(type: string, text?: unknown, meta?: Record<string, unknown>): void {
     try {
       void this.panel.webview.postMessage({
@@ -3529,6 +3699,7 @@ class ChatHost {
       // of every kind together.
       if (
         this.pendingAttachments.length +
+          this.pendingSelections.length +
           this.pendingImages.length +
           this.pendingPdfs.length >=
         MAX_MESSAGE_ATTACH_FILES
@@ -3971,17 +4142,7 @@ class ChatHost {
    * signature bytes are read — the file is never decoded as text.
    */
   private async officeRefusal(abs: string, name: string): Promise<string | null> {
-    let fh: Awaited<ReturnType<typeof open>> | null = null;
-    try {
-      fh = await open(abs, 'r');
-      const head = Buffer.alloc(8);
-      const { bytesRead } = await fh.read(head, 0, head.length, 0);
-      return officeRefusalReason(head.subarray(0, bytesRead), name);
-    } catch {
-      return null;
-    } finally {
-      await fh?.close();
-    }
+    return officeRefusalAt(abs, name);
   }
 
   /**
@@ -4363,10 +4524,11 @@ class ChatHost {
       // was queued, exactly like a send. They are consumed here — the composer
       // shows them no longer — and the page is told to clear its chips.
       const attach = this.pendingAttachments.splice(0);
+      const selections = this.pendingSelections.splice(0);
       const images = this.pendingImages.splice(0);
       const pdfs = this.pendingPdfs.splice(0);
-      this.queue.push({ text: msg, attach, images, pdfs });
-      if (attach.length + images.length + pdfs.length > 0) {
+      this.queue.push({ text: msg, attach, selections, images, pdfs });
+      if (attach.length + selections.length + images.length + pdfs.length > 0) {
         this.send('attach-clear');
       }
       this.postQueue();
@@ -5378,7 +5540,11 @@ class ChatHost {
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
       const e = msgs[i];
       if (e === undefined) break;
-      const line = (e.cls === 'you' ? '[user] ' : '[assistant] ') + e.text;
+      const quoted =
+        Array.isArray(e.quotes) && e.quotes.length > 0
+          ? quoteBlockForModel(e.quotes)
+          : '';
+      const line = (e.cls === 'you' ? '[user] ' : '[assistant] ') + quoted + e.text;
       if (chars + line.length > cap) break;
       lines.push(line);
       chars += line.length;
@@ -5509,7 +5675,15 @@ class ChatHost {
     // D49ag: the prompt is built in core, where it is tested — the shell has no
     // unit tests, and this is the half that decides whether a fold records the
     // work or only the model's narration of it.
-    const prompt = buildFoldPrompt(prior, older, focus);
+    // 2026-12-07: a fold must account for what a message QUOTED, or the summary
+    // records a message that never mentioned it. Core reads `text`; a shallow
+    // copy carries the plain quote block there without changing the log.
+    const olderForFold = older.map((e) =>
+      e.k === 'msg' && Array.isArray(e.quotes) && e.quotes.length > 0
+        ? { ...e, text: quoteBlockForModel(e.quotes) + e.text }
+        : e,
+    );
+    const prompt = buildFoldPrompt(prior, olderForFold, focus);
     const provider = createProvider(conn.kind, {
       apiKey,
       baseUrl: conn.baseUrl,
@@ -5742,6 +5916,14 @@ class ChatHost {
       }
       const r = await loadProjectFile(entry, root, MAX_TEXT_ATTACH_BYTES);
       if (r.found) include(entry, label, r.body);
+    }
+    // 2026-12-07: editor selections are snapshots, not files — the body is
+    // exactly what the user selected, and the label carries the line range.
+    // A secret file may have been taken off or put on the deny-list since the
+    // selection was added, so the list is checked again here.
+    for (const sel of ctx.selections ?? []) {
+      if (!selectionAllowedAtSend(sel, isSecretPath)) continue;
+      include(sel.path, sel.label, sel.body);
     }
     return { text: out, att };
   }
@@ -8924,6 +9106,7 @@ class ChatHost {
     });
     this.startRun(next.text, {
       attach: next.attach,
+      selections: next.selections,
       images: next.images,
       pdfs: next.pdfs,
       row,

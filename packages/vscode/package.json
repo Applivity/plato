@@ -50,6 +50,10 @@
       {
         "command": "plato.manageKeys",
         "title": "Plato: Manage API Keys"
+      },
+      {
+        "command": "plato.addSelectionToChat",
+        "title": "Plato: Add to Chat"
       }
     ],
     "viewsContainers": {
@@ -76,6 +80,13 @@
           "command": "plato.newChat",
           "group": "navigation@1",
           "when": "resourceScheme == file || activeWebviewPanelId == 'platoChat'"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "plato.addSelectionToChat",
+          "group": "navigation@1",
+          "when": "editorHasSelection"
         }
       ]
     },
