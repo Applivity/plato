@@ -418,7 +418,7 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
                   type: 'string',
                   maxLength: 12,
                   description:
-                    'One or two words, at most 12 characters, naming what this question decides rather than what it is about — "Contract", "Test runner", "Cleanup". It labels the tab that switches between questions. The full question is still shown on the card, so do not repeat it here.',
+                    'One or two words, at most 12 characters, naming what this question decides rather than what it is about — "Contract", "Test runner", "Cleanup". It labels this question wherever a short label is used — the tab in the panel, the heading in the terminal. The full question is still shown on the card, so do not repeat it here.',
                 },
                 context: { type: 'string', description: 'Optional 1-2 line context explaining why you are asking' },
                 options: {
