@@ -10255,7 +10255,8 @@ record, and the composer toolbar wraps under 420 pixels.**
   — and core's `ask_user` tool description said, at the time of this round,
   the header "labels the tab that switches between questions", which is true
   in the panel and false in the terminal, where the header is only the card
-  heading.
+  heading. **Both findings were fixed on 2026-12-07 (D49gg):** the sentence
+  now names the tab and the heading, and `/new` returns the start screen.
 - **Evidence (2026-12-07).** Unit 26/26, render 36/36, and the packaged
   0.31.25 driven in a real VS Code window (the answered and active-answered
   tick check). The Docs lane re-ran both suites: 26 pass, and ALL RENDER
@@ -10319,3 +10320,35 @@ field. Both are references, not text.**
   Versions are unchanged from the chat-panel round: VS Code 0.31.25 and the
   Visual Studio manifest 0.5.24. Committed at `e3cfd2a`; not pushed. The
   Visual Studio rebuild from this commit is in progress; nothing is released.
+
+## The release's follow-up fixes (2026-12-07)
+
+**D49gg — The question header names its label in both hosts, and `/new`
+returns the terminal's start screen. Both close findings recorded earlier on
+the same day.**
+
+- **The header sentence promised a tab the terminal does not have.** The
+  `ask_user` header description said the label is "the tab that switches
+  between questions". That is true in the panel and false in the terminal,
+  where the header is only the card heading. It now reads "It labels this
+  question wherever a short label is used — the tab in the panel, the heading
+  in the terminal." The 12-character limit and the rest of the parameter text
+  are unchanged. `d475423`.
+- **`/new` cleared nothing, so the start screen never returned.** `/new` used
+  to append a "New conversation." row, and the start screen requires an empty
+  conversation, so the banner could not come back. It now clears the rows and
+  prints nothing; an empty conversation draws the same start screen as a
+  first launch. The terminal's scrollback keeps the previous conversation
+  above, because only the rows list is replaced.
+- **The first-prompt guard is read once at mount.** The guard that hides the
+  banner names the session that prompt started. Read from the `session`
+  object at render time, it would follow a replaced `Session` and could
+  suppress the banner after `/new`. It is captured in state when the screen
+  mounts, so a second `/new` shows the banner again.
+- **Evidence (2026-12-07).** Core 61 files, 1,445 passed, 1 skipped
+  (`d475423`); CLI 39 files, 513 passed, version 0.5.21 (`5b05c49`); both
+  re-run by the Docs lane. A real pty at 120, 60 and 30 columns showed the
+  banner after `/new`, gone on the first prompt, and back after a second
+  `/new`; a resumed session draws none; no capture contains the old notice.
+  Committed at `d475423` and `5b05c49`; not pushed. Versions now: VS Code
+  0.31.25, Visual Studio manifest 0.5.24, CLI 0.5.21. Nothing is released.
