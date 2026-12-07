@@ -10312,8 +10312,8 @@ field. Both are references, not text.**
   `webview-script-parses.test.mjs`, extracts the script from `chatHtml()` and
   asks Node's parser, so this class of fault cannot ship again.
 - **Scope.** The context-menu entry is VS Code's. Visual Studio renders no
-  workbench menus; its command-table entry and selection source are queued,
-  not done. The CLI has no equivalent: it has no editor menu and no panel.
+  workbench menus, so its entry is a VSCT button, shipped in this release
+  (D49gh). The CLI has no equivalent: it has no editor menu and no panel.
 - **Evidence (2026-12-07).** Unit 30/30 and render 38/38, both re-run by the
   Docs lane (30 pass; ALL RENDER SUITES PASS over 38 suites); the page script
   parses; installed checks 2/2 (the menu states and the chip and send path).
@@ -10352,3 +10352,56 @@ the same day.**
   `/new`; a resumed session draws none; no capture contains the old notice.
   Committed at `d475423` and `5b05c49`; not pushed. Versions now: VS Code
   0.31.25, Visual Studio manifest 0.5.24, CLI 0.5.21. Nothing is released.
+
+## The Visual Studio selection entry (2026-12-07)
+
+**D49gh — "Plato: Add to Chat" ships in the Visual Studio editor context
+menu as a VSCT button that hands its selection to the one shared command.**
+
+- **The button is a VSCT entry, not a menu contribution.** The shell has no
+  workbench menu contributions, so the item is a button at
+  `IDM_VS_CTXT_CODEWIN`, `DefaultInvisible` with `DynamicVisibility`, and its
+  state is answered by `BeforeQueryStatus` from the live text view — the
+  Visual Studio equivalent of `when: editorHasSelection`.
+- **One implementation, not two.** The handler reads the selection and hands
+  it to the shared `plato.addSelectionToChat`, with the shim presenting it as
+  `activeTextEditor` for that one invocation and clearing it in a `finally`.
+  The label, the caps, the secret and Office refusals and the chip stay in
+  one place.
+- **The selection indices are 0-based, proved in the running editor.**
+  `IVsTextView.GetSelection` returned anchor 2 and end 8 for DTE lines 3 to 9,
+  with the same 121 characters from `GetLineText`. An end column of 0 is
+  kept, so the shared range helper drops the line the person did not select.
+- **Visibility was proved by the menu service's own answer.** `QueryStatus`
+  recorded `0x13` (invisible) with no selection and `0x3` (visible) with one.
+  The native popup cannot paint on the disconnected test desktop, so that is
+  the visibility record, not a screenshot; the first real right-click will be
+  the founder's.
+- **Evidence (2026-12-07).** The shim test covers the relative chip label,
+  the empty-selection sentence, the secret and Office refusals, and mirrors
+  the cold-open hold-and-flush. The Visual Studio suite passes with the new
+  test (exit 0; the lane reports 29/29). Committed at `0fea2cf`; not pushed.
+  The Visual Studio package is `Plato.Vs.0.5.24.vsix`, SHA-256 `f706a8b3…`,
+  as reported by the Visual Studio lane. Nothing is released.
+
+## New Chat clears every staged chip (2026-12-07)
+
+**D49gi — A host-initiated chip is held until the page is ready, and New Chat
+clears every staging list, so a reference cannot ride a message unseen.**
+
+- **The chip post raced the page, not the person.** The editor-selection chip
+  is posted by the host. When the command itself opened a closed chat, the
+  page was not live yet and the post was dropped; the selection stayed in
+  `pendingSelections`, so the next message carried a reference with no chip on
+  screen. Host-initiated chips are now held until the page says ready and
+  flushed after the restore — the same ordering the skills card needs — and a
+  removal before ready drops the held entry too.
+- **New Chat cleared whole-file attachments and nothing else.** Staged
+  selections, images and PDFs survived into a fresh conversation and could be
+  sent invisibly. `discardCurrentChat` now clears every staging list,
+  including the held-chip queue. This closes two silent-payload faults that
+  predate the references round: staged images and PDFs had the same hole.
+- **Evidence (2026-12-07).** 31 unit tests pass, including a new staging test
+  that stages a file, a PNG and a PDF, starts a New Chat and proves the
+  following request carries none of them (re-run by the Docs lane). Committed
+  at `59afc8d`; not pushed. Nothing is released.
