@@ -1425,6 +1425,21 @@ type Entry =
    * the message as an ordinary turn from the person at this keyboard.
    */
   | { k: 'msg'; cls: string; who: string; text: string;
+      /**
+       * 2026-12-08: on an `answer` row, the question the person answered.
+       * `text` is the answer alone, and the view draws the question muted
+       * above it. A row written before this field keeps the whole exchange in
+       * `text`; the view falls back to that when `q` is absent. Never reaches
+       * the model: every request path reads message rows only.
+       */
+      q?: string;
+      /**
+       * 2026-12-08: on an `answer` row, who asked. The group heading above a
+       * run of answer rows reads "Your answers to <by>" — "Plato" today,
+       * because the card says "Plato has a few questions" and the ask path
+       * carries no other name yet. A row without this field defaults to Plato.
+       */
+      by?: string;
       /** 2026-12-07: quoted excerpts the message carried, kept apart from text. */
       quotes?: PendingQuote[];
       /**
@@ -2810,12 +2825,16 @@ class ChatHost {
             const q = this.openQuestions[i]!;
             // 2026-12-07: the question was recorded as a You turn, so a
             // reload showed the user asking and answering their own question.
-            // It is an Answer row now, byte-identical to the view's echo.
+            // It is an Answer row now, shaped exactly like the view's echo.
+            // 2026-12-08: the answer is `text` and the question is `q`, so the
+            // view can draw the question muted above the answer.
             this.push({
               k: 'msg',
               cls: 'answer',
-              who: 'Answer',
-              text: `${q.question} \u2192 ${answers[i] ?? ''}`,
+              who: '',
+              text: answers[i] ?? '',
+              q: q.question,
+              by: 'Plato',
             });
           }
           this.openQuestions = [];

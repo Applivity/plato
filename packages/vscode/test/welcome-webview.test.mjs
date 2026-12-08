@@ -111,7 +111,7 @@ assert.match(
 /* --------------------------------------------- where it must re-evaluate */
 
 for (const [where, re] of [
-  ['addMsg', /function addMsg[\s\S]{0,2600}updateWelcome\(\);[\s\S]{0,80}return div;/],
+  ['addMsg', /function addMsg[\s\S]{0,3800}updateWelcome\(\);[\s\S]{0,80}return div;/],
   ['applyEmptyState', /function applyEmptyState[\s\S]{0,2600}updateWelcome\(\);/],
   ['render', /function render\(entries\)[\s\S]{0,1800}updateWelcome\(\);/],
   ['showApprovalCard', /openApprovalCard = card;[\s\S]{0,120}updateWelcome\(\);/],

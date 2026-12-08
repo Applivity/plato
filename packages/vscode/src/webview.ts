@@ -323,12 +323,22 @@ export function chatHtml(
   .msg .mq-author { font-size:10.5px; color:var(--pl-muted); }
   .msg .mq-text { white-space:pre-wrap; }
   .msg .mq-short { margin-top:2px; font-size:10.5px; color:var(--pl-muted); }
-  /* 2026-12-07: an answer is its own row, not a bubble on the right: a 2px
-     rule, a muted label and text, no fill and no radius. The label above the
-     text is the existing who element, so it reads "Answer". */
-  .msg.answer { margin:8px 0; max-width:90%; padding-left:8px;
+  /* 2026-12-07, reshaped 2026-12-08: an answer is its own row, not a bubble
+     on the right. Two lines with inline attribution and no arrow: the asker
+     and the question muted, then You and the answer in the foreground. A 2px
+     rule, no fill and no radius. The two lines of a pair sit 2px apart; the
+     gap between pairs is the full 12px, so the rule reads per pair and the
+     space does the grouping. */
+  .msg.answer { margin:0 0 12px; max-width:90%; padding-left:8px;
                 border-left:2px solid var(--pl-border);
-                color:var(--pl-muted); font-size:12px; }
+                color:var(--vscode-editor-foreground); font-size:12.5px; }
+  .msg.answer .who { display:none; }
+  .msg.answer .q { margin-bottom:2px; font-size:11.5px; line-height:1.45;
+                   color:var(--pl-muted); }
+  /* 2026-12-08: the two lines carry inline attribution. The labels are
+     sentence case, muted and only slightly emphasised — attribution, not a
+     title. The question line stays muted; the answer carries the foreground. */
+  .msg.answer .lab { color:var(--pl-muted); font-weight:600; }
   .msg .who { display:flex; align-items:baseline; justify-content:space-between;
               gap:10px; font-size:10px; letter-spacing:.08em;
               text-transform:uppercase; color:var(--pl-muted);
@@ -6800,7 +6810,9 @@ export function chatHtml(
           addMsg('bot', t.who, String(t.html), true, t.t, t.att, t.quotes);
           break;
         }
-        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t, t.att, t.quotes);
+        const row = addMsg(t.cls || 'bot', t.who, String(t.text), false, t.t, t.att, t.quotes,
+          t.cls === 'answer' ? t.q : undefined,
+          t.cls === 'answer' ? t.by : undefined);
         // D49cq: a replayed incoming message keeps its sender's host, exactly
         // as the live row showed it.
         if (t.cls === 'in' && t.from) {
@@ -7237,7 +7249,7 @@ export function chatHtml(
     row.appendChild(state);
   }
 
-  function addMsg(cls, who, text, asHtml, at, att, quotes) {
+  function addMsg(cls, who, text, asHtml, at, att, quotes, question, by) {
     const div = document.createElement('div');
     div.className = 'msg ' + cls;
     const w = document.createElement('span');
@@ -7269,7 +7281,27 @@ export function chatHtml(
       }
     }
     const body = document.createElement('span');
-    if (asHtml) { body.innerHTML = text; } else { body.textContent = text; }
+    // 2026-12-08: an answer row draws two lines with inline attribution —
+    // the asker and the question, then You and the answer. The asker comes
+    // from the record; a row written before the split keeps its whole line as
+    // the answer and has no question line.
+    if (typeof question === 'string' && question.length > 0) {
+      const qEl = document.createElement('div');
+      qEl.className = 'q';
+      const askLab = document.createElement('span');
+      askLab.className = 'lab';
+      askLab.textContent = (by || 'Plato') + ':';
+      qEl.appendChild(askLab);
+      qEl.appendChild(document.createTextNode(' ' + question));
+      div.appendChild(qEl);
+    }
+    if (cls === 'answer') {
+      const youLab = document.createElement('span');
+      youLab.className = 'lab';
+      youLab.textContent = 'You:';
+      body.appendChild(youLab);
+      body.appendChild(document.createTextNode(' ' + text));
+    } else if (asHtml) { body.innerHTML = text; } else { body.textContent = text; }
     div.appendChild(body);
     // Attachments (2026-11-30): one quiet marker for what this message carried,
     // live and after a restore. The list itself stays on the element; the host
@@ -7791,11 +7823,12 @@ export function chatHtml(
           if (openQuestionCard === card) openQuestionCard = null;
           // 2026-12-07: the question was echoed as a You bubble, so the
           // transcript read as the user asking and answering it. It is an
-          // Answer row now — the same row the record writes, so a reload
-          // matches the live view.
+          // Answer row now — the same row and fields the record writes, so
+          // a reload matches the live view. 2026-12-08: each line carries
+          // inline attribution, the asker's question then Your answer.
           questions.forEach((qq, i) =>
-            addMsg('answer', 'Answer',
-              String(qq.question) + ' \u2192 ' + answers[i]),
+            addMsg('answer', '', answers[i] ?? '', false, undefined, undefined,
+              undefined, String(qq.question), 'Plato'),
           );
           clearStatus();
         } else {

@@ -103,7 +103,7 @@ assert.match(
 );
 assert.match(
   around('case \'msg\'', 900),
-  /addMsg\(t\.cls \|\| 'bot', t\.who, String\(t\.text\), false, t\.t, t\.att, t\.quotes\)/,
+  /addMsg\(t\.cls \|\| 'bot', t\.who, String\(t\.text\), false, t\.t, t\.att, t\.quotes,\s+t\.cls === 'answer' \? t\.q : undefined,\s+t\.cls === 'answer' \? t\.by : undefined\)/,
   'a restored message passes its stored list to the marker',
 );
 assert.match(
