@@ -10424,11 +10424,12 @@ record keeps the parts apart, and the model's view does not change.**
   re-download was 309 MB at about 100 KB/s. That is the host version, not the
   product's. Nothing is published.
 
-## The Add to Chat entry ships in the Extensions menu (2026-12-08)
+## The Add to Chat entry ships in the menus (2026-12-08; closed 2026-12-09)
 
-**D49gk — For this release the Visual Studio "Plato: Add to Chat" entry lives
-in the Extensions menu, beside the other five Plato commands. The editor
-right-click entry stays open.**
+**D49gk — The Visual Studio "Plato: Add to Chat" entry shipped in the
+Extensions menu in 0.5.24, because the editor right-click entry was open. In
+0.5.25 it moves to the editor's own popup, and the reason it was invisible on
+a fresh start is fixed (amendment, 2026-12-09).**
 
 - **The Extensions menu is where VS 2026 renders extension commands.** The
   button is parented under `guidSHLMainMenu` / `IDG_VS_MM_TOOLSADDINS`; Visual
@@ -10436,7 +10437,9 @@ right-click entry stays open.**
   commands. It landed in `c6e16ec`; the earlier editor-popup build was
   `0fea2cf`. Proven in a live window: it is shown with a selection and absent
   without one; clicking it stages `Sample.cs:3-7 (5 lines)` and the model
-  answers `FINAL CHIP OK`.
+  answers `FINAL CHIP OK`. 0.5.25 moves the button to the editor popup at
+  `IDG_VS_CODEWIN_TEXTEDIT` (`a659423`), so the Extensions placement is the
+  0.5.24 home, not the current one.
 - **The cold start is one shared task.** The "The Plato agent process is not
   running." dialog was a race: a command could ask the sidecar while it was
   still starting. One shared start task now makes a second caller wait;
@@ -10444,7 +10447,7 @@ right-click entry stays open.**
   after ensuring the panel; and a second failure becomes a status-bar line,
   never a modal. A fresh launch with Open Chat then New Chat shows only the
   intended New Chat confirmation, and the command lands. `c6e16ec`.
-- **The editor right-click entry is open, and the table is not the cause.**
+- **The editor right-click entry was open, and the menu table was not the cause.**
   From the Visual Studio lane's log: (a) three parents were tried, each with
   a full rebuild — `IDM_VS_CTXT_CODEWIN`, `IDM_VS_CTXT_EDITOR_ALL` and
   `IDG_VS_CTXT_EDITOR_ALL` under `guidSHLMainMenu`; (b) each time the
@@ -10459,6 +10462,51 @@ right-click entry stays open.**
   it; (f) the risk is that VS 2026's editor popup may not merge legacy VSCT
   parents at all, in which case the entry needs the new editor command model,
   and the Extensions entry is the right shipped home meanwhile.
+- **Closed 2026-12-09 (`a659423`): the popup merges legacy groups, but not
+  the menu root.** A nine-button probe build proved it. Buttons parented to
+  `IDG_VS_CODEWIN_TEXTEDIT` (0x01C0) and `IDG_VS_CODEWIN_LANGUAGE` (0x02D0),
+  and `CommandPlacement`s into TEXTEDIT and ADVANCED (0x02D1), all appear in
+  the real popup; `IDM_VS_CTXT_CODEWIN` (0x040D) as a parent or a placement,
+  and `IDG_VS_CODEWIN_REFACTORING` (0x02B5), never merge. The real button is
+  parented to `guidSHLMainMenu` / `IDG_VS_CODEWIN_TEXTEDIT` at priority
+  0x0900, so it sits after Cut, Copy and Paste.
+- **A DefaultInvisible command needs a loaded package, and the shell would not
+  load one for a context menu.** On a fresh Visual Studio start every Plato
+  menu entry was missing — the Extensions entry shipped in 0.5.24 included —
+  because the shell does not load a package to answer a context menu's
+  `QueryStatus`. The package now loads in the background for `NoSolution` and
+  `SolutionExists`; it still creates no window and starts no sidecar until the
+  pane opens.
+- **The selection no longer needs keyboard focus.** `SelectionSource` required
+  focus (`GetActiveView(1)`) and now reads the active code window
+  (`GetActiveView(0)`), because a context menu does not owe the editor focus.
+  On a focused desktop that change alone would not have hidden the item; the
+  record says so.
+- **Proof (2026-12-09).** Installed 0.5.25 in Visual Studio 2026 from a fresh
+  start. No sidecar process at launch. The first popup at 12:03:15 had the
+  item present with a selection, in the order Cut(16) Copy(17) Paste(18)
+  Plato: Add to Chat(19) Annotation(20) Outlining(21); `menu.log` at
+  12:03:15.706 reads visible=true. At 12:04:59 with no selection it was
+  absent, visible=false. A click staged `Sample.cs:3-8 (6 lines)` and
+  `110 B of 10 MB`; the stub model answered "Understood. Those are lines
+  three to nine." `InitializeAsync` registers commands and constructs the
+  solution service only — no window, no WebView2 environment, no sidecar, and
+  no observed slowdown. Suite 29/29 on the lane's run; the Docs lane re-ran it
+  (exit 0, 28 PASS lines plus the selection-shim line).
+- **The artifact and the uncertainty.** `Plato.Vs.0.5.25.vsix`,
+  **34,043,379 B**, SHA-256
+  `c05546875ffc664f093342d95237706f0efb9ff9e2ff3a3491868d0700b800a7`, staged
+  at `plato-artifacts/vs-0.5.25/`. Sidecar `e7f28587…` and `node.exe`
+  `fdddbf45…` are byte-identical to 0.5.24; the DLL is `6e3b6067…`
+  (114,176 B); the pkgdef gained the two `AutoLoadPackages` keys
+  (`adfc4e64…`, `f1536ef8…`); every other file is identical, including the
+  sidecar LICENSE. **Uncertain:** the proven popup was opened by a posted
+  application-menu key after UIA focus, not a mouse right-click, because
+  input injection and screen capture are refused on the disconnected test
+  desktop. Committed at `a659423`; not pushed; nothing released.
+- **Open observation, not fixed (2026-12-09).** `[InstalledProductRegistration]`
+  in `PlatoPackage.cs` still reads 0.5.3, so the Visual Studio About box shows
+  an old version.
 - **Evidence (2026-12-08).** In the live window the Extensions menu shows
   "Plato: Add to Chat" with a selection and not without; clicking stages
   `Sample.cs:3-7 (5 lines)` and the model answers `FINAL CHIP OK`. The Answer
