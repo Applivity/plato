@@ -102,6 +102,8 @@ namespace Plato.Vs.Bridge
         public event Action? PanelDisposed;
         public event Action<int>? Exited;
 
+        private Task? _startTask;
+
         public async Task StartAsync(string root)
         {
             if (IsRunning)
@@ -114,6 +116,38 @@ namespace Plato.Vs.Bridge
 
                 return;
             }
+
+            // 2026-12-07 cold start: two commands can ask at the same moment —
+            // the pane creation and the command from a menu. One start task is
+            // shared, so the second caller waits for it instead of racing a
+            // second process or seeing "not running".
+            var inFlight = _startTask;
+            if (inFlight != null && !inFlight.IsCompleted)
+            {
+                await inFlight.ConfigureAwait(false);
+                return;
+            }
+
+            var task = StartCoreAsync(root);
+            _startTask = task;
+            await task.ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// A request that arrives while the sidecar is still starting waits for
+        /// that start rather than throwing; a start failure surfaces here too.
+        /// </summary>
+        private async Task AwaitStartAsync()
+        {
+            var task = _startTask;
+            if (task != null && !task.IsCompleted)
+            {
+                await task.ConfigureAwait(false);
+            }
+        }
+
+        private async Task StartCoreAsync(string root)
+        {
 
             if (!File.Exists(_nodePath))
             {
@@ -170,6 +204,7 @@ namespace Plato.Vs.Bridge
 
         public async Task<JToken?> RequestAsync(string method, object parameters, TimeSpan timeout)
         {
+            await AwaitStartAsync().ConfigureAwait(false);
             var process = _process;
             if (process == null || SafeHasExited(process))
             {
@@ -206,8 +241,11 @@ namespace Plato.Vs.Bridge
             return response["result"];
         }
 
-        public Task NotifyAsync(string method, object parameters) =>
-            WriteLineAsync(Protocol.Notification(method, parameters));
+        public async Task NotifyAsync(string method, object parameters)
+        {
+            await AwaitStartAsync().ConfigureAwait(false);
+            await WriteLineAsync(Protocol.Notification(method, parameters)).ConfigureAwait(false);
+        }
 
         public Task SendCommandAsync(string command) =>
             RequestAsync("command", new { command }, TimeSpan.FromSeconds(30));

@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.Web.WebView2.Core;
 using Plato.Vs.Native;
 
@@ -347,16 +348,79 @@ namespace Plato.Vs
             }
         }
 
+        /// <summary>
+        /// 2026-12-07: a workspace copy that failed while the sidecar was still
+        /// starting put "The Plato agent process is not running." in a blocking
+        /// dialog before the pane appeared. A cold start is expected: ensure
+        /// the window/sidecar and retry once. Only what a person can act on is
+        /// modal; an internal transport state becomes a status-bar line.
+        /// </summary>
         private async Task RunGuardedAsync(Func<Task> action)
         {
             try
             {
                 await action();
             }
+            catch (Exception error) when (IsSidecarNotRunning(error))
+            {
+                try
+                {
+                    var pane = await OpenChatAsync();
+                    if (pane != null)
+                    {
+                        await pane.WebViewControl.OpenChatAsync();
+                    }
+
+                    await action();
+                }
+                catch (Exception retryError)
+                {
+                    await JoinableTaskFactory.SwitchToMainThreadAsync();
+                    ShowNonModal(retryError);
+                }
+            }
             catch (Exception error)
             {
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
                 MessageWindow.Show(this, "error", error.Message, Array.Empty<string>());
+            }
+        }
+
+        private static bool IsSidecarNotRunning(Exception error)
+        {
+            while (error != null)
+            {
+                if (error is InvalidOperationException
+                    && error.Message.IndexOf(
+                        "agent process is not running",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+
+                error = error.InnerException!;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// A non-modal report for an internal state: the status bar keeps the
+        /// person working; the pane's own lines carry the rest.
+        /// </summary>
+        private void ShowNonModal(Exception error)
+        {
+            try
+            {
+                if (ServiceProvider.GlobalProvider.GetService(typeof(SVsStatusbar))
+                    is IVsStatusbar bar)
+                {
+                    bar.SetText("Plato: " + error.Message);
+                }
+            }
+            catch
+            {
+                // A status bar that is gone must not throw out of a guard.
             }
         }
 
