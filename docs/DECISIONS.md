@@ -10471,8 +10471,17 @@ right-click entry stays open.**
   `d6a0fbab263daff16383e67d4920fb48fbc03ff767a42db70571d0cb0a8be4c2`; the
   sidecar `e7f28587…` is identical on macOS and the box and byte-equal in the
   VSIX; the installed `Plato.Vs.dll` `5ca7dabf…` equals the built one; the
-  manifest reads 0.5.24. Committed at `c6e16ec`; the tree is clean; not
-  pushed. Nothing is published.
+  manifest reads 0.5.24. Committed at `c6e16ec`.
+- **Published 2026-12-08.** npm `@applivity/plato` **0.5.21** is the
+  `latest` tag; the tarball is 958,700 B and 13 files, SHA-1 `807047a9…` and
+  SHA-256 `fe5bdc3c…` (the registry reads the same shasum). Open VSX
+  `applivity.plato` **0.31.25** answers and lists the version. GitHub carries
+  `cli-v0.5.21`, `vscode-v0.31.25` and `vs-v0.5.24`, all tagged at `2c8ebef`,
+  each with its artifact — the VS Code VSIX is **791,807 B** `70a9f951…` (the
+  earlier local build was 791,665 B `3f3ba91e…`) and the Visual Studio VSIX is
+  `d6a0fbab…`. `main` and the three tags are pushed. The two Marketplaces
+  remain the founder's uploads and are not yet done; both packages are staged
+  at `plato-artifacts/marketplace-2026-12-08/` with a README.
 
 ## New Chat clears every staged chip (2026-12-07)
 
