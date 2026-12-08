@@ -10389,8 +10389,9 @@ menu as a VSCT button that hands its selection to the one shared command.**
   as reported by the Visual Studio lane. Nothing is released.
 - **Amended 2026-12-08 (D49gk).** The editor context-menu parent does not
   render in VS 2026. The shipped entry is in the Extensions menu
-  (`IDG_VS_MM_TOOLSADDINS`), proven in a live window; the right-click entry is
-  open, with its probes recorded in D49gk.
+  (`IDG_VS_MM_TOOLSADDINS`), proven in a live window and committed at
+  `c6e16ec`; the right-click entry is open, with its probes recorded in
+  D49gk.
 
 ## The answer row names both sides (2026-12-08)
 
@@ -10432,10 +10433,17 @@ right-click entry stays open.**
 - **The Extensions menu is where VS 2026 renders extension commands.** The
   button is parented under `guidSHLMainMenu` / `IDG_VS_MM_TOOLSADDINS`; Visual
   Studio 2026 renders that group under Extensions, beside the other five Plato
-  commands. Proven in a live window: it is shown with a selection and absent
+  commands. It landed in `c6e16ec`; the earlier editor-popup build was
+  `0fea2cf`. Proven in a live window: it is shown with a selection and absent
   without one; clicking it stages `Sample.cs:3-7 (5 lines)` and the model
-  receives the excerpt and answers. The cold-start fix is also proven: a
-  fresh launch shows no "The Plato agent process is not running" dialog.
+  answers `FINAL CHIP OK`.
+- **The cold start is one shared task.** The "The Plato agent process is not
+  running." dialog was a race: a command could ask the sidecar while it was
+  still starting. One shared start task now makes a second caller wait;
+  `RequestAsync` and `NotifyAsync` await it; the command guard retries once
+  after ensuring the panel; and a second failure becomes a status-bar line,
+  never a modal. A fresh launch with Open Chat then New Chat shows only the
+  intended New Chat confirmation, and the command lands. `c6e16ec`.
 - **The editor right-click entry is open, and the table is not the cause.**
   From the Visual Studio lane's log: (a) three parents were tried, each with
   a full rebuild — `IDM_VS_CTXT_CODEWIN`, `IDM_VS_CTXT_EDITOR_ALL` and
@@ -10451,10 +10459,20 @@ right-click entry stays open.**
   it; (f) the risk is that VS 2026's editor popup may not merge legacy VSCT
   parents at all, in which case the entry needs the new editor command model,
   and the Extensions entry is the right shipped home meanwhile.
-- **Evidence (2026-12-08).** The live-window drive above. The Visual Studio
-  commit carrying the Extensions placement and the cold-start fix is still to
-  land; its hash will be recorded when it does, and the Visual Studio package
-  is expected to be rebuilt from it. Nothing is published.
+- **Evidence (2026-12-08).** In the live window the Extensions menu shows
+  "Plato: Add to Chat" with a selection and not without; clicking stages
+  `Sample.cs:3-7 (5 lines)` and the model answers `FINAL CHIP OK`. The Answer
+  rows show two lines with inline `Plato:` / `You:` and 12px between pairs,
+  and the quote inset is unchanged; a fresh launch with Open Chat then New
+  Chat shows no "agent process is not running" dialog, only the intended New
+  Chat confirmation. The Visual Studio suite passes on the box and on macOS —
+  28 PASS lines plus the selection-shim line, exit 0; the lane reports 29/29.
+  The final package is `Plato.Vs.0.5.24.vsix`, **34,043,158 B**, SHA-256
+  `d6a0fbab263daff16383e67d4920fb48fbc03ff767a42db70571d0cb0a8be4c2`; the
+  sidecar `e7f28587…` is identical on macOS and the box and byte-equal in the
+  VSIX; the installed `Plato.Vs.dll` `5ca7dabf…` equals the built one; the
+  manifest reads 0.5.24. Committed at `c6e16ec`; the tree is clean; not
+  pushed. Nothing is published.
 
 ## New Chat clears every staged chip (2026-12-07)
 
