@@ -20,6 +20,16 @@ namespace Plato.Vs
     /// WebView2 environment they share.
     /// </summary>
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
+    // 2026-12-09 (D49gk): the Add to Chat item is DefaultInvisible +
+    // DynamicVisibility, so its state comes from this package's QueryStatus.
+    // The shell does not load a package merely to ask a context menu's
+    // questions; until something else loaded Plato, the item stayed invisible
+    // and the command was unavailable. Loading the package in the background
+    // for both solution states makes the menu answerable from the first
+    // right-click, and costs nothing else: the sidecar still starts only when
+    // the pane opens.
+    [ProvideAutoLoad(UIContextGuids80.NoSolution, PackageAutoLoadFlags.BackgroundLoad)]
+    [ProvideAutoLoad(UIContextGuids80.SolutionExists, PackageAutoLoadFlags.BackgroundLoad)]
     [InstalledProductRegistration("Plato by Applivity", "AI coding agent for Visual Studio", "0.5.3")]
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(

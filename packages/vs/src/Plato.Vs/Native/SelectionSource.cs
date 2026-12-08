@@ -55,7 +55,14 @@ namespace Plato.Vs.Native
                 return null;
             }
 
-            if (manager.GetActiveView(1, null, out var view) != VSConstants.S_OK
+            // 2026-12-09 (D49gk): the view of the active code window, whether
+            // or not it currently holds keyboard focus. GetActiveView(1) needs
+            // the view to have focus, which a context menu does not require:
+            // the command lives only in the code-window popup, so the active
+            // view is the editor under the menu either way. The focus test
+            // also made the item and its handler depend on a shell focus state
+            // that is absent when the window is not foreground.
+            if (manager.GetActiveView(0, null, out var view) != VSConstants.S_OK
                 || view == null)
             {
                 return null;

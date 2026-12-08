@@ -35,13 +35,17 @@
           <ButtonText>Plato: New Window</ButtonText>
         </Strings>
       </Button>
-      <!-- 2026-12-08: the same group as the other Plato commands, which
-           Visual Studio 2026 renders under Extensions. DefaultInvisible +
-           DynamicVisibility make the item's state come from QueryStatus, which
-           the package answers from the live text view selection, so it is
-           shown only while text is selected. -->
-      <Button guid="guidPlatoCmdSet" id="cmdidAddToChat" priority="0x0100" type="Button">
-        <Parent guid="guidSHLMainMenu" id="IDG_VS_MM_TOOLSADDINS" />
+      <!-- 2026-12-08 (D49gk): the editor's right-click menu. A probe build
+           proved that Visual Studio 2026 merges this menu's legacy groups: a
+           button parented to IDG_VS_CODEWIN_TEXTEDIT appears in the code
+           window popup, as does a CommandPlacement into it. The menu itself
+           (IDM_VS_CTXT_CODEWIN) and IDG_VS_CODEWIN_REFACTORING do not merge.
+           The priority is high so the item sits after the edit commands, whose
+           own priorities were shown to be below it. DefaultInvisible +
+           DynamicVisibility make the state come from QueryStatus, which the
+           package answers from the live text view selection. -->
+      <Button guid="guidPlatoCmdSet" id="cmdidAddToChat" priority="0x0900" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_CODEWIN_TEXTEDIT" />
         <CommandFlag>DynamicVisibility</CommandFlag>
         <CommandFlag>DefaultInvisible</CommandFlag>
         <Strings>
