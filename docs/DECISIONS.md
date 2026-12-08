@@ -10237,7 +10237,9 @@ record, and the composer toolbar wraps under 420 pixels.**
   bubble, so a reader saw the user ask and answer at once. It is an Answer row
   now — the question and the answer on one row — written the same way by the
   view and by the record, so a reload matches. The row has a 2px left rule and
-  muted text, with no fill and no radius.
+  muted text, with no fill and no radius. **Reshaped 2026-12-08 (D49gj):** two
+  lines with inline attribution, `Plato:` and `You:`, each pair keeping its
+  own rule.
 - **The composer toolbar wraps instead of overlapping.** Under about 420
   pixels the one-row bar shrank under its content, and Pause and Stop painted
   over the mode and tool buttons. The left cluster now takes the first row and
@@ -10312,8 +10314,9 @@ field. Both are references, not text.**
   `webview-script-parses.test.mjs`, extracts the script from `chatHtml()` and
   asks Node's parser, so this class of fault cannot ship again.
 - **Scope.** The context-menu entry is VS Code's. Visual Studio renders no
-  workbench menus, so its entry is a VSCT button, shipped in this release
-  (D49gh). The CLI has no equivalent: it has no editor menu and no panel.
+  workbench menus, so its entry is a VSCT button, shipped in this release in
+  the Extensions menu (D49gh, D49gk). The CLI has no equivalent: it has no
+  editor menu and no panel.
 - **Evidence (2026-12-07).** Unit 30/30 and render 38/38, both re-run by the
   Docs lane (30 pass; ALL RENDER SUITES PASS over 38 suites); the page script
   parses; installed checks 2/2 (the menu states and the chip and send path).
@@ -10362,7 +10365,8 @@ menu as a VSCT button that hands its selection to the one shared command.**
   workbench menu contributions, so the item is a button at
   `IDM_VS_CTXT_CODEWIN`, `DefaultInvisible` with `DynamicVisibility`, and its
   state is answered by `BeforeQueryStatus` from the live text view — the
-  Visual Studio equivalent of `when: editorHasSelection`.
+  Visual Studio equivalent of `when: editorHasSelection`. That parent does not
+  render in VS 2026; the shipped entry is in the Extensions menu (D49gk).
 - **One implementation, not two.** The handler reads the selection and hands
   it to the shared `plato.addSelectionToChat`, with the shim presenting it as
   `activeTextEditor` for that one invocation and clearing it in a `finally`.
@@ -10383,6 +10387,74 @@ menu as a VSCT button that hands its selection to the one shared command.**
   test (exit 0; the lane reports 29/29). Committed at `0fea2cf`; not pushed.
   The Visual Studio package is `Plato.Vs.0.5.24.vsix`, SHA-256 `f706a8b3…`,
   as reported by the Visual Studio lane. Nothing is released.
+- **Amended 2026-12-08 (D49gk).** The editor context-menu parent does not
+  render in VS 2026. The shipped entry is in the Extensions menu
+  (`IDG_VS_MM_TOOLSADDINS`), proven in a live window; the right-click entry is
+  open, with its probes recorded in D49gk.
+
+## The answer row names both sides (2026-12-08)
+
+**D49gj — An answer row is two lines with inline attribution: `Plato:` and the
+question in muted text, then `You:` and the answer in the foreground. The
+record keeps the parts apart, and the model's view does not change.**
+
+- **The founder corrected the shape twice.** "ANSWER" with an arrow read as
+  one voice, as if the person and Plato spoke together; then a group heading
+  over the pair "looked like shouting". The final form names both sides on
+  each line, so the attribution is inline and quiet, and no heading is needed.
+- **The shape.** Two lines: `Plato:` and the question in muted text, then
+  `You:` and the answer in the foreground. The labels are sentence case,
+  muted, weight 600 — nothing in the row is uppercased. Each pair keeps its
+  own 2px rule; the two lines of a pair sit 2px apart, and pairs sit 12px
+  apart, so the space does the grouping and the rule never runs unbroken down
+  the block.
+- **The record keeps the parts apart.** A stored row carries the question, the
+  asker and the answer as `q`, `by` and `text`, so a reload draws the same two
+  lines. A row written before the split keeps its whole line as the answer.
+- **The model's view is unchanged.** Every request path, including the fold,
+  reads message rows and not answer rows, so the split cannot change what the
+  model sees.
+- **Evidence (2026-12-08).** Unit 31/31 and all render suites pass (re-run by
+  the Docs lane); installed checks 6/6 in a local window — three themes, full
+  width and 350px, live and after reload — and the model text was verified
+  unchanged. Committed at `2a66c88`; not pushed. **Test environment:** the
+  installed checks ran on VS Code **1.142.0** from `/Applications` this
+  round, not the 1.136.0 test image, which was corrupted on disk and whose
+  re-download was 309 MB at about 100 KB/s. That is the host version, not the
+  product's. Nothing is published.
+
+## The Add to Chat entry ships in the Extensions menu (2026-12-08)
+
+**D49gk — For this release the Visual Studio "Plato: Add to Chat" entry lives
+in the Extensions menu, beside the other five Plato commands. The editor
+right-click entry stays open.**
+
+- **The Extensions menu is where VS 2026 renders extension commands.** The
+  button is parented under `guidSHLMainMenu` / `IDG_VS_MM_TOOLSADDINS`; Visual
+  Studio 2026 renders that group under Extensions, beside the other five Plato
+  commands. Proven in a live window: it is shown with a selection and absent
+  without one; clicking it stages `Sample.cs:3-7 (5 lines)` and the model
+  receives the excerpt and answers. The cold-start fix is also proven: a
+  fresh launch shows no "The Plato agent process is not running" dialog.
+- **The editor right-click entry is open, and the table is not the cause.**
+  From the Visual Studio lane's log: (a) three parents were tried, each with
+  a full rebuild — `IDM_VS_CTXT_CODEWIN`, `IDM_VS_CTXT_EDITOR_ALL` and
+  `IDG_VS_CTXT_EDITOR_ALL` under `guidSHLMainMenu`; (b) each time the
+  installed `Menus.ctmenu` was byte-identical to a fresh `VSCT.exe` compile,
+  so the menu table is never the problem; (c) the exact failure is that the
+  item never appears in the popup and `BeforeQueryStatus` never runs — there
+  is no `menu.log` line — while the same button in the Extensions group
+  works; (d) UIA names the popup "Code Window" (class `ContextMenu`), but
+  none of the tried IDs maps to it in this build; (e) the next probe is
+  `devenv /log` with the popup open, else an instrumented
+  `IVsUIShell.ShowContextMenu` probe that logs the GUID and ID that reproduce
+  it; (f) the risk is that VS 2026's editor popup may not merge legacy VSCT
+  parents at all, in which case the entry needs the new editor command model,
+  and the Extensions entry is the right shipped home meanwhile.
+- **Evidence (2026-12-08).** The live-window drive above. The Visual Studio
+  commit carrying the Extensions placement and the cold-start fix is still to
+  land; its hash will be recorded when it does, and the Visual Studio package
+  is expected to be rebuilt from it. Nothing is published.
 
 ## New Chat clears every staged chip (2026-12-07)
 
