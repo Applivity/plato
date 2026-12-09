@@ -10805,3 +10805,76 @@ clears every staging list, so a reference cannot ride a message unseen.**
   that stages a file, a PNG and a PDF, starts a New Chat and proves the
   following request carries none of them (re-run by the Docs lane). Committed
   at `59afc8d`; not pushed. Nothing is released.
+
+## The editor item is offered only where Plato can open (2026-12-09)
+
+**D49gr — "Plato: Add to Chat" is hidden when no solution or folder is open,
+and the pane paths say what to do instead of doing nothing.**
+
+- **The defect was a dead item, not a missing capability.** With a loose file
+  open and no solution, the editor menu still offered the command; the tool
+  window is registered to dock into Solution Explorer, which does not exist in
+  that state, so the click created nothing. The earlier note treated this as a
+  host limitation (a docking fallback was the recorded fix); the founder's
+  reading is the cheaper and correct one — do not offer what cannot work.
+- **The test is the workspace, measured, not guessed.** On Visual Studio 2026:
+  an open solution gives `Solution.FullName` = the `.sln` path; an opened
+  folder gives the folder path; a loose file gives an empty string while
+  `Solution.IsOpen` is still true. Two wrong tests were tried and discarded in
+  the field: `IVsSolution.GetSolutionInfo` is non-empty without a solution, and
+  `Solution.IsOpen` is true for a loose file. The implementation reads
+  `DTE.Solution.FullName`.
+- **A folder is a workspace, and it needed a third autoload.** With the folder
+  context the package never loaded (neither `NoSolution` nor `SolutionExists`
+  is active for Open Folder), so no item could answer at all. `CodeWindow` is
+  the context where the command lives; loading on it makes the menu answerable
+  in every workspace shape.
+- **The pane paths answer.** Every path that opens the pane now checks the
+  workspace first and, with none, writes `Plato: Open a solution or folder
+  first.` to the status bar and creates nothing.
+- **One editor boundary, recorded:** the item lives in the code-window menu.
+  The JSON editor's popup is a different menu and does not carry it; that is
+  the platform's menu model, not this fix.
+- **Evidence (2026-12-09).** Visual Studio 0.5.34, DLL SHA-256
+  `6fc33655…` equal to the installed copy; suite exits 0 (28 files plus the
+  final selection test). Field, by UI Automation and `menu.log`:
+  no solution + loose file → 18 items, no Plato item, log `visible=false`;
+  opened folder → item at index 1, log `visible=true`; open solution → item at
+  index 1, log `visible=true`; with no solution, the pane command leaves no
+  window and the status bar reads the sentence above.
+  `Plato.Vs.0.5.34.vsix`, **34,047,879 B**, SHA-256 `d8b4bf55…`. Not pushed;
+  nothing released.
+
+## Plato can drive browsers and desktops already; the right-hand limit is the model (2026-12-09)
+
+**D49gs — the proof is MCP plus the existing tools, and image reading needs a
+vision-capable model.**
+
+- **What was proven, with the real product.** CLI 0.5.22 and
+  `deepseek-v4-pro`, mode `auto`, an isolated `PLATO_HOME`. Playwright through
+  an MCP server (`@playwright/mcp`, headless, declared in `mcp.json`): navigate,
+  snapshot, click, type, screenshot, and two public sites. The strict run
+  clicked a button whose code (`ALPHA-7731`) does not exist in the page source,
+  with 8 MCP calls and no shell call. A form was typed and submitted. Safari
+  was opened with `open -a`, captured with `screencapture`, and read with
+  `read_image`. The model wrote its own CDP harness (`harness.mjs`, Node
+  built-ins) that launched a private VS Code instance, read the DOM, pressed
+  Cmd+Shift+P and captured the window; the harness was re-run by hand with the
+  same result.
+- **The limit is the model, not Plato.** `read_image` read the screenshot and
+  sent it; `deepseek-v4-pro` answered `[Unsupported Image]`. The same image
+  with `deepseek-flash` was described correctly (the command palette, the
+  Restricted Mode banner, the explorer files). Nothing in the product is
+  missing; a model that cannot see pictures cannot see them.
+- **Nothing is bundled, by design.** The MCP client, `shell`, `read_image` and
+  the file tools are already the whole surface; Playwright, its browser and the
+  harnesses are the person's own. The recorded recommendation is to keep it so,
+  and to document the `mcp.json` recipe if it is ever wanted.
+- **Costs measured:** first Playwright use needed a browser install (10 turns,
+  done by the model); the VS Code harness took 59 turns and 1.94M input tokens
+  and required real debugging (an inherited `ELECTRON_RUN_AS_NODE`, the
+  key-event shape VS Code accepts, and a quick-input widget that is always in
+  the DOM but hidden).
+- **Evidence (2026-12-09).** `~/Desktop/plato-rd-20261209/` holds EVIDENCE.md,
+  the six run records and the harness. No product code changed; the repo was
+  clean at `03ad18d` during the test.

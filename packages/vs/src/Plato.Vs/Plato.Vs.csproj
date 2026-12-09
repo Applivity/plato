@@ -19,7 +19,7 @@
          The attribute that carries it is generated from this value and the
          VSIX manifest is checked against it, so the About box can never name
          a build that is not the one installed. -->
-    <PlatoVersion>0.5.32</PlatoVersion>
+    <PlatoVersion>0.5.34</PlatoVersion>
 
     <!-- 2026-12-09: two clean builds of the same source must produce the same
          Plato.Vs.dll. Deterministic compilation stamps a content hash instead

@@ -33,6 +33,32 @@ namespace Plato.Vs.Native
             }
         }
 
+        /// <summary>
+        /// 2026-12-09: true when a solution or an opened folder is the
+        /// workspace. The editor's Add to Chat item must not be offered
+        /// otherwise. The tool window is registered to dock into Solution
+        /// Explorer, and with no solution or folder that window does not
+        /// exist, so the command would create nothing and look broken.
+        ///
+        /// Measured on Visual Studio 2026 before this was written:
+        /// - an open solution: Solution.FullName is the .sln path;
+        /// - an opened folder: Solution.FullName is the folder path;
+        /// - a loose file and no solution: Solution.FullName is empty
+        ///   (Solution.IsOpen is still true, and IVsSolution's solution
+        ///   directory is NOT empty, so neither of those is a test for this).
+        /// Never <see cref="GetRoot"/>: it falls back to the active
+        /// document's folder, which would call a loose file a workspace.
+        /// </summary>
+        public bool HasWorkspace
+        {
+            get
+            {
+                ThreadHelper.ThrowIfNotOnUIThread();
+                var fullName = _dte?.Solution?.FullName;
+                return !string.IsNullOrEmpty(fullName);
+            }
+        }
+
         public string? GetRoot()
         {
             ThreadHelper.ThrowIfNotOnUIThread();

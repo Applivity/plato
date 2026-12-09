@@ -30,6 +30,11 @@ namespace Plato.Vs
     // the pane opens.
     [ProvideAutoLoad(UIContextGuids80.NoSolution, PackageAutoLoadFlags.BackgroundLoad)]
     [ProvideAutoLoad(UIContextGuids80.SolutionExists, PackageAutoLoadFlags.BackgroundLoad)]
+    // 2026-12-09: an opened folder is neither of the two contexts above, so
+    // the package never loaded there and the item could not answer at all.
+    // The code-window context is where the command lives; loading on it makes
+    // the menu answerable in every workspace shape, folder included.
+    [ProvideAutoLoad(UIContextGuids80.CodeWindow, PackageAutoLoadFlags.BackgroundLoad)]
     [InstalledProductRegistration("Plato by Applivity", "AI coding agent for Visual Studio", ProductInfo.Version)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(
@@ -107,7 +112,12 @@ namespace Plato.Vs
                     new CommandID(CommandSet, PackageIds.AddToChat));
                 addToChat.BeforeQueryStatus += (sender, _) =>
                 {
-                    var visible = SelectionSource.HasSelection();
+                    // 2026-12-09: a selection is not enough. The item also
+                    // needs a workspace, because the tool window docks into
+                    // Solution Explorer, which only exists with a solution or
+                    // an opened folder. Without one the click would do nothing.
+                    var visible = SelectionSource.HasSelection()
+                        && (Solutions?.HasWorkspace ?? false);
                     ((OleMenuCommand)sender).Visible = visible;
                     LogAddToChatVisibility(visible);
                 };
@@ -214,6 +224,16 @@ namespace Plato.Vs
         public async Task<PlatoToolWindow?> OpenChatAsync()
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+            // 2026-12-09: every path that opens the pane (Tools, View >
+            // Other Windows, the editor item, New Window) ends here. With no
+            // solution or folder the pane has no place to dock, so say what
+            // to do in the status bar instead of producing nothing.
+            if (Solutions != null && !Solutions.HasWorkspace)
+            {
+                Notices.ShowStatus(this, "Open a solution or folder first.");
+                return null;
+            }
+
             var pane = LastActive;
             if (pane == null)
             {
