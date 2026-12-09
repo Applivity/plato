@@ -53,7 +53,7 @@ export const SKILL_HOST_ID = 'editor' as const;
  * `hostVersion`; a test asserts it equals `package.json`, so a release cannot
  * silently compare against a stale string (S-E3b).
  */
-export const EDITOR_VERSION = '0.31.27';
+export const EDITOR_VERSION = '0.31.28';
 
 /** The host's own command names; a built-in wins the bare name (S-D4, S-F2). */
 export function builtinCommandNames(): string[] {
@@ -98,7 +98,20 @@ function skillsWord(count: number): string {
 }
 
 /** The footer that states the copy boundary (S-H.2). */
-export const COPY_FOOTER = 'Plato copies the skills; it never runs them from that folder.';
+/**
+ * 2026-12-09: the footer of the consent card. It names the destination and the
+ * source outright — "that folder" made a person look back up the card to know
+ * which folder the sentence meant.
+ */
+export function copyFooter(offer: SourceView): string {
+  return (
+    'Plato runs only the copy in ' +
+    skillsDestDisplay(offer.scope) +
+    '; the skills in ' +
+    offer.display +
+    ' are never run.'
+  );
+}
 
 /** The added line for a version-triggered re-offer (S-H.5). */
 export const UPDATED_FOOTER = 'Plato was updated since this question first appeared.';
@@ -174,7 +187,7 @@ export function skillsCardModel(catalog: SkillCatalog, offer: SourceView): Skill
     body,
     importLabel,
     declineLabel: 'Not now',
-    footer: COPY_FOOTER,
+    footer: copyFooter(offer),
     ...(waiting === 0
       ? {}
       : {
@@ -215,8 +228,14 @@ function shortRefusal(sentence: string): string {
     .replace(/, which Plato does not run yet$/, '');
 }
 
-/** The sentence after Not now (S-H.4). */
-export const DECLINED_LINE = 'Not now. /skills shows this folder again.';
+/**
+ * The sentence after Not now (S-H.4). 2026-12-09: it names the source rather
+ * than saying "this folder" — the card the person just dismissed named it, and
+ * a transcript line has to stand on its own.
+ */
+export function declinedLine(display: string): string {
+  return 'Not now. /skills lists ' + display + ' again.';
+}
 
 /** The `/skills` page's model: the notice and lines, then the actions. */
 export interface SkillsPage {

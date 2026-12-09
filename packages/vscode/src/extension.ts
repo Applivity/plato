@@ -242,7 +242,7 @@ import { chatHtml, type ChatCaps } from './webview.js';
 import { resolvePlatoHome } from './home.js';
 import {
   buildSkillsPage,
-  DECLINED_LINE,
+  declinedLine,
   importedLine,
   skillLoaderInput,
   skillsCardModel,
@@ -269,6 +269,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chooseSurface } from './targeting';
+import { noFolderNotice } from './no-folder';
 
 const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
 
@@ -4175,7 +4176,10 @@ class ChatHost {
   private async openAttachmentPicker(): Promise<void> {
     const root = this.workspaceRoot();
     if (root === null) {
-      this.send('error', 'Open a folder before attaching files.');
+      this.send(
+        'notice',
+        noFolderNotice(this.opts.capabilities.host ?? 'vscode', 'attach the file again'),
+      );
       return;
     }
     const picks = await vscode.window.showOpenDialog({
@@ -4354,7 +4358,10 @@ class ChatHost {
   private async attachPaths(paths: string[]): Promise<void> {
     const root = this.workspaceRoot();
     if (root === null) {
-      this.send('error', 'Open a folder before attaching files.');
+      this.send(
+        'notice',
+        noFolderNotice(this.opts.capabilities.host ?? 'vscode', 'attach the file again'),
+      );
       return;
     }
     const { accepted, rejected } = await this.attachFiles(root, paths);
@@ -4379,7 +4386,10 @@ class ChatHost {
   private async attachBytes(name: string, data: string): Promise<void> {
     const root = this.workspaceRoot();
     if (root === null) {
-      this.send('error', 'Open a folder before attaching files.');
+      this.send(
+        'notice',
+        noFolderNotice(this.opts.capabilities.host ?? 'vscode', 'attach the file again'),
+      );
       return;
     }
     const buf = Buffer.from(data, 'base64');
@@ -4781,7 +4791,7 @@ class ChatHost {
         this.saySkillLine(importedLine(summary));
       } else {
         await declineSource(state.input, { scope: offer.scope, source: offer.source });
-        this.saySkillLine(DECLINED_LINE);
+        this.saySkillLine(declinedLine(offer.display));
       }
     } catch (error) {
       this.send('error', `Skills: ${(error as Error).message}`);
@@ -5148,10 +5158,22 @@ class ChatHost {
           this.saySkillLine(importedLine(summary));
           break;
         }
-        case 'decline':
+        case 'decline': {
+          // The page's action carries only ids; the display comes from the
+          // catalog, so the line can name the source. A source the catalog no
+          // longer holds is a stale page — the sentence then says "that
+          // source", still naming its referent as the one just declined.
+          const source = state.catalog.sources.find(
+            (s) => s.scope === action.scope && s.source === action.source,
+          );
           await declineSource(input, { scope: action.scope, source: action.source });
-          this.saySkillLine(DECLINED_LINE);
+          this.saySkillLine(
+            source === undefined
+              ? 'Not now. /skills shows that source again.'
+              : declinedLine(source.display),
+          );
           break;
+        }
         case 'update': {
           const changes = await detectSkillChanges(input, state.catalog.skills);
           let updated = 0;
@@ -8151,7 +8173,13 @@ class ChatHost {
     }
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (!root) {
-      this.send('error', 'Open a folder before asking Plato.');
+      // 2026-12-09: no folder is a notice, not a failure; the sentence names
+      // the action that fixes it. The two hosts word the instruction to match
+      // their own menus.
+      this.send(
+        'notice',
+        noFolderNotice(this.opts.capabilities.host ?? 'vscode', 'send your message again'),
+      );
       return;
     }
     // D43: nothing to run until a provider is connected. The webview

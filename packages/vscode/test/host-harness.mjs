@@ -259,7 +259,9 @@ export const settings = {
 export async function startHost(options = {}) {
   const from = posts.length;
   const host = start({
-    root: ROOT,
+    // 2026-12-09: a test can start with an empty folder string, which is how
+    // the no-workspace-folder guard is reached.
+    root: options.root ?? ROOT,
     stateDir: STATE,
     // 2026-12-09: a test that proves the no-provider path starts with none.
     settings: options.settings ?? settings,

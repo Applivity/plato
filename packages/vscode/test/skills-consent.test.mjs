@@ -101,7 +101,7 @@ try {
     // 3. Not now.
     h.receive({ type: 'skills-answer', value: 'decline', scope: 'home', source: 'claude' });
     const line = await waitFor(
-      (m) => m.type === 'skills-line' && m.text === 'Not now. /skills shows this folder again.',
+      (m) => m.type === 'skills-line' && m.text === 'Not now. /skills lists ~/.claude/skills again.',
       'the decline line',
       0,
     );

@@ -97,7 +97,10 @@ try {
   );
   assert.equal(card.importLabel, 'Import 1 skill', 'the singular button');
   assert.equal(card.declineLabel, 'Not now');
-  assert.equal(card.footer, 'Plato copies the skills; it never runs them from that folder.');
+  assert.equal(
+    card.footer,
+    'Plato runs only the copy in ~/.plato/skills; the skills in ~/.claude/skills are never run.',
+  );
   assert.equal(card.more, '1 more folder is waiting. /skills shows them.');
   {
     const state = await waitForOffer();
