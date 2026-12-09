@@ -35,6 +35,9 @@ const CONFIRM = {
   kind: 'warning',
   message: 'Start a new chat? The current conversation will be cleared.',
   actions: ['New Chat'],
+  // 2026-12-09: the shim now tells the host a message is a modal
+  // confirmation, so only that kind keeps a blocking dialog.
+  modal: true,
 };
 
 const seedLog = [

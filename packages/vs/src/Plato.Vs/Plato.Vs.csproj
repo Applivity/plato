@@ -14,6 +14,21 @@
     <!-- VSIX settings (from the installed Visual Studio 2026 VSIX template). -->
     <VSSDKBuildToolsAutoSetup>true</VSSDKBuildToolsAutoSetup>
     <GeneratePkgDefFile>true</GeneratePkgDefFile>
+
+    <!-- 2026-12-09: the package's own version, the one the About box reads.
+         The attribute that carries it is generated from this value and the
+         VSIX manifest is checked against it, so the About box can never name
+         a build that is not the one installed. -->
+    <PlatoVersion>0.5.28</PlatoVersion>
+
+    <!-- 2026-12-09: two clean builds of the same source must produce the same
+         Plato.Vs.dll. Deterministic compilation stamps a content hash instead
+         of a clock; PathMap removes the checkout path from the embedded PDB
+         path, which was the last difference between two build folders. -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <DebugType>portable</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=/_/project</PathMap>
   </PropertyGroup>
 
   <ItemGroup>
@@ -72,5 +87,27 @@
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
   </ItemGroup>
+
+  <Target Name="CheckPlatoVersion" BeforeTargets="BeforeBuild">
+    <XmlPeek XmlInputPath="source.extension.vsixmanifest"
+             Query="/p:PackageManifest/p:Metadata/p:Identity/@Version"
+             Namespaces="&lt;Namespace Prefix='p' Uri='http://schemas.microsoft.com/developer/vsx-schema/2011' /&gt;">
+      <Output TaskParameter="Result" ItemName="ManifestVersion" />
+    </XmlPeek>
+    <Error Condition="'@(ManifestVersion)' != '$(PlatoVersion)'"
+           Text="source.extension.vsixmanifest says version '@(ManifestVersion)', but PlatoVersion is '$(PlatoVersion)'. Set both to the same value." />
+  </Target>
+
+  <Target Name="GenerateProductVersion" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_ProductVersionFile>$(IntermediateOutputPath)ProductVersion.g.cs</_ProductVersionFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_ProductVersionFile)" Overwrite="true"
+                      Lines="// Generated from PlatoVersion by the build.&#10;namespace Plato.Vs&#10;{&#10;    internal static class ProductInfo&#10;    {&#10;        public const string Version = &quot;$(PlatoVersion)&quot;%3B&#10;    }&#10;}" />
+    <ItemGroup>
+      <Compile Include="$(_ProductVersionFile)" />
+      <FileWrites Include="$(_ProductVersionFile)" />
+    </ItemGroup>
+  </Target>
 
 </Project>

@@ -1230,10 +1230,20 @@ async function showMessage(
   const labels = actions.filter(
     (action): action is string => typeof action === 'string',
   );
+  // 2026-12-09: a modal confirmation is the one message that may block; the
+  // host needs the flag to keep its dialog. Every other notice becomes a
+  // non-blocking info bar or status line in the shell.
+  const modal = actions.some(
+    (action) =>
+      typeof action === 'object' &&
+      action !== null &&
+      (action as { modal?: boolean }).modal === true,
+  );
   const result = (await uiRequest('ui.message', {
     kind,
     message,
     actions: labels,
+    modal,
   })) as { action?: unknown } | undefined;
   return typeof result?.action === 'string' ? result.action : undefined;
 }

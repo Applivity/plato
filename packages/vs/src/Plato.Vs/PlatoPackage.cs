@@ -30,7 +30,7 @@ namespace Plato.Vs
     // the pane opens.
     [ProvideAutoLoad(UIContextGuids80.NoSolution, PackageAutoLoadFlags.BackgroundLoad)]
     [ProvideAutoLoad(UIContextGuids80.SolutionExists, PackageAutoLoadFlags.BackgroundLoad)]
-    [InstalledProductRegistration("Plato by Applivity", "AI coding agent for Visual Studio", "0.5.3")]
+    [InstalledProductRegistration("Plato by Applivity", "AI coding agent for Visual Studio", ProductInfo.Version)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(
         typeof(PlatoToolWindow),

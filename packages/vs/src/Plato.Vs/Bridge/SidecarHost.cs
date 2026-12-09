@@ -498,13 +498,69 @@ namespace Plato.Vs.Bridge
 
                         case "ui.message":
                         {
+                            // 2026-12-09: a notice must not block. Only a modal
+                            // confirmation keeps the dialog; a notice with a
+                            // button is an info bar on the main window, and a
+                            // pure-text notice is a status-bar line. The answer
+                            // to the caller is the clicked action, or nothing
+                            // when the bar is dismissed or the line is shown.
                             var actions = parameters["actions"]?.ToObject<List<string>>() ?? new List<string>();
-                            var action = MessageWindow.Show(
-                                _serviceProvider,
-                                parameters.Value<string>("kind") ?? "info",
-                                parameters.Value<string>("message") ?? string.Empty,
-                                actions);
-                            await RespondAsync(requestId, action != null ? new { action } : (object)new { }).ConfigureAwait(false);
+                            var message = parameters.Value<string>("message") ?? string.Empty;
+                            var kind = parameters.Value<string>("kind") ?? "info";
+                            if (parameters.Value<bool?>("modal") == true)
+                            {
+                                var action = MessageWindow.Show(
+                                    _serviceProvider,
+                                    kind,
+                                    message,
+                                    actions);
+                                await RespondAsync(requestId, action != null ? new { action } : (object)new { }).ConfigureAwait(false);
+                                break;
+                            }
+
+                            if (actions.Count == 0)
+                            {
+                                Notices.ShowStatus(_serviceProvider, message);
+                                await RespondAsync(requestId, new { }).ConfigureAwait(false);
+                                break;
+                            }
+
+                            var responded = false;
+                            var gate = new object();
+                            void Finish(string? action)
+                            {
+                                lock (gate)
+                                {
+                                    if (responded)
+                                    {
+                                        return;
+                                    }
+
+                                    responded = true;
+                                }
+
+                                _ = Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        await RespondAsync(requestId, action != null ? new { action } : (object)new { }).ConfigureAwait(false);
+                                    }
+                                    catch (Exception error)
+                                    {
+                                        Log("ui.message answer: " + error.Message);
+                                    }
+                                });
+                            }
+
+                            if (!Notices.ShowInfoBar(_serviceProvider, kind, message, actions, Finish))
+                            {
+                                // The shell offered no info-bar host. A notice
+                                // must still not block: the line carries the
+                                // text and the caller gets no action.
+                                Notices.ShowStatus(_serviceProvider, message);
+                                Finish(null);
+                            }
+
                             break;
                         }
                     }
