@@ -10599,7 +10599,8 @@ instead of hidden.**
   its source is unchanged: 73 bytes differ only (PE timestamp, MVID, debug
   directory, embedded PDB path and PDB signature), the IL and the compiled
   menu resource are identical, and the build is not byte-reproducible (no
-  Deterministic or PathMap). Proven on the installed 0.5.27 with no provider
+  Deterministic or PathMap). After D49gm, a version change moves the DLL and
+  pkgdef by design; see D49gm's precision note. Proven on the installed 0.5.27 with no provider
   and the chat closed: the pane opens on the connect card with exactly "1
   selection waiting to be sent.", zero dialogs, the chip held and then
   flushed; after connecting live the composer returns, the chip is visible
@@ -10656,6 +10657,14 @@ one build value, and the same source produces the same DLL.**
   `662a8b74…`) because packaging stamps the container; the DLL is the
   reproducible part. The earlier 73-byte difference — PE timestamp, MVID,
   debug directory and PDB path and signature — is gone.
+- **The DLL and pkgdef still move every release, by design (precision,
+  2026-12-09).** After D49gm the version is generated and inlined into
+  `[InstalledProductRegistration]` and into the pkgdef PID, so both files
+  change whenever the version changes. The 0.5.28 to 0.5.29 DLL difference is
+  74 bytes in seven clusters — the version string, the content-derived MVID
+  and PE hash, and the debug directory — with equal sizes and no IL change.
+  It is not "only the version string", and it is not a reproducibility
+  failure: two builds of the same source still match.
 - **Evidence (2026-12-09).** `8e7cb63`. `Plato.Vs.0.5.28.vsix`,
   **34,046,990 B**, SHA-256
   `1f06946e0b6edc86bbea91b1edbd6e0bfdc890de42e5ae672c09305057170ddd`,
@@ -10665,6 +10674,34 @@ one build value, and the same source produces the same DLL.**
   item, its position at index 1, the connect-card line and zero dialogs are
   unchanged. Suite 29/29. Committed at `8e7cb63`; not pushed; nothing
   released.
+
+## The Quote button explains itself on hover (2026-12-09)
+
+**D49gn — The floating Quote button carries a hover title with the same
+sentence as its accessible name, so a sighted user learns what clicking does
+without a guess.**
+
+- **The button had only an `aria-label`.** The visible label stays "Quote",
+  and the hover line is now "Quote this text in the next message" — the same
+  sentence the screen reader already receives, so both readers are told the
+  same thing.
+- **The words are pinned.** `test/quote-affordance-webview.test.mjs` asserts
+  the title, the `aria-label` and the visible label ("quote affordance words:
+  4 checks").
+- **Evidence (2026-12-09).** `e17408d` (VS Code 0.31.27) and `c8afd3f`
+  (Visual Studio 0.5.29). VS Code suite 35/35; installed 0.5.29 shows the
+  button's title and `aria-label` read from the DOM through CDP, because a
+  native tooltip is not screenshot-able; the menu item is still at index 1
+  and absent without a selection; the connect-card line still appears with
+  no provider and the chat closed, with zero dialogs. Artifacts:
+  `plato-0.31.27.vsix`, **792,511 B**, SHA-256
+  `75d6dcc24bfac79fefd3fdedb12bf9b2f8c11458e3dd32859145dfd43f93cb3a`;
+  `Plato.Vs.0.5.29.vsix`, **34,047,054 B**, SHA-256
+  `01d38b2814b13b01944dd882300d511c56923af08f7085a18935ab45863781e8`,
+  staged at `plato-artifacts/vs-0.5.29/`; sidecar `4973e340…` → `ab117613…`,
+  DLL `e6184cbc…` → `2b47448c…`, pkgdef `f79b869e…` → `8d6989de…`. The DLL
+  and pkgdef move by design (D49gm's precision note). Committed at
+  `e17408d` and `c8afd3f`; not pushed; nothing released.
 
 ## New Chat clears every staged chip (2026-12-07)
 
