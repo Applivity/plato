@@ -3043,7 +3043,13 @@ class ChatHost {
           // body. The row keeps the expanded text as what the model read, and
           // the typed line as what the transcript shows (S-C5, S-F).
           const invocation = await this.typedSkillInvocation(m.text);
-          if (invocation.kind === 'refused') return;
+          if (invocation.kind === 'refused') {
+            // 2026-12-09: the notice or error above says why; the refusal
+            // unlocks the composer and hands the draft back. Before this a
+            // notice-only refusal left the composer dead.
+            this.send('refused');
+            return;
+          }
           // 2026-12-07: the rows keep the person's words and the quotes apart,
           // so the transcript can draw one bubble with an inset quote. The
           // model still reads the plain "> " block.
@@ -8160,6 +8166,40 @@ class ChatHost {
     this.drainInbound();
   }
 
+  /**
+   * 2026-12-09: a send that ends before a run starts.
+   *
+   * The send consumed the staging when the page posted it, so a refusal puts
+   * it back where it was: the person's next send carries the same files,
+   * selections and images. The row type lets a real failure stay an error; the
+   * `refused` message is what unlocks the page and restores the draft — it is
+   * sent for every kind, because in all of them nothing ran.
+   */
+  private refuseSend(
+    ctx: RunCtx,
+    message: string,
+    kind: 'notice' | 'error' = 'notice',
+  ): void {
+    this.restoreStaged(ctx);
+    this.send(kind, message);
+    this.send('refused');
+  }
+
+  private restoreStaged(ctx: RunCtx): void {
+    if (ctx.attach !== undefined && ctx.attach.length > 0) {
+      this.pendingAttachments.unshift(...ctx.attach);
+    }
+    if (ctx.selections !== undefined && ctx.selections.length > 0) {
+      this.pendingSelections.unshift(...ctx.selections);
+    }
+    if (ctx.images !== undefined && ctx.images.length > 0) {
+      this.pendingImages.unshift(...ctx.images);
+    }
+    if (ctx.pdfs !== undefined && ctx.pdfs.length > 0) {
+      this.pendingPdfs.unshift(...ctx.pdfs);
+    }
+  }
+
   private async run(task: string, ctx: RunCtx = {}): Promise<void> {
     // D49bm: a control pressed while the host was still preparing. Cancel is
     // checked FIRST and means the run never starts — the user asked it to stop,
@@ -8175,9 +8215,11 @@ class ChatHost {
     if (!root) {
       // 2026-12-09: no folder is a notice, not a failure; the sentence names
       // the action that fixes it. The two hosts word the instruction to match
-      // their own menus.
-      this.send(
-        'notice',
+      // their own menus. The send is REFUSED, so the page unlocks and the text
+      // and chips come back — an error row used to do that unlocking, and a
+      // bare notice left the composer dead.
+      this.refuseSend(
+        ctx,
         noFolderNotice(this.opts.capabilities.host ?? 'vscode', 'send your message again'),
       );
       return;
@@ -8185,7 +8227,7 @@ class ChatHost {
     // D43: nothing to run until a provider is connected. The webview
     // hides the composer entirely in this state; guard direct sends.
     if (readConnections().length === 0) {
-      this.send('error', 'Connect a provider first — open Settings → Providers.');
+      this.refuseSend(ctx, 'Connect a provider first — open Settings → Providers.');
       return;
     }
     // Orchestration (D32): the SETTING decides the mode, never file presence.
@@ -8201,11 +8243,12 @@ class ChatHost {
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'error';
       if (orchestration === 'academy') {
-        this.send(
-          'error',
+        this.refuseSend(
+          ctx,
           e instanceof TeamConfigError
             ? msg
             : `ACADEMY.yaml could not be read — ${msg}`,
+          'error',
         );
         return;
       }
@@ -8213,9 +8256,10 @@ class ChatHost {
       // (D45a-4: ACADEMY.yaml is only surfaced in Academy mode).
     }
     if (team === null && orchestration === 'academy') {
-      this.send(
-        'error',
+      this.refuseSend(
+        ctx,
         'Academy mode needs ~/.plato/ACADEMY.yaml — build a council in Settings → Orchestration → Academy (edits create the file), or switch to Solo/Duo.',
+        'error',
       );
       return;
     }
@@ -8255,11 +8299,12 @@ class ChatHost {
       ? readConnections().find((c) => c.id === parts.connectionId) ?? null
       : null;
     if (!conn) {
-      this.send(
-        'error',
+      this.refuseSend(
+        ctx,
         `Unknown connection in "${ref}". Configured: ${readConnections()
           .map((c) => c.id)
           .join(', ')}.`,
+        'error',
       );
       return;
     }
@@ -8277,6 +8322,10 @@ class ChatHost {
       if (set === 'Set API Key') {
         await vscode.commands.executeCommand('plato.setApiKey', conn.id);
       }
+      // 2026-12-09: the prompt is the row; the refusal unlocks the composer and
+      // gives the draft back, as every send that ends before a run does.
+      this.restoreStaged(ctx);
+      this.send('refused');
       return;
     }
     // D49t: make sure the connection's model metadata exists BEFORE the run

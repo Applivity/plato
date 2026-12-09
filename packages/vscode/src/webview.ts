@@ -2067,6 +2067,9 @@ export function chatHtml(
   // D49ak: edit replaced act as the default — it is the middle mode.
   let mode = 'edit';
   let busy = false;
+  // 2026-12-09: what the composer held when a send was posted. A refused send
+  // (no folder, no provider, a skill refusal) puts this back — nothing ran.
+  let refusedSnapshot = null;
   let streaming = false;
   let runT0 = 0;
   // True while the run is parked. The pause owns the status line: a streamed
@@ -6156,6 +6159,14 @@ export function chatHtml(
     // plain block; the text field is the person's own words only.
     const text = raw.trim();
     const quotes = quoteData();
+    // 2026-12-09: keep what this send is about to clear. A refusal arrives
+    // before any run starts and restores exactly this.
+    refusedSnapshot = {
+      text: text,
+      chips: Array.from(attachRow.children),
+      quotes: Array.from(quoteRow.children),
+      pendingQuotes: pendingQuotes.slice(),
+    };
     // Attachments (2026-11-30): the chips on screen are the message's marker.
     // The host is authoritative for what was read; this is only the label.
     const carried = [];
@@ -6808,8 +6819,34 @@ export function chatHtml(
         if (sent.toId) { row.title = 'Session ' + String(sent.toId); }
         break;
       }
+      case 'refused': {
+        // 2026-12-09: the send ended before a run started. The notice row the
+        // host sent says why; this unlocks the composer exactly as a finished
+        // run does, but with no done card and no run-end time, and puts back
+        // the draft and the chips the send cleared.
+        const snap = refusedSnapshot;
+        refusedSnapshot = null;
+        finish();
+        chipOff();
+        runT0 = 0;
+        if (snap !== null) {
+          q.value = snap.text;
+          attachRow.textContent = '';
+          for (const chip of snap.chips) { attachRow.appendChild(chip); }
+          attachRow.hidden = snap.chips.length === 0;
+          paintAttachLimits();
+          pendingQuotes = snap.pendingQuotes;
+          quoteRow.textContent = '';
+          for (const chip of snap.quotes) { quoteRow.appendChild(chip); }
+          quoteRow.hidden = snap.quotes.length === 0;
+          paintFooter();
+          q.focus();
+        }
+        break;
+      }
       case 'done': {
         flushToolBuffer();
+        refusedSnapshot = null;
         finish();
         const i = m.text || {};
         const line = '\u2713 done in ' + (i.secs ?? '?') + 's \u00b7 '
@@ -6825,6 +6862,7 @@ export function chatHtml(
       }
       case 'error':
         flushToolBuffer();
+        refusedSnapshot = null;
         finish();
         chipOff();
         runT0 = 0;
