@@ -10429,7 +10429,8 @@ record keeps the parts apart, and the model's view does not change.**
 **D49gk — The Visual Studio "Plato: Add to Chat" entry shipped in the
 Extensions menu in 0.5.24, because the editor right-click entry was open. In
 0.5.25 it moves to the editor's own popup, and the reason it was invisible on
-a fresh start is fixed (amendment, 2026-12-09).**
+a fresh start is fixed. In 0.5.26 it gains a section under Chat (amendments,
+2026-12-09).**
 
 - **The Extensions menu is where VS 2026 renders extension commands.** The
   button is parented under `guidSHLMainMenu` / `IDG_VS_MM_TOOLSADDINS`; Visual
@@ -10500,13 +10501,37 @@ a fresh start is fixed (amendment, 2026-12-09).**
   `fdddbf45…` are byte-identical to 0.5.24; the DLL is `6e3b6067…`
   (114,176 B); the pkgdef gained the two `AutoLoadPackages` keys
   (`adfc4e64…`, `f1536ef8…`); every other file is identical, including the
-  sidecar LICENSE. **Uncertain:** the proven popup was opened by a posted
-  application-menu key after UIA focus, not a mouse right-click, because
-  input injection and screen capture are refused on the disconnected test
-  desktop. Committed at `a659423`; not pushed; nothing released.
+  sidecar LICENSE. **Uncertain at the time:** the proven popup was opened by
+  a posted application-menu key after UIA focus, not a mouse right-click,
+  because input injection and screen capture are refused on the disconnected
+  test desktop. **Closed 2026-12-09:** the founder's own screenshot shows a
+  mouse right-click with the item present, so the uncertainty no longer
+  applies. Committed at `a659423`.
 - **Open observation, not fixed (2026-12-09).** `[InstalledProductRegistration]`
   in `PlatoPackage.cs` still reads 0.5.3, so the Visual Studio About box shows
   an old version.
+- **The section sits under Chat (2026-12-09, `96e3518`).** A VSCT button
+  cannot be parented to a menu root — the shell drops it — but a group can. A
+  probe build placed four inert sections into the real popup: a group under
+  `IDM_VS_CTXT_CODEWIN` at priority 0x0001 lands at index 1, directly below
+  GitHub Copilot's Chat and above Quick Actions; 0x0100 lands after Rename;
+  0x0200 lands before Breakpoint; a group placed into
+  `IDG_VS_CODEWIN_LANGUAGE` did not surface. The product form is Group
+  `grpPlatoMenu` (parent `IDM_VS_CTXT_CODEWIN`, priority 0x0001) holding the
+  Add to Chat button; its Parent and Priority are the one place the position
+  lives, and the flags and the selection-driven `QueryStatus` handler are
+  unchanged. Proven on the installed 0.5.26: the first popup after start
+  shows Chat, Plato: Add to Chat, Quick Actions; the item is present with a
+  selection and absent without; a click stages `Sample.cs:3-8 (6 lines)` and
+  the stub model answers. The artifact is `Plato.Vs.0.5.26.vsix`,
+  **34,043,395 B**, SHA-256
+  `ce231805d5b3985f07abf151add4f3dabb0993fd2e40cec1c722d854bc3fff66`.
+  **Separator evidence:** menu separators cannot be read through UI
+  Automation, and the test desktop is disconnected, so the section's separator
+  is evidenced by the group form and the item order.
+- **The founder's report is closed (2026-12-09).** He confirmed with his own
+  screenshot that a mouse right-click shows "Plato: Add to Chat"; the
+  posted-key uncertainty from 0.5.25 is no longer open.
 - **Evidence (2026-12-08).** In the live window the Extensions menu shows
   "Plato: Add to Chat" with a selection and not without; clicking stages
   `Sample.cs:3-7 (5 lines)` and the model answers `FINAL CHIP OK`. The Answer
@@ -10530,6 +10555,63 @@ a fresh start is fixed (amendment, 2026-12-09).**
   `d6a0fbab…`. `main` and the three tags are pushed. The two Marketplaces
   remain the founder's uploads and are not yet done; both packages are staged
   at `plato-artifacts/marketplace-2026-12-08/` with a README.
+
+## Add to Chat reaches the chat you used last, and a waiting chip is visible (2026-12-09)
+
+**D49gl — A window-level Add to Chat targets the surface the person last
+worked in, and when no provider is configured the staged chip is announced
+instead of hidden.**
+
+- **The activity-bar chat could never receive the chip.** The command chose
+  from the editor tabs only, so with just the side chat open it opened a new
+  tab and left the visible chat empty. A window-level command now targets the
+  surface the person last worked in; a page message is the proof of use, and
+  focus is only a tie-break. The side chat is a full member of the set. No tab
+  opens while any Plato surface is open. Opening a chat is the person's own
+  act and counts as use; a window-start restore does not come through that
+  path and stays unused; opening a chat and Open Chat stamp the surface they
+  bring forward, so a chat just opened receives the next Add to Chat.
+- **With no provider, the chip was invisible.** The panel hides the composer
+  and the transcript and shows the connect card, so the command looked like
+  nothing happened, and the chip silently rode the first message sent after
+  connecting. VS Code now shows one non-modal toast with Open Providers.
+  Visual Studio cannot use that channel: its information message is a modal
+  dialog (`SidecarHost.cs` → `MessageWindow.Show` → `ShowDialog`). It draws a
+  line on the connect card instead, counted from the staged chips — "1
+  selection waiting to be sent." for one — cleared on connect. The line
+  follows the chips, so a chip held on a cold page still draws it after the
+  flush.
+- **Observed, not changed.** With two Visual Studio panes the chip goes to
+  the pane last interacted with, proven both directions. With no provider the
+  Send control is hidden and quoting is unreachable, because the transcript
+  is hidden, archived rows included.
+- **Evidence (2026-12-09).** `b5adc4a`. VS Code 0.31.26: suite 34/34 (the
+  lane's run; the Docs lane re-ran 34/34 after one first pass reported a
+  single failure that did not reproduce); installed proofs 4/4 — targeting,
+  no-surface, and the no-provider flow with the send carrying the excerpt.
+  `plato-0.31.26.vsix`, **792,503 B**, SHA-256
+  `8916d37855c1ad2aaef34972a5fd0819fc1e753e2092417d684166f3c1859293`.
+  Visual Studio 0.5.27 carries the shared fix: `Plato.Vs.0.5.27.vsix`,
+  **34,045,352 B**, SHA-256
+  `620ad8b8090f0d342a523907d554add9f2c54580c4bcd77f84727968dcafab97`; the
+  sidecar moves `e7f28587…` → `db6880f0…`, and `node.exe`, the LICENSE and
+  the pkgdef are unchanged. The DLL moved `9c799ed9…` → `e2c89e0c…` although
+  its source is unchanged: 73 bytes differ only (PE timestamp, MVID, debug
+  directory, embedded PDB path and PDB signature), the IL and the compiled
+  menu resource are identical, and the build is not byte-reproducible (no
+  Deterministic or PathMap). Proven on the installed 0.5.27 with no provider
+  and the chat closed: the pane opens on the connect card with exactly "1
+  selection waiting to be sent.", zero dialogs, the chip held and then
+  flushed; after connecting live the composer returns, the chip is visible
+  and the line is gone; the menu item is still at index 1 and absent without
+  a selection. Committed at `96e3518` and `b5adc4a`; not pushed; nothing
+  released.
+- **Open observations (2026-12-09), not fixed.** Every informational message
+  in the Visual Studio shell is modal today (`MessageWindow.Show` →
+  `ShowDialog`); the About box still reads 0.5.3 from
+  `InstalledProductRegistration`; the Visual Studio build is not
+  byte-reproducible; and menu separators cannot be read through UI
+  Automation, with the test desktop disconnected.
 
 ## New Chat clears every staged chip (2026-12-07)
 
