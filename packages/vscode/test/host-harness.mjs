@@ -165,6 +165,18 @@ export const posts = [];
 export const stamps = [];
 const waiters = [];
 
+/**
+ * Every UI request the shim made (2026-12-09). `showInformationMessage` and
+ * friends travel as `ui.message`; a test reads them to prove a notice was
+ * shown, what it said, and which actions it offered.
+ */
+export const requests = [];
+/** The action a test wants the next `ui.message` to resolve with. */
+let messageAction;
+export function answerNextMessage(action) {
+  messageAction = action;
+}
+
 const transport = {
   setHtml() {},
   post(message) {
@@ -179,7 +191,13 @@ const transport = {
   },
   reveal() {},
   disposed() {},
-  async request() {
+  async request(method, params) {
+    requests.push({ method, params });
+    if (method === 'ui.message' && messageAction !== undefined) {
+      const action = messageAction;
+      messageAction = undefined;
+      return { action };
+    }
     return undefined;
   },
 };
@@ -243,12 +261,13 @@ export async function startHost(options = {}) {
   const host = start({
     root: ROOT,
     stateDir: STATE,
-    settings,
+    // 2026-12-09: a test that proves the no-provider path starts with none.
+    settings: options.settings ?? settings,
     secrets: { 'plato.providers.stub.apiKey': 'test-key' },
     transport,
   });
   await host.execute('plato.openChat');
-  if (typeof options.beforeReady === 'function') await options.beforeReady(from);
+  if (typeof options.beforeReady === 'function') await options.beforeReady(from, host);
   host.receive({ type: 'ready' });
   await waitPost((m) => m.type === 'restore', 'restore', from);
   return host;

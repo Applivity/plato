@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { posts, startHost, stub } from './host-harness.mjs';
+import { posts, requests, startHost, stub } from './host-harness.mjs';
 
 try {
 const host = await startHost();
@@ -22,6 +22,30 @@ assert.equal(
   'no chip is posted without a selection',
 );
 
+// 2026-12-09: with a provider configured, staging is silent. The no-provider
+// line belongs to the other state only; here the composer is on screen and
+// the chip speaks for itself.
+host.setSelection({
+  path: '/tmp/plato-selection/README.md',
+  startLine: 1,
+  endLine: 1,
+  startCharacter: 0,
+  endCharacter: 12,
+  body: 'staged lines',
+});
+const reqBefore = requests.length;
+const postBefore = posts.length;
+await host.execute('plato.addSelectionToChat');
+assert.ok(
+  posts.slice(postBefore).some((m) => m.type === 'attach-selection'),
+  'the selection is staged when a provider exists',
+);
+assert.equal(
+  requests.slice(reqBefore).some((r) => r.method === 'ui.message'),
+  false,
+  'and no notice is shown',
+);
+
 // A stray removal for an id that was never staged is inert.
 host.receive({ type: 'selection-remove', id: 'never-staged' });
 
@@ -32,7 +56,7 @@ assert.ok(
   'the host still restores a conversation after the command and a stray removal',
 );
 
-console.log('selection command host: 3 checks passed');
+console.log('selection command host: 5 checks passed');
 } finally {
   // The harness's scripted model keeps the event loop alive; its own tests
   // kill it the same way so the file can exit.

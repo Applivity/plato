@@ -268,6 +268,7 @@ import {
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { chooseSurface } from './targeting';
 
 const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
 
@@ -536,8 +537,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
     panel: ChatSurface;
     host: ChatHost;
     lastFocusedAt: number;
+    /**
+     * 2026-12-09: when the page last posted a message for this surface. That
+     * is proof the person did something here, so it outranks focus when the
+     * window decides which surface a command targets.
+     */
+    usedAt: number;
   }
   const tabs = new Map<string, OpenTab>();
+  /**
+   * 2026-12-09: the activity-bar chat, when its view has resolved. It is not
+   * in `tabs` (it is not a tab and not in the stored index), but it IS a
+   * target: "the last surface the person worked in" includes it.
+   */
+  let sideEntry: OpenTab | undefined;
   // A closed tab stays in the stored index until its archive lands. This set
   // keeps `openTab` from adopting it back during that window.
   const closing = new Set<string>();
@@ -557,20 +570,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
   };
 
   /**
-   * The command target: the active panel, else the last one focused, else the
-   * most recently used remaining tab. Closing a tab removes it from the map
-   * before this can see it, so a disposed panel is never returned.
+   * The command target: the surface the person last worked in — a page
+   * message is that proof — with focus as the tie-break. The activity-bar
+   * chat is in the set, so a command never opens a new tab while one surface
+   * is already open. When nothing is open, the caller opens a tab.
    */
-  const activeTab = (): OpenTab | undefined => {
-    for (const t of tabs.values()) {
-      if (t.panel.active) return t;
-    }
-    if (lastActiveTabId !== null) {
-      const remembered = tabs.get(lastActiveTabId);
-      if (remembered !== undefined) return remembered;
-    }
-    return mostRecent();
-  };
+  const activeTab = (): OpenTab | undefined =>
+    chooseSurface(
+      sideEntry === undefined
+        ? [...tabs.values()]
+        : [...tabs.values(), sideEntry],
+    );
 
   const newTabId = (): string =>
     `t-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -654,20 +664,31 @@ export function activate(ctx: vscode.ExtensionContext): void {
       panel: surface,
       host,
       lastFocusedAt: Date.now(),
+      usedAt: 0,
     };
     if (opts.indexed) {
       tabs.set(tabId, entry);
       lastActiveTabId = tabId;
-      surface.onActive(() => {
-        lastActiveTabId = tabId;
-        entry.lastFocusedAt = Date.now();
-      });
+    } else {
+      sideEntry = entry;
     }
+    // Focus is the tie-break for targeting, so every surface records it.
+    surface.onActive(() => {
+      entry.lastFocusedAt = Date.now();
+      if (opts.indexed) lastActiveTabId = tabId;
+    });
+    // 2026-12-09: a page message is proof the person worked in this surface.
+    // The load handshake (`ready`) is excluded: it fires from the page being
+    // built, not from anyone using it.
+    host.onPageMessage = () => {
+      entry.usedAt = Date.now();
+    };
     // The fix that makes closing safe for every chat: this listener belongs to
     // THIS surface, so its host always cancels, awaits and archives its own
     // conversation (D41 + D49bn).
     surface.onDispose(() => {
       if (!opts.indexed) {
+        if (sideEntry === entry) sideEntry = undefined;
         // The activity-bar chat's own store — log, title and mode — stays put,
         // so the view that replaces this one continues the conversation.
         return host.dispose();
@@ -714,6 +735,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (tabId !== undefined) {
       const existing = tabs.get(tabId);
       if (existing !== undefined) {
+        // 2026-12-09: opening a chat is the person's own act, so it counts as
+        // use. Restoration never comes through here (the serializer attaches
+        // directly), which is what keeps a window-start restore unused.
+        existing.usedAt = Date.now();
         existing.panel.reveal();
         return existing;
       }
@@ -758,10 +783,15 @@ export function activate(ctx: vscode.ExtensionContext): void {
         ],
       },
     );
-    return attach(tabSurface(panel), tabId ?? newTabId(), {
+    const opened = await attach(tabSurface(panel), tabId ?? newTabId(), {
       indexed: true,
       caps,
     });
+    // 2026-12-09: "New Chat" and "Open Chat" that has to make the chat are
+    // the person opening a conversation; a chat they just opened must be the
+    // command target before anything is typed in it.
+    opened.usedAt = Date.now();
+    return opened;
   }
 
   setTimeout(reclaimDeadProjects, 0);
@@ -938,11 +968,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
       });
     }),
     vscode.commands.registerCommand('plato.openChat', async () => {
-      // Command targeting: the active tab, else the last focused, else the
-      // most recent; with nothing open, an indexed conversation is adopted
-      // before a blank one is made.
+      // Command targeting: the surface the person last worked in; with
+      // nothing open, an indexed conversation is adopted before a blank one is
+      // made. Asking for the chat counts as use, so the next Add to Chat lands
+      // in the chat this command just brought forward.
       const t = activeTab();
       if (t !== undefined) {
+        t.usedAt = Date.now();
         t.panel.reveal();
         return;
       }
@@ -1985,6 +2017,12 @@ class ChatHost {
   /** D44a: root-relative paths awaiting send; host-authoritative. */
   private pendingAttachments: string[] = [];
   /**
+   * 2026-12-09: called on every page message except the load handshake. The
+   * window uses it to tell which surface the person last worked in; a page
+   * message is proof of use, where focus alone is not.
+   */
+  onPageMessage: (() => void) | null = null;
+  /**
    * 2026-12-07: editor selections awaiting send, with their captured text.
    * Kept apart from whole-file paths because a selection has a range and a
    * snapshot, and because two selections may name the same file.
@@ -2083,6 +2121,9 @@ class ChatHost {
     this.applyPanelTitle();
     this.panel.webview.onDidReceiveMessage(
       async (m: { type?: string; [k: string]: unknown }) => {
+        // 2026-12-09: the window's targeting signal. Anything the page posts
+        // after its load handshake means the person did something here.
+        if (m.type !== 'ready') this.onPageMessage?.();
         if (m.type === 'mode' && typeof m.value === 'string') {
           // D49bj validated the STORED value because it comes off disk. This
           // message is the other boundary that reaches the permission table, and
@@ -2291,6 +2332,12 @@ class ChatHost {
         if (m.type === 'openSettings') {
           this.ensureHomeWatch();
           void this.sendSettings(undefined, true);
+          return;
+        }
+        // 2026-12-09: a quote is staged in the page, so the page says when one
+        // was added with no provider configured; the line itself is the host's.
+        if (m.type === 'no-provider-quote') {
+          this.noticeStagedWithoutProvider('quote');
           return;
         }
         if (m.type === 'openHistory') {
@@ -3106,9 +3153,14 @@ class ChatHost {
           this.postSkillHooks();
           // 2026-12-07: chips held while the page was loading go out now —
           // after the restore and the ready-time cards, so nothing erases them.
-          for (const held of this.heldChipPosts.splice(0)) {
+          const flushed = this.heldChipPosts.splice(0);
+          for (const held of flushed) {
             void panel.webview.postMessage(held);
           }
+          // 2026-12-09: the chunk above is the first moment a held chip is in
+          // the page's DOM. The Visual Studio line follows the chips, so the
+          // request is repeated now that they are visible.
+          if (flushed.length > 0) this.requestStagedNote();
           // Opening the chat is the other moment a stored list can be missing
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
@@ -3472,8 +3524,59 @@ class ChatHost {
     // The command can open the chat from closed: the page is not listening
     // yet, and the restore would erase a chip drawn before it. Hold the chip
     // and flush it on ready.
-    if (holdChipPost(this.heldChipPosts, this.pageReady, chip)) return;
-    void this.panel.webview.postMessage(chip);
+    if (!holdChipPost(this.heldChipPosts, this.pageReady, chip)) {
+      void this.panel.webview.postMessage(chip);
+    }
+    this.noticeStagedWithoutProvider('selection');
+  }
+
+  /**
+   * 2026-12-09: with no provider configured the page hides the composer, so a
+   * staged selection or quote would otherwise look like nothing happened.
+   *
+   * The two hosts take different channels, because their information message
+   * is not the same thing: in VS Code it is a non-modal toast; in Visual
+   * Studio the shell renders it as a MODAL dialog, which is the kind of
+   * interruption the founder rejected for informational moments. That host
+   * gets a line on the connect card instead — the page draws it from the
+   * shared source, next to the button that opens Providers.
+   */
+  private noticeStagedWithoutProvider(kind: 'selection' | 'quote'): void {
+    if (readConnections().length > 0) return;
+    if (this.opts.capabilities.host === 'vs') {
+      this.requestStagedNote();
+      return;
+    }
+    const what = kind === 'quote' ? 'Quote' : 'Selection';
+    void vscode.window
+      .showInformationMessage(
+        what + ' added to your next message. Connect a provider to send it.',
+        'Open Providers',
+      )
+      .then((pick) => {
+        if (pick !== 'Open Providers') return;
+        this.panel.reveal();
+        this.ensureHomeWatch();
+        void this.sendSettings(undefined, true);
+      });
+  }
+
+  /**
+   * 2026-12-09: ask the page to draw the staged-items line, but only when the
+   * line would be true. A chip held while the page loaded is not in its DOM
+   * yet, so the request is repeated after the held-chip flush — otherwise the
+   * cold-open case (the chat is created by this very command) shows nothing.
+   */
+  private requestStagedNote(): void {
+    if (this.opts.capabilities.host !== 'vs') return;
+    if (readConnections().length > 0) return;
+    const waiting =
+      this.pendingSelections.length +
+      this.pendingAttachments.length +
+      this.pendingImages.length +
+      this.pendingPdfs.length;
+    if (waiting === 0) return;
+    void this.panel.webview.postMessage({ type: 'staged-waiting' });
   }
 
   private send(type: string, text?: unknown, meta?: Record<string, unknown>): void {

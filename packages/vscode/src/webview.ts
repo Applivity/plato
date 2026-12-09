@@ -228,6 +228,10 @@ export function chatHtml(
   .empty-card p { margin:0 0 16px; font-size:12px; line-height:1.6;
                   color:var(--pl-muted); }
   #emptyCta { font-size:12.5px; }
+  /* 2026-12-09: the staged-items line under the connect card. Quiet state,
+     not a second headline: the card's own sentence stays the instruction. */
+  .empty-card .staged-note { margin:8px 0 0; font-size:11.5px;
+                             line-height:1.5; color:var(--pl-muted); }
   /* D45a-2: the empty state can stack a second card (project rules) under
      the connect-provider card. */
   #emptyState { flex-direction:column; gap:14px; }
@@ -2305,6 +2309,17 @@ export function chatHtml(
     if (footer) { footer.hidden = !has; }
     if (empty) { empty.hidden = has; }
     if (logEl) { logEl.hidden = !has; }
+    // 2026-12-09: the staged-items line belongs to the no-provider card; once a
+    // provider is connected the chips are back in the composer and the line
+    // would only repeat them.
+    if (has) {
+      const note = document.getElementById('stagedNote');
+      if (note) { note.remove(); }
+    } else if (stagedNoteWanted) {
+      // 2026-12-09: the card is the line's home; drawing it here keeps the
+      // note true when the empty state appears after the staging.
+      showStagedNote();
+    }
     if (!has && modelLabel) { modelLabel.textContent = 'connect a provider'; }
     // Reconnect: the models payload already refreshed the label; only
     // fall back to the last known selection label if it exists.
@@ -2320,6 +2335,40 @@ export function chatHtml(
       vsapi.postMessage({ type: 'proj-files' });
     }
     updateWelcome();
+  }
+
+  // 2026-12-09: a staged selection or quote with no provider configured. The
+  // host sends this when its information channel would be a blocking dialog
+  // (Visual Studio); the line sits on the connect card, beside the button that
+  // goes to Providers. VS Code shows a toast instead and never sends this.
+  //
+  // Once the host has asked for it, the line follows the CHIPS, not the event:
+  // a chip held while the page loaded is flushed later, so the note is
+  // recomputed when a chip arrives, leaves, or the card is shown.
+  let stagedNoteWanted = false;
+  function showStagedNote() {
+    const card = document.querySelector('#emptyState .empty-card');
+    if (!card) { return; }
+    const sel = attachRow
+      ? [...attachRow.querySelectorAll('.attach-chip')]
+          .filter((c) => c.dataset.kind === 'selection').length
+      : 0;
+    const quo = quoteRow ? quoteRow.querySelectorAll('.attach-chip').length : 0;
+    const parts = [];
+    if (sel > 0) { parts.push(sel + (sel === 1 ? ' selection' : ' selections')); }
+    if (quo > 0) { parts.push(quo + (quo === 1 ? ' quote' : ' quotes')); }
+    let note = document.getElementById('stagedNote');
+    if (parts.length === 0) {
+      if (note) { note.remove(); }
+      return;
+    }
+    if (!note) {
+      note = document.createElement('p');
+      note.id = 'stagedNote';
+      note.className = 'staged-note';
+      card.appendChild(note);
+    }
+    note.textContent = parts.join(' and ') + ' waiting to be sent.';
   }
 
   // D39: modes live in a popover (#modePicker) anchored under
@@ -5194,6 +5243,11 @@ export function chatHtml(
         at: pick.at,
       });
       addQuoteChip(pendingQuotes[pendingQuotes.length - 1]);
+      // 2026-12-09: with no provider the composer is hidden, so the host says
+      // in one line that the quote is staged. The page only reports the event.
+      if (!hasConnections) {
+        vsapi.postMessage({ type: 'no-provider-quote' });
+      }
       const q = document.getElementById('q');
       if (q) q.focus();
     });
@@ -5280,11 +5334,15 @@ export function chatHtml(
       pendingQuotes = pendingQuotes.filter((q) => q.id !== pick.id);
       if (chip.parentNode) chip.parentNode.removeChild(chip);
       if (!quoteRow.hasChildNodes()) quoteRow.hidden = true;
+      if (!hasConnections && stagedNoteWanted) { showStagedNote(); }
     });
     chip.appendChild(name);
     chip.appendChild(x);
     quoteRow.appendChild(chip);
     quoteRow.hidden = false;
+    // 2026-12-09: the Visual Studio line follows the chips; a quote can arrive
+    // after the host asked for it.
+    if (!hasConnections && stagedNoteWanted) { showStagedNote(); }
   }
 
   function clearQuoteChips() {
@@ -5338,6 +5396,7 @@ export function chatHtml(
       if (chip.parentNode) chip.parentNode.removeChild(chip);
       if (!attachRow.hasChildNodes()) attachRow.hidden = true;
       paintAttachLimits();
+      if (!hasConnections && stagedNoteWanted) { showStagedNote(); }
       vsapi.postMessage({ type: 'selection-remove', id: id });
     });
     chip.appendChild(name);
@@ -5345,6 +5404,9 @@ export function chatHtml(
     attachRow.appendChild(chip);
     attachRow.hidden = false;
     paintAttachLimits();
+    // 2026-12-09: a held chip is flushed after the page is ready, which is
+    // after the host's first request; the line is recomputed from the chips.
+    if (!hasConnections && stagedNoteWanted) { showStagedNote(); }
   }
   const clipBtn = document.getElementById('clip');
   const cmdsBtn = document.getElementById('cmds');
@@ -6343,6 +6405,10 @@ export function chatHtml(
         });
         break;
       }
+      // 2026-12-09: the Visual Studio host's non-modal channel for a staging
+      // with no provider. Redrawn from the actual chips, so it counts what is
+      // really waiting rather than how many times the host said so.
+      case 'staged-waiting': stagedNoteWanted = true; showStagedNote(); break;
       case 'settings':
         // D49u: keep the chat-side connection flag in step with the provider
         // list. It used to be set ONLY by the models/restore payloads, so adding
