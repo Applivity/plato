@@ -131,9 +131,9 @@ import type { ObserverEvent, ObserverSpec } from './team.js';
 import { runHookProcess } from './hooks.js';
 import { platoHome, projectKey, runsDir, type Env } from './paths.js';
 import {
-  DECLINED_LINE,
   buildSkillsPage,
   closeSkillName,
+  declinedLine,
   importedLine,
   offerLines,
   skillLoaderInput,
@@ -960,7 +960,7 @@ export class Session {
         this.append('notice', importedLine(summary));
       } else {
         await declineSource(state.input, { scope: offer.scope, source: offer.source });
-        this.append('notice', DECLINED_LINE);
+        this.append('notice', declinedLine(offer.display));
       }
     } catch (error) {
       this.append('error', `Skills: ${(error as Error).message}`);
@@ -1332,7 +1332,7 @@ export class Session {
         }
         case 'decline':
           await declineSource(input, { scope: action.scope, source: action.source });
-          this.append('notice', DECLINED_LINE);
+          this.append('notice', declinedLine(action.display));
           break;
         case 'update': {
           const changes = await detectSkillChanges(input, state.catalog.skills);

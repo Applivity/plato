@@ -93,6 +93,8 @@ export interface SkillsOffer {
   lines: string[];
   scope: SkillScope;
   source: SkillSourceId;
+  /** The source folder, so the decline sentence can name it. */
+  display: string;
 }
 
 /**
@@ -128,6 +130,7 @@ export function offerLines(catalog: SkillCatalog, offer: SourceView): SkillsOffe
     lines: [heading, body, NOTICE_KEYS, ...(footer === undefined ? [] : [footer])],
     scope: offer.scope,
     source: offer.source,
+    display: offer.display,
   };
 }
 
@@ -167,8 +170,14 @@ function shortRefusal(sentence: string): string {
     .replace(/, which Plato does not run yet$/, '');
 }
 
-/** The sentence after Not now (S-H.4). */
-export const DECLINED_LINE = 'Not now. /skills shows this folder again.';
+/**
+ * The sentence after Not now (S-H.4). It names the source folder the offer was
+ * about; the destination stays in the offer above, so the line still fits one
+ * terminal row at 60 columns.
+ */
+export function declinedLine(sourceDisplay: string): string {
+  return `Not now. /skills can import from ${sourceDisplay} later.`;
+}
 
 /** The `/skills` page's model: dim lines, then selectable actions. */
 export interface SkillsPage {
@@ -179,7 +188,13 @@ export interface SkillsPage {
 
 export type SkillsPageAction =
   | { kind: 'import'; scope: SkillScope; source: SkillSourceId; label: string }
-  | { kind: 'decline'; scope: SkillScope; source: SkillSourceId; label: string }
+  | {
+      kind: 'decline';
+      scope: SkillScope;
+      source: SkillSourceId;
+      display: string;
+      label: string;
+    }
   | { kind: 'update'; scope: SkillScope; source: SkillSourceId; label: string }
   | { kind: 'remove-all'; scope: SkillScope; source: SkillSourceId; label: string }
   | {
@@ -286,6 +301,7 @@ export function buildSkillsPage(
         kind: 'decline',
         scope: source.scope,
         source: source.source,
+        display: source.display,
         label: `Not now — ${source.display}`,
       });
     }

@@ -173,7 +173,7 @@ describe('the skills notice', () => {
     await first.skillsReady;
     await first.answerSkillsOffer('decline');
     expect(first.getSnapshot().rows.map((row) => row.text)).toContain(
-      'Not now. /skills shows this folder again.',
+      'Not now. /skills can import from ~/.claude/skills later.',
     );
     expect(existsSync(join(workspace.env['PLATO_HOME']!, 'skills'))).toBe(false);
 
@@ -1258,6 +1258,31 @@ describe('the /skills page', () => {
     active.cardCancel();
     await page;
     expect(active.getSnapshot().skillRows).toHaveLength(1);
+  });
+
+  it('declines from the page and names the source folder', async () => {
+    const workspace = setup();
+    const active = session(workspace, scripted([{ text: 'ok' }]));
+    await active.skillsReady;
+
+    const page = active.handleCommand('/skills');
+    await waitUntil(() => active.getSnapshot().card?.kind === 'skills', 'the skills page');
+    const card = active.getSnapshot().card;
+    if (card?.kind !== 'skills') return;
+    active.cardMove(card.options.indexOf('Not now — ~/.claude/skills'));
+    active.cardConfirm();
+    await waitUntil(
+      () =>
+        active.getSnapshot().card?.kind === 'skills' &&
+        active
+          .getSnapshot()
+          .rows.some(
+            (row) => row.text === 'Not now. /skills can import from ~/.claude/skills later.',
+          ),
+      'the decline notice and the refreshed page',
+    );
+    active.cardCancel();
+    await page;
   });
 });
 

@@ -243,7 +243,7 @@ async function login(args: readonly string[], context: AuthContext): Promise<num
       // has nobody to read a prompt.
       const question = connectionNeedsKey({ kind, ...(baseUrl === undefined ? {} : { baseUrl }) })
         ? 'API key: '
-        : 'API key (Enter skips this one): ';
+        : 'API key (Enter leaves no key): ';
       key = await readKeyLine(context.input as NodeJS.ReadStream, process.stderr, question);
     }
   } else if (prompter !== undefined) {
