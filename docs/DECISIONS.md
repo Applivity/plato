@@ -10606,12 +10606,65 @@ instead of hidden.**
   and the line is gone; the menu item is still at index 1 and absent without
   a selection. Committed at `96e3518` and `b5adc4a`; not pushed; nothing
   released.
-- **Open observations (2026-12-09), not fixed.** Every informational message
-  in the Visual Studio shell is modal today (`MessageWindow.Show` →
-  `ShowDialog`); the About box still reads 0.5.3 from
-  `InstalledProductRegistration`; the Visual Studio build is not
-  byte-reproducible; and menu separators cannot be read through UI
-  Automation, with the test desktop disconnected.
+- **Open observations (2026-12-09).** Two remain: menu separators cannot be
+  read through UI Automation, with the test desktop disconnected (the founder
+  himself confirmed the mouse right-click and the position); and one VS Code
+  suite run was flaky once and did not reproduce. The other three — blocking
+  informational messages, the hard-coded About version and the
+  non-reproducible build — are fixed in 0.5.28 (D49gm).
+
+## Notices no longer block, the About version comes from the build, and the builds reproduce (2026-12-09)
+
+**D49gm — Visual Studio 0.5.28 fixes the three observations D49gl left open:
+informational messages no longer block, the About version is generated from
+one build value, and the same source produces the same DLL.**
+
+- **Notices no longer block.** Every informational message used to go through
+  `MessageWindow.ShowDialog`. The shim now sends whether a message is a modal
+  confirmation; the host sends a notice with buttons to the shell's
+  main-window info bar (`IVsInfoBarUIFactory` on
+  `VSSPROPID_MainWindowInfoBarHost`) and a pure-text notice to the status bar
+  (new `Native/Notices.cs`). Only the New Chat confirmation keeps its dialog
+  (`{ modal: true }`; the shim passes the flag, and `newchat.test.mjs` expects
+  it). The audit: a status line for setApiKey with no providers and for key
+  stored, Add to Chat's empty selection, non-file, secret deny-list, Office
+  container, text over the limit and too many attachments; an info bar with
+  its button for manageKeys with no providers (Open Settings) and run with no
+  API key (Set API Key).
+- **Proof in the IDE with no provider.** An empty selection, a `.env` secret
+  path and a text file whose first bytes are the ZIP signature each put a line
+  on the status bar with zero dialogs and a DTE call usable immediately; the
+  manage-keys info bar's button invokes and the bar closes. **Honest limit:**
+  UI Automation exposes the bar's button but not its message text in this
+  build. A real `.xlsx` opens in a binary editor, so the Office guard was
+  exercised through the ZIP-signature text file — the same `officeRefusalReason`
+  path.
+- **The About version comes from the build.**
+  `[InstalledProductRegistration]` carried a hard-coded 0.5.3. The version now
+  lives once as `<PlatoVersion>0.5.28</PlatoVersion>` in `Plato.Vs.csproj`; a
+  target generates `ProductVersion.g.cs` with the constant the attribute
+  uses, and a build target fails when `source.extension.vsixmanifest` and
+  `PlatoVersion` disagree. The generated and installed pkgdef both carry
+  `PID="0.5.28"`, the value the About box lists. **Honest limit:** the About
+  dialog could not be captured headlessly — DTE has no About command and the
+  Help > About windows exposed no text; the registration value is the
+  evidence.
+- **Builds reproduce.** `Deterministic=true`, `ContinuousIntegrationBuild=true`,
+  `DebugType=portable` and `PathMap=$(MSBuildProjectDirectory)=/_/project`.
+  Two clean builds in different folders produced the same `Plato.Vs.dll`,
+  `e6184cbc…`. The two VSIX containers still differ (`1f06946e…` versus
+  `662a8b74…`) because packaging stamps the container; the DLL is the
+  reproducible part. The earlier 73-byte difference — PE timestamp, MVID,
+  debug directory and PDB path and signature — is gone.
+- **Evidence (2026-12-09).** `8e7cb63`. `Plato.Vs.0.5.28.vsix`,
+  **34,046,990 B**, SHA-256
+  `1f06946e0b6edc86bbea91b1edbd6e0bfdc890de42e5ae672c09305057170ddd`,
+  staged at `plato-artifacts/vs-0.5.28/`; installed folder `bmthj2kt.wn1`;
+  sidecar `4973e340…`; DLL `e6184cbc…`; pkgdef `f79b869e…`. The file list is
+  the same as 0.5.27; `node.exe` and the LICENSE are unchanged; the menu
+  item, its position at index 1, the connect-card line and zero dialogs are
+  unchanged. Suite 29/29. Committed at `8e7cb63`; not pushed; nothing
+  released.
 
 ## New Chat clears every staged chip (2026-12-07)
 
