@@ -10701,7 +10701,88 @@ without a guess.**
   staged at `plato-artifacts/vs-0.5.29/`; sidecar `4973e340…` → `ab117613…`,
   DLL `e6184cbc…` → `2b47448c…`, pkgdef `f79b869e…` → `8d6989de…`. The DLL
   and pkgdef move by design (D49gm's precision note). Committed at
-  `e17408d` and `c8afd3f`; not pushed; nothing released.
+  `e17408d` and `c8afd3f`; not pushed; nothing released. **Carried forward:**
+  the later builds in the copy round — VS Code 0.31.29 and Visual Studio
+  0.5.32 — carry the same tooltip.
+
+## The copy names its folder, and a missing folder is a notice (2026-12-09)
+
+**D49go — A missing folder is a notice that says what to do, and every line
+about a skill names the copy Plato runs and the source folder it came from.**
+
+- **A missing folder is a notice now, not a refusal.** It reads "Plato works
+  inside a folder. Open one with File → Open Folder, then send your message
+  again."; Visual Studio says "inside a solution or folder". The three attach
+  paths use the same sentence with "attach the file again".
+- **The skills consent footer names both folders.** "Plato runs only the copy
+  in `~/.plato/skills`; the skills in `~/.claude/skills` are never run." The
+  panel's declined line is "Not now. /skills lists `~/.claude/skills` again."
+  The CLI's is "Not now. /skills can import from `~/.claude/skills` later." —
+  it names the source only, to fit one row at 60 columns, because the offer
+  already names the destination.
+- **The CLI key prompt says what Enter does.** "API key (Enter skips this
+  one)" became "Enter leaves no key".
+- **Both audits found no other ambiguous folder reference.**
+- **Visual Studio cannot open the pane without a solution.** The tool window
+  docks as a tab beside Solution Explorer, which does not exist without a
+  solution, so Open Chat returns ok and nothing appears — no pane, no sidecar.
+  The old guard's dialog never appeared either, because the open path never
+  ran. The lane lifted the guard to test and the pane still did not open; it
+  reverted. The no-folder notice is therefore unreachable in that host. The
+  recorded recommendation is a docking fallback for the no-solution case,
+  then empty-root propagation, then state re-initialisation.
+- **Evidence (2026-12-09).** `83342c3` (VS Code 0.31.28), `42b2da2` (CLI
+  0.5.22) and `a741f36` (Visual Studio 0.5.30). VS Code artifact
+  `plato-0.31.28.vsix`, **792,715 B**, SHA-256 `41be940b…`; Visual Studio
+  artifact `Plato.Vs.0.5.30.vsix`, **34,047,357 B**, SHA-256 `51aada44…`; CLI
+  suite 39 files, 514 passed. Not pushed; nothing released.
+
+## Closing a solution clears the folder (2026-12-09)
+
+**D49gp — After a solution closes, the empty root reaches the host, so a send
+or Add to Chat cannot act on the folder that is gone.**
+
+- **The stale root.** `OnSolutionChanged` sent `solution.changed` only for a
+  non-empty root, so after a close the pane kept the old folder and a send or
+  Add to Chat acted on it. Now the empty root is sent, the Visual Studio host
+  passes it through, and the shim clears `workspaceFolders`, so the shared
+  host answers with the no-folder notice.
+- **Proven.** Close then send → notice, no run. Attach → notice. Reopen the
+  same solution twice → file reads work through the new root. Add to Chat
+  still stages a chip without a folder by design (it needs no folder), but a
+  send is refused, and no action on the old root occurs.
+- **Open (recorded).** A different solution in the same pane keeps chat and
+  workspace state under the first solution's key. That is project separation,
+  not file safety.
+- **Evidence (2026-12-09).** `791d8bc` (Visual Studio 0.5.31).
+  `Plato.Vs.0.5.31.vsix`, **34,047,360 B**, SHA-256 `382c5c9c…`. Not pushed;
+  nothing released.
+
+## A refused send returns the draft and unlocks the composer (2026-12-09)
+
+**D49gq — Every send that ends before a run starts is a refusal: the page
+unlocks as a finished run does, and the draft, chips and quote come back.**
+
+- **The regression.** A notice did not clear the page's busy state — an error
+  row had been doing it accidentally — so after the no-folder notice the
+  composer stayed locked, the draft and chips were gone, and the next Enter
+  became "[guide]" to a run that did not exist.
+- **The rule.** Every send that ends before a run starts sends `refused`. The
+  page takes a snapshot at send time and, on refusal, unlocks as a finished
+  run does — no done card, no run-end time — and restores the draft, the chip
+  nodes and the quote state. The host puts back files, selections, images and
+  PDFs. The pre-run exits covered are: no folder, no provider on a direct
+  send, unreadable `ACADEMY.yaml`, unknown connection, the missing-key prompt
+  and typed-skill refusals.
+- **Proven.** In the installed VS Code window and the installed 0.5.32 with a
+  real solution: the notice appears, the draft is back, Send is enabled, there
+  is no done card and no `[guide]`, and a second Enter behaves the same; after
+  reopening the solution the same draft runs to a done card with its restored
+  chip.
+- **Evidence (2026-12-09).** `de979b8` (VS Code 0.31.29) and `791c6b1`
+  (Visual Studio 0.5.32). `plato-0.31.29.vsix`, **793,015 B**, SHA-256
+  `c7204fe2…`; `Plato.Vs.0.5.32.vsix`, **34,048,190 B**, SHA-256 `3db69cb9…`.
+  Not pushed; nothing released.
 
 ## New Chat clears every staged chip (2026-12-07)
 
