@@ -481,11 +481,12 @@ namespace Plato.Vs
         private void OnSolutionChanged()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var root = PlatoPackage.Instance?.Solutions?.GetRoot();
-            if (!string.IsNullOrEmpty(root))
-            {
-                _ = _sidecar.RequestAsync("solution.changed", new { root }, TimeSpan.FromSeconds(10));
-            }
+            // 2026-12-09: the empty root is sent too. It used to be skipped,
+            // so after a solution closed the sidecar kept the old folder and
+            // a send or an Add to Chat still acted on it. The shared host now
+            // treats an empty root as no folder and answers with its notice.
+            var root = PlatoPackage.Instance?.Solutions?.GetRoot() ?? string.Empty;
+            _ = _sidecar.RequestAsync("solution.changed", new { root }, TimeSpan.FromSeconds(10));
         }
 
         private void OnPanelDisposed()

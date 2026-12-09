@@ -1465,6 +1465,13 @@ export function __configure(next: ShimConfig): void {
 
 /** The Visual Studio solution/folder changed (solution.changed). */
 export function __setRoot(root: string): void {
+  // 2026-12-09: an empty root means no solution or folder is open. The shared
+  // host reads workspaceFolders to decide whether a folder-dependent action
+  // can run; clearing it makes the missing-folder notice the answer.
+  if (root.length === 0) {
+    workspace.workspaceFolders = [];
+    return;
+  }
   workspace.workspaceFolders = [
     {
       uri: Uri.file(root),

@@ -294,7 +294,11 @@ async function handleRequest(message: {
       }
       case 'solution.changed': {
         const root = params['root'];
-        if (typeof root === 'string' && root.length > 0) {
+        if (typeof root === 'string') {
+          // 2026-12-09: an empty root is no folder. The shim clears its
+          // workspace folders, so the shared host answers a send or an attach
+          // with the missing-folder notice instead of acting on a closed
+          // solution's folder.
           __setRoot(root);
         }
         result = { ok: true };
