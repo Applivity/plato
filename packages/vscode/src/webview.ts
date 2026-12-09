@@ -5222,6 +5222,9 @@ export function chatHtml(
     quoteBtn.className = 'quote-fab';
     quoteBtn.type = 'button';
     quoteBtn.textContent = 'Quote';
+    // 2026-12-09: the hover line says what clicking does, not the mechanism.
+    // The same sentence reaches a screen reader through the aria-label.
+    quoteBtn.title = 'Quote this text in the next message';
     quoteBtn.setAttribute('aria-label', 'Quote this text in the next message');
     quoteBtn.hidden = true;
     // A mousedown would move focus and can clear the selection before a click
