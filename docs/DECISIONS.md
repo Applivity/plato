@@ -10878,3 +10878,43 @@ vision-capable model.**
 - **Evidence (2026-12-09).** `~/Desktop/plato-rd-20261209/` holds EVIDENCE.md,
   the six run records and the harness. No product code changed; the repo was
   clean at `03ad18d` during the test.
+
+## The relay boundary is elevation, not the Windows session (2026-12-10)
+
+**D49gt — an elevated Plato session cannot be messaged from a non-elevated
+one on Windows; the earlier session-0 note was an elevation boundary.**
+
+- **The old record.** A 2026-10-26 field note said a session started over SSH
+  (the non-interactive session) could not be probed from a Visual Studio window
+  in the desktop session on Windows 10, while the reverse worked. It was
+  recorded as a session nuance.
+- **It reproduced on Windows 11, then split into two causes.** One user
+  (`Applivity`), one shared `PLATO_HOME`, three hosts in one registry:
+  - a host started over SSH in session 0 (High integrity): its entry is
+    visible, and a raw pipe connect succeeds inside session 0;
+  - the desktop session 1 (Medium integrity): the same entry is visible and
+    readable, and the raw connect fails **EPERM**;
+  - a host created in the desktop session connects from session 0 — the
+    reverse direction works;
+  - a host created in session 0 at **Medium** integrity (a scheduled task with
+    `/RL LIMITED`) connects from the desktop session.
+  So the pipe is refused by the integrity label, not by the session number: a
+  lower-integrity client cannot open a higher-integrity server's pipe; a
+  higher can open a lower.
+- **Why it looked like a session boundary.** The SSH login on the field boxes
+  is elevated (High token), and the desktop is not; SSH also happens to run in
+  session 0. The two facts coincide in that setup and do not in a limited task.
+- **Product effect.** `list_sessions` probes and hides what it cannot reach,
+  so an editor silently cannot see a CLI started from an elevated shell. This
+  is Windows' rule, not a transport fault. Recorded, not fixed.
+- **Options if it matters later.** A loopback TCP endpoint for elevated
+  sessions (crosses integrity; token stays the credential; bind to 127.0.0.1),
+  or showing the entry greyed as "running elevated". Either is a decision,
+  neither is in this round.
+- **Harness lessons (kept).** A process started from an SSH command dies when
+  the SSH session ends; hold the session open or use a scheduled task. The
+  session-1 helper dies when the desktop session changes and must be
+  restarted. `/RL LIMITED` is how to get a Medium session-0 process.
+- **Evidence (2026-12-10).** `diag-live.mjs` output from both sessions on
+  DESKTOP-318OGGK: S1 connected, S0b EPERM, S0c connected; `whoami /groups`
+  shows High for the SSH session and Medium for the desktop.
