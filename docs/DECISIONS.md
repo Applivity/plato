@@ -10986,12 +10986,15 @@ answered with a real model every time.**
   started over SSH is High and the desktop cannot open its pipe (D49gt). An
   idle peer stays at the composer until a stop file appears; the first
   version's 300 s window expired in the middle of a leg.
-- **What the run found (recorded, not fixed).**
-  - `/title NAME` prints `Title: NAME`, but a CLI session whose config already
-    carries a stored conversation title keeps its startup name in the live
-    registry (`CLI-A (2d4e)`), so the name another session must target is not
-    the one the command echoed. Fresh sessions take the new name. The matrix
-    worked by targeting the registry name.
+- **What the run found (recorded).**
+  - `/title NAME` renames a live session that already has a stored title. This
+    entry first recorded the opposite as a defect — that such a session kept
+    its startup name (`CLI-A (2d4e)`). The claim did not reproduce, and D49gw
+    supersedes it: on macOS and on the Windows 11 box at 0.5.22, the session
+    published with a clash suffix renamed to `NEW`, and the other same-named
+    session kept its name. The likely explanation is two live sessions with
+    the same name, with the other one inspected. The matrix worked by
+    targeting the registry name, which is correct.
   - The editors' relay names are their auto-generated conversation titles, so
     a chat reads as whatever its first task said ("CLI-A message relay setup").
     That is the title feature working, not a fault.
@@ -11014,3 +11017,66 @@ answered with a real model every time.**
   `Received from CLI-A …: VS-TO-CLI-OK`; `Received: VSPANE-TO-VSCODE-OK`), the
   pane capture (`REPLY TO … VSPANE-TO-VSCODE-OK — delivered`, `1 tool call`),
   and the registry showing hosts `cli`, `vscode` and `vs` live together.
+
+## The `/title` claim did not reproduce, and a failed registry write cleans up (2026-12-10)
+
+**D49gw — a session with a stored title renames with `/title`. The field
+claim to the contrary did not reproduce, the publish path was audited, and one
+separate registry defect was fixed: a failed entry replace left its temporary
+file in the live registry.**
+
+- **The claim.** D49gv recorded that a CLI session whose config already
+  carried a stored conversation title kept its startup name in the live
+  registry after `/title NAME` (`CLI-A (2d4e)`), so the name another session
+  must target was not the one the command echoed.
+- **The defect did not reproduce on either machine.**
+  - macOS, built 0.5.22: a session published as `CLI-A (25de)` became `NEW`
+    after `/title NEW`; the other `CLI-A` session was unchanged; the saved
+    session read `title="NEW"` with `titleManual=true`.
+  - Windows 11 field box, npm CLI 0.5.22, real pty: the same result —
+    `CLI-A (a26c)` became `NEW`, and the other session kept `CLI-A`.
+  - The summaries are kept at `/tmp/plato-title/summary.txt` and
+    `C:\src\title-repro\summary.txt`.
+- **The audit found the publish path sound.** `refresh()` re-reads
+  `describe()`, recomputes the name from scratch — so a clash suffix cannot
+  stack or survive a rename — and rewrites the entry. No other writer can
+  restore an old name.
+- **The likely explanation, stated as likely and not proven.** Two live
+  sessions carried the same name, and the entry inspected was the other one.
+- **One real, separate defect, fixed.** When replacing a registry entry
+  failed, the temporary file stayed in the live registry forever. `writeEntry`
+  now removes it and rethrows. The new test fails on the unfixed source; the
+  full core suite reports 61 files, 1,447 passed, 1 skipped.
+- **New coverage, not a reproduction.** Core also added the test this claim
+  needed: a session published with a clash suffix, then renamed, with the
+  entry, the handle's name and the peer list all showing the new name. The old
+  code passes it too; it is new coverage.
+- **The hazard that remains, recorded not fixed.** On Windows, replacing an
+  open file fails with `EPERM`, and `refresh()` swallows every error, so a
+  failed rewrite would keep the old name until a later refresh. It was shown
+  at the OS call level and never through the CLI in four attempts. It is a
+  hazard, not the cause of the field report.
+
+## The CLI accepts one leading byte-order mark (2026-12-10)
+
+**D49gx — a byte-order mark at the start of a configuration file, key file or
+stored session is accepted and ignored. A mark anywhere else is still invalid
+JSON, and files Plato writes never carry one.**
+
+- **The rule.** One leading UTF-8 byte-order mark is accepted in the JSON
+  files a person or a Windows tool can write: `config.json`, the key file and
+  stored session files. A mark anywhere else is still invalid JSON. Files the
+  CLI writes never carry one.
+- **The why.** The field failure read `config.json is not valid JSON:
+  Unexpected token '\uFEFF'` after PowerShell 5.1 wrote the file with
+  `Set-Content -Encoding utf8`. Most JSON readers tolerate the mark; the CLI
+  was refusing its own file.
+- **The shape.** A new module, `packages/cli/src/bom.ts`. Version CLI 0.5.23.
+- **Failing-first.** With only the three source files reverted, the new config,
+  key-file and session-store tests each failed for the expected reason, and the
+  "BOM after the start is still rejected" test passed, as it should. With the
+  fix: focused 42/42, and the full CLI suite reports 39 files, 518 passed.
+- **A real process.** The built CLI, with a `config.json` that starts
+  `ef bb bf`: `plato auth status` prints "litellm  no key" and exits 0, and
+  `--version` prints 0.5.23.
+- **Not released.** The change is in source only.
