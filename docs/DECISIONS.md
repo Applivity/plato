@@ -10949,7 +10949,8 @@ takes the error tone.**
 - **Where it applies.** The Visual Studio pane bundles the same page
   (`packages/vs` wraps `packages/vscode/out` with the shim), so one fix covers
   both surfaces. The CLI has no webview Settings page; nothing there changes.
-- **Versions.** VS Code 0.31.30, Visual Studio 0.5.35.
+- **Versions.** VS Code 0.31.30, Visual Studio 0.5.35. Both were released on
+  2026-12-10 at `f174504`.
 - **Evidence (2026-12-10, installed 0.31.30 in the Windows 11 test profile).**
   Driven over CDP on the active webview: a fresh chat shows `#welcome`
   (`display:flex`, 0 rows); opening Settings leaves it `display:none` while
@@ -11079,4 +11080,4 @@ JSON, and files Plato writes never carry one.**
 - **A real process.** The built CLI, with a `config.json` that starts
   `ef bb bf`: `plato auth status` prints "litellm  no key" and exits 0, and
   `--version` prints 0.5.23.
-- **Not released.** The change is in source only.
+- **Released.** CLI 0.5.23, on 2026-12-10 at `f174504`.
