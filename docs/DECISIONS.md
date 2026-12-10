@@ -10918,3 +10918,45 @@ one on Windows; the earlier session-0 note was an elevation boundary.**
 - **Evidence (2026-12-10).** `diag-live.mjs` output from both sessions on
   DESKTOP-318OGGK: S1 connected, S0b EPERM, S0c connected; `whoami /groups`
   shows High for the SSH session and Medium for the desktop.
+
+## The Settings page paints alone, and a failure reads as one (2026-12-10)
+
+**D49gu — a page switch hides the welcome block, and a failed Settings write
+takes the error tone.**
+
+- **The report.** The founder added a provider in the VS Code panel while the
+  chat held no messages. With a valid key and with a refused one, "the UI goes
+  tangled and started showing the welcome message overlapped". The failure
+  line itself showed, "but it is muted".
+- **Why it tangled.** The welcome block (D49ge, 2026-12-07) is a
+  separate element, `#welcome`, that the page shows whenever a provider exists,
+  the transcript is empty and no card is open. The page switches
+  (`body.show-settings`, `body.show-history`) hid `header`, `#log`, `#obs`,
+  `footer`, `#statusbar` and `#emptyState` — but not `#welcome`. Adding the
+  first provider turned the connection flag true, so the welcome appeared
+  under the Settings page and both painted into the same space. The defect
+  needs no bad key: it appears whenever Settings or History opens over an
+  empty configured chat. Both switch lists now hide `#welcome`.
+- **Why the failure was muted.** Every Settings banner rides the payload's
+  `flash` and drew the neutral note style: grey border, grey text, on the
+  same line a success uses. `sendSettings` now takes an `error` flag and puts
+  `flashError: true` on the payload; the page chooses the tone from that flag
+  and never from the words. An error flash uses the host error colour
+  (`--vscode-errorForeground`, `#f14c4c` fallback), the error border
+  (`--vscode-inputValidation-errorBorder`) and a faint red fill. The failed
+  add, the failed key store and the failed model fetch carry it. Success and
+  instruction banners stay neutral.
+- **Where it applies.** The Visual Studio pane bundles the same page
+  (`packages/vs` wraps `packages/vscode/out` with the shim), so one fix covers
+  both surfaces. The CLI has no webview Settings page; nothing there changes.
+- **Versions.** VS Code 0.31.30, Visual Studio 0.5.35.
+- **Evidence (2026-12-10, installed 0.31.30 in the Windows 11 test profile).**
+  Driven over CDP on the active webview: a fresh chat shows `#welcome`
+  (`display:flex`, 0 rows); opening Settings leaves it `display:none` while
+  `hidden` stays false, so the page switch is what hides it. Adding a
+  connection against a stub that answers 401 produced the red flash
+  ("Fetch failed — models 401: …", computed colour `rgb(244,135,113)`, the
+  dark-theme error token); adding one that answers 200 produced the neutral
+  "Found 1 models" flash. Four screenshots kept. Suite 39/39, including the
+  new `settings-page-webview.test.mjs`, which failed on the old page source
+  at the missing `#welcome` rule before the fix.
