@@ -69,6 +69,21 @@ describe('config', () => {
     expect(() => loadConfig(env)).toThrow(/not valid JSON/);
   });
 
+  it('accepts one leading UTF-8 BOM', () => {
+    // PowerShell 5.1 writes this with `Set-Content -Encoding utf8`.
+    const env = { PLATO_CONFIG_DIR: tempDir() };
+    writeFileSync(configPath(env), '﻿{ "model": "stub:test", "mode": "auto" }');
+    const config = loadConfig(env);
+    expect(config.model).toBe('stub:test');
+    expect(config.mode).toBe('auto');
+  });
+
+  it('still rejects a BOM anywhere but the start', () => {
+    const env = { PLATO_CONFIG_DIR: tempDir() };
+    writeFileSync(configPath(env), '{﻿ "model": "stub:test" }');
+    expect(() => loadConfig(env)).toThrow(/not valid JSON/);
+  });
+
   it('rejects a connection with an unknown kind, naming the field', () => {
     expect(() =>
       validateConfig({ connections: [{ id: 'x', kind: 'google' }] }, 'config.json'),

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -54,6 +54,18 @@ describe('session store', () => {
         { role: 'assistant', text: 'Done.' },
       ],
     });
+  });
+
+  it('accepts one leading UTF-8 BOM on a stored session', () => {
+    const { root, env } = setup();
+    const session = createSession('stub:test', 'edit', 'solo');
+    session.history.push({ role: 'user', text: 'a BOM was added' });
+    saveSession(root, env, session);
+    const file = join(sessionsDir(root, env), `${session.id}.json`);
+    writeFileSync(file, `﻿${readFileSync(file, 'utf8')}`);
+    expect(loadSession(root, env, session.id)?.history).toEqual([
+      { role: 'user', text: 'a BOM was added' },
+    ]);
   });
 
   it.skipIf(process.platform === 'win32')('writes the file with mode 0600', () => {

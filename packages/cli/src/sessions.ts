@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { INBOUND_MARKER, REPLY_MARKER, type Mode } from '@applivity/plato-core';
+import { stripLeadingBom } from './bom.js';
 import type { ChatRow, StoredAttachment } from './compaction.js';
 import type { Team } from './config.js';
 import { platoHome, projectKey, type Env } from './paths.js';
@@ -215,7 +216,7 @@ function parseLog(value: unknown): ChatRow[] | undefined {
 }
 
 function parseSession(text: string): StoredSession | null {  try {
-    const raw = JSON.parse(text) as unknown;
+    const raw = JSON.parse(stripLeadingBom(text)) as unknown;
     if (typeof raw !== 'object' || raw === null) {
       return null;
     }

@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { stripLeadingBom } from './bom.js';
 import type { ConnectionConfig } from './config.js';
 import { authPath, type Env } from './paths.js';
 
@@ -150,7 +151,7 @@ export function readAuthFile(env: Env = process.env): StoredKeys {
   }
 
   try {
-    const raw = JSON.parse(text) as unknown;
+    const raw = JSON.parse(stripLeadingBom(text)) as unknown;
     if (typeof raw !== 'object' || raw === null) {
       return { keys: {}, mode, error: `${path} is not a JSON object` };
     }

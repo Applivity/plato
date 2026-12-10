@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Mode } from '@applivity/plato-core';
+import { stripLeadingBom } from './bom.js';
 import { configPath, type Env } from './paths.js';
 
 /**
@@ -223,7 +224,7 @@ export function loadConfig(env: Env = process.env): PlatoConfig {
 
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(stripLeadingBom(text));
   } catch (error) {
     throw new ConfigError(`${path} is not valid JSON: ${(error as Error).message}`);
   }

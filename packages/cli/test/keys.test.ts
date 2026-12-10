@@ -155,6 +155,12 @@ describe('the credential file', () => {
     expect(isWideMode(undefined)).toBe(false);
   });
 
+  it('accepts one leading UTF-8 BOM', () => {
+    const env = { PLATO_DATA_DIR: tempData() };
+    writeFileSync(authPath(env), '﻿{"keys": {"anthropic": "sk-bom"}}');
+    expect(readAuthFile(env).keys).toEqual({ anthropic: 'sk-bom' });
+  });
+
   it('reports a malformed file instead of throwing', () => {
     const dir = tempData();
     const env = { PLATO_DATA_DIR: dir };
