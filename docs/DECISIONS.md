@@ -10960,3 +10960,57 @@ takes the error tone.**
   "Found 1 models" flash. Four screenshots kept. Suite 39/39, including the
   new `settings-page-webview.test.mjs`, which failed on the old page source
   at the missing `#welcome` rule before the fix.
+
+## Three hosts, three exchanges, real models on Windows (2026-12-10)
+
+**D49gv — the directed matrix passes on one Windows machine: the CLI, the VS
+Code chat and the Visual Studio pane each reached each other, and the peer
+answered with a real model every time.**
+
+- **What ran.** One user, one `PLATO_HOME`, `deepseek:deepseek-flash` on every
+  surface, each exchange one message out and one exact-token answer back:
+  - VS Code chat → CLI session (`CLI-A`): sent, and the CLI's model answered
+    `VS-TO-CLI-OK`;
+  - Visual Studio pane → CLI session: sent, and the CLI answered
+    `VSIDE-TO-CLI-OK`;
+  - VS Code chat → Visual Studio pane: sent, and the pane answered
+    `VSPANE-TO-VSCODE-OK`.
+  Every leg proved both directions: the sending surface drew a sent row, the
+  receiving surface ran a model turn and called `send_to_session`, and the
+  sender drew the reply row with the token. The CLI side used the published
+  0.5.22; the VS Code side used the unreleased 0.31.30; Visual Studio used
+  0.5.34.
+- **How the CLI was driven.** A Node driver holds the CLI on a real ConPTY
+  (`node-pty`), titles it with `/title`, and records the screen. It must run
+  at Medium in the desktop session (the helper's mailbox), because a session
+  started over SSH is High and the desktop cannot open its pipe (D49gt). An
+  idle peer stays at the composer until a stop file appears; the first
+  version's 300 s window expired in the middle of a leg.
+- **What the run found (recorded, not fixed).**
+  - `/title NAME` prints `Title: NAME`, but a CLI session whose config already
+    carries a stored conversation title keeps its startup name in the live
+    registry (`CLI-A (2d4e)`), so the name another session must target is not
+    the one the command echoed. Fresh sessions take the new name. The matrix
+    worked by targeting the registry name.
+  - The editors' relay names are their auto-generated conversation titles, so
+    a chat reads as whatever its first task said ("CLI-A message relay setup").
+    That is the title feature working, not a fault.
+  - Ink redraws each streaming chunk, so a transcript capture repeats a line
+    many times; the repetitions are one message, not a loop.
+- **Harness lessons (kept).**
+  - PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; the CLI refuses
+    its own config with `not valid JSON: Unexpected token '\uFEFF'`. Write
+    config files with `UTF8Encoding($false)`.
+  - `node-pty` spawn under the scheduled-task session needs the full path to
+    `C:\Windows\System32\cmd.exe`; a bare `cmd.exe` failed with an empty
+    "File not found".
+  - A VS Code webview's CDP target list holds every open chat tab; the active
+    one is the iframe whose `checkVisibility()` is true. Reading the first
+    match reads a stale tab.
+  - The pane's own driver must not press the gear to dismiss Settings; the
+    gear opens Settings in that host.
+- **Evidence.** `cliA.screen.txt` (the CLI's title confirmation, the inbound
+  message, the sent reply), the VS Code chat log (`Sent: …` and
+  `Received from CLI-A …: VS-TO-CLI-OK`; `Received: VSPANE-TO-VSCODE-OK`), the
+  pane capture (`REPLY TO … VSPANE-TO-VSCODE-OK — delivered`, `1 tool call`),
+  and the registry showing hosts `cli`, `vscode` and `vs` live together.
