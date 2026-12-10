@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -460,6 +461,42 @@ describe('unique published names', () => {
     expect(entryOf(home, a.live.id)['name']).toBe(suffixed);
     a.live.refresh();
     expect(entryOf(home, a.live.id)['name']).toBe(suffixed);
+  });
+
+  it('publishes the new name after a rename, dropping an old clash suffix', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'CLI-A' });
+    // The field claim: a session whose startup name clashed was published as
+    // "CLI-A (id)", then the user renamed it with /title. The entry must carry
+    // the new name — never the startup one, and never the suffix.
+    let name = 'CLI-A';
+    const b = await createLiveSession({
+      host: 'cli',
+      home,
+      describe: () => ({ name, summary: 'idle', busy: false, cwd: '/tmp/project' }),
+      receive: async () => 'started',
+    });
+    cleanups.push(() => b.close());
+    expect(entryOf(home, b.id)['name']).toBe(`CLI-A (${b.id.slice(0, 4)})`);
+
+    name = 'NEW';
+    b.refresh();
+    expect(entryOf(home, b.id)['name']).toBe('NEW');
+    expect(b.name).toBe('NEW');
+    expect((await a.live.list()).find((peer) => peer.id === b.id)?.name).toBe('NEW');
+  });
+
+  it('removes its temp file when the entry cannot be replaced', async () => {
+    const home = await tempHome();
+    const a = await startLive({ home, name: 'Plato 2' });
+    const entryPath = join(home, 'live', `${a.live.id}.json`);
+    // A destination that rename() cannot replace: a file cannot be renamed
+    // onto a directory (EISDIR on POSIX, EPERM on Windows). refresh() swallows
+    // the failure; the temp file must not be left in the registry for good.
+    rmSync(entryPath);
+    mkdirSync(entryPath);
+    a.live.refresh();
+    expect(readdirSync(join(home, 'live')).filter((file) => file.endsWith('.tmp'))).toEqual([]);
   });
 
   it('trims a long base rather than cutting the suffix', async () => {

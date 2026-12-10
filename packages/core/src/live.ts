@@ -272,8 +272,21 @@ function createEntry(dir: string, entry: Entry): void {
 function writeEntry(dir: string, entry: Entry): void {
   const path = join(dir, `${entry.id}.json`);
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  renameSync(temporary, path);
+  try {
+    writeFileSync(temporary, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  } catch (error) {
+    // Windows refuses to replace a file another process holds open, and a full
+    // disk fails the write. Remove the temp file before rethrowing: close() and
+    // the exit hook know only the entry and socket names, so a stray temp file
+    // would stay in the registry for good.
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // The write failed before the file existed, so there is nothing to remove.
+    }
+    throw error;
+  }
 }
 
 function readEntry(path: string): Entry | null {
