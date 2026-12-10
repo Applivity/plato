@@ -704,15 +704,20 @@ export function chatHtml(
      the state is legible without the colour too. */
   .msg.guard { border-left:2px solid var(--vscode-editorWarning-foreground,#cca700);
                padding-left:8px; color:var(--pl-muted); font-size:12px; }
+  /* 2026-12-10: #welcome must go with #emptyState. A configured chat draws the
+     welcome block, and opening Settings on a chat with no messages painted the
+     two pages over each other (the founder's "tangled" report). */
   body.show-settings header:not(.shead), body.show-settings #log,
   body.show-settings #obs, body.show-settings footer,
-  body.show-settings #statusbar, body.show-settings #emptyState { display:none !important; }
+  body.show-settings #statusbar, body.show-settings #emptyState,
+  body.show-settings #welcome { display:none !important; }
   #settingsPage { display:none; }
   body.show-settings #settingsPage { display:flex; flex-direction:column;
                                      height:100vh; }
   body.show-history header:not(.shead), body.show-history #log,
   body.show-history #obs, body.show-history footer,
-  body.show-history #statusbar, body.show-history #emptyState { display:none !important; }
+  body.show-history #statusbar, body.show-history #emptyState,
+  body.show-history #welcome { display:none !important; }
   #historyPage { display:none; }
   /* D49cd: the page is a fixed header and one scrolling list below it. The
      list is the only flexible item; the title, search and tabs keep their
@@ -3743,13 +3748,24 @@ export function chatHtml(
     // Top-of-page flash banner so the user sees confirmation of a
     // settings write (e.g. "Philosopher updated - applies from the
     // next run.").
+    // 2026-12-10: a failure takes the error tone. It used to share the
+    // neutral note style, so a refused key read like a saved setting. The
+    // host names the tone (flashError); the page never infers it from words.
     if (d.flash) {
-      const f = el('div', 'note');
+      const isErr = d.flashError === true;
+      const f = el('div', isErr ? 'note flash-err' : 'note');
       f.style.padding = '8px 12px';
       f.style.marginBottom = '16px';
-      f.style.border = '1px solid var(--pl-border)';
       f.style.borderRadius = '6px';
-      f.style.background = 'rgba(128,128,128,.05)';
+      f.style.border = isErr
+        ? '1px solid var(--vscode-inputValidation-errorBorder,#be1100)'
+        : '1px solid var(--pl-border)';
+      f.style.background = isErr
+        ? 'rgba(190,17,0,.08)'
+        : 'rgba(128,128,128,.05)';
+      if (isErr) {
+        f.style.color = 'var(--vscode-errorForeground,#f14c4c)';
+      }
       f.textContent = String(d.flash);
       wrap.appendChild(f);
     }

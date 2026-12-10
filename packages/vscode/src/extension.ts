@@ -2417,6 +2417,8 @@ class ChatHost {
             void this.sendSettings(
               'Add failed \u2014 ' +
                 (e instanceof Error ? e.message : String(e)),
+              false,
+              true,
             );
           }
           return;
@@ -2436,7 +2438,11 @@ class ChatHost {
         ) {
           const key = m.apiKey.trim();
           if (key.length === 0) {
-            void this.sendSettings('Key not saved \u2014 it was empty.');
+            void this.sendSettings(
+              'Key not saved \u2014 it was empty.',
+              false,
+              true,
+            );
             return;
           }
           await this.ctx.secrets.store(
@@ -6273,7 +6279,19 @@ class ChatHost {
     void this.sendSettings();
   }
 
-  private async sendSettings(flash?: string, open = false): Promise<void> {
+  /**
+   * Push the Settings page.
+   *
+   * `flash` is the one-line banner at the top of the page. `error` names its
+   * tone: a thing that did not happen must read as a failure, not as a saved
+   * setting (the founder's 2026-12-10 report — a refused key looked like a
+   * plain note).
+   */
+  private async sendSettings(
+    flash?: string,
+    open = false,
+    error = false,
+  ): Promise<void> {
     const userRaw = new Set(rawUserConnections().map((u) => u.id));
     const connections = [];
     for (const c of readConnections()) {
@@ -6373,7 +6391,7 @@ class ChatHost {
       // `secrets`, deliberately NOT inside `orchestration` — that object is the
       // Duo/Academy block and putting MCP there would say it is staff.
       mcp: this.mcpStatus(),
-      ...(flash ? { flash } : {}),
+      ...(flash ? { flash, ...(error ? { flashError: true } : {}) } : {}),
     });
     this.postModelState();
     if (open) { this.refreshStaleModelWindows(); }
@@ -6786,6 +6804,8 @@ class ChatHost {
       void this.sendSettings(
         'Fetch failed \u2014 ' +
           (e instanceof Error ? e.message : 'unknown error'),
+        false,
+        true,
       );
     }
   }

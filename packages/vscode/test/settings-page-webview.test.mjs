@@ -1,0 +1,86 @@
+/**
+ * The Settings page over an empty chat (2026-12-10).
+ *
+ * The founder added a provider from Settings while the chat held no messages.
+ * With a provider connected the chat draws its welcome block, and the Settings
+ * page never hid it: the two pages painted over each other ("the UI goes
+ * tangled, the welcome message overlapped"). The no-provider state was already
+ * hidden by the page switch; the welcome was not.
+ *
+ * The same run also showed a failed key fetch in the neutral note style — grey
+ * on grey — so a refused key read like a saved setting. A failure now carries
+ * the error tone, named by the host, not guessed by the page from the words.
+ *
+ * Pixels are proved by the installed-build run; this proves the page source.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT = process.env['PLATO_WEBVIEW_OUT'] ?? join(HERE, '..', 'out', 'webview.js');
+const { chatHtml } = createRequire(import.meta.url)(OUT);
+
+const html = chatHtml();
+const script = html.slice(html.indexOf('<script'));
+
+/* --------------------------------------------------- the page switch */
+
+for (const page of ['show-settings', 'show-history']) {
+  const rule = html.slice(html.indexOf(`body.${page} header:not(.shead)`));
+  const declarations = rule.slice(0, rule.indexOf('{'));
+  assert.ok(
+    declarations.includes('#welcome'),
+    `${page} must hide #welcome — it painted over the page (2026-12-10)`,
+  );
+  assert.ok(
+    declarations.includes('#emptyState'),
+    `${page} must still hide the no-provider state`,
+  );
+}
+
+/* ------------------------------------------------------- the error tone */
+
+const flash = script.slice(script.indexOf('if (d.flash) {'));
+const flashBlock = flash.slice(0, flash.indexOf('wrap.appendChild(f)'));
+assert.match(
+  flashBlock,
+  /d\.flashError === true[\s\S]{0,160}'note flash-err' : 'note'/,
+  'the host names the tone; the page never reads the message words',
+);
+assert.match(
+  flashBlock,
+  /flash-err[\s\S]*errorBorder[\s\S]*errorForeground/,
+  'an error flash carries the host error border and text colour',
+);
+
+/* ------------------------------------------------ the host names failures */
+
+const EXT = join(HERE, '..', 'out', 'extension.js');
+const ext = readFileSync(EXT, 'utf8');
+assert.match(
+  ext,
+  /async sendSettings\(flash\??, open = false, error = false\)/,
+  'sendSettings takes the error flag',
+);
+assert.match(
+  ext,
+  /flashError: true/,
+  'and stamps it on the payload',
+);
+const add = ext.slice(ext.indexOf("m.type === 'settings-add'"));
+assert.match(
+  add.slice(0, 2_600),
+  /'Add failed \\u2014 '[\s\S]{0,160}false,\s*true/,
+  'a failed add is an error flash',
+);
+const fetchFn = ext.slice(ext.indexOf('async fetchAndStoreModels'));
+assert.match(
+  fetchFn.slice(0, 2_300),
+  /'Fetch failed \\u2014 '[\s\S]{0,200}false,\s*true/,
+  'a failed model fetch is an error flash',
+);
+
+console.log('settings page: 8 checks passed');
