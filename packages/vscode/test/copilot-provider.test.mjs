@@ -53,6 +53,7 @@ const {
   copilotSessionPresent,
   copilotGithubSession,
   copilotSelectionReset,
+  copilotShortReason,
   copilotSignIn,
   recheckCopilot,
   listCopilotModels,
@@ -722,6 +723,26 @@ console.log('copilot provider: error mapping ok');
     'no offered model means nothing to move to',
   );
   console.log('copilot provider: stale selection reset ok');
+}
+
+/* ------------------------------ the short reason above the platform sentence */
+
+{
+  assert.equal(
+    copilotShortReason('Model copilot-dictation-cleanup-nano is only available to VS Code core.'),
+    'Reserved by VS Code for its own use',
+    'the known core refusal gets the plain label',
+  );
+  assert.equal(
+    copilotShortReason('Auto mode needs a prompt or a command to route a request.'),
+    'Auto mode needs a prompt or a command to route a request.',
+    'an unrecognised refusal falls back to the platform sentence, verbatim',
+  );
+  const long = 'Model x cannot do this. ' + 'y'.repeat(200);
+  const short = copilotShortReason(long);
+  assert.equal(short.length, 121, 'a long sentence is truncated to 120 chars plus an ellipsis');
+  assert.ok(short.endsWith('…'), 'and it ends in an ellipsis');
+  console.log('copilot provider: short reasons ok');
 }
 
 /* ------------------------------------------------------ signed out and probe */

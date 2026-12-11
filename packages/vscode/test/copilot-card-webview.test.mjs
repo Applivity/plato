@@ -85,6 +85,57 @@ assert.match(
   'the chip says Signing in (amber), never Signed out',
 );
 
+// NOT-OFFERED MODELS (2026-12-11, Option A): one collapsed line with a count,
+// and a disclosure whose rows show the short reason above the platform's own
+// sentence. Collapsed by default; a native button carries aria-expanded.
+assert.match(
+  card,
+  /const toggle = el\('button', 'excluded-toggle'\)/,
+  'the disclosure is a real button',
+);
+assert.match(
+  card,
+  /toggle\.setAttribute\('aria-expanded', 'false'\)/,
+  'collapsed by default, and the state is exposed',
+);
+assert.match(
+  card,
+  /'1 model is not available for agent runs'/,
+  'the singular label names one model',
+);
+assert.match(
+  card,
+  /excluded\.length \+ ' models are not available for agent runs'/,
+  'the plural label carries the count',
+);
+assert.match(card, /listEl\.hidden = true/, 'the list starts hidden');
+assert.match(
+  card,
+  /setAttribute\('aria-expanded', open \? 'false' : 'true'\)/,
+  'the toggle flips aria-expanded',
+);
+assert.match(card, /listEl\.hidden = open/, 'and shows or hides the list');
+assert.match(
+  card,
+  /row\.appendChild\(el\('div', 'excluded-reason'/,
+  'each row shows the short reason',
+);
+assert.match(
+  card,
+  /row\.appendChild\(el\('div', 'excluded-detail'/,
+  'and the platform sentence beneath it',
+);
+assert.match(
+  html,
+  /\.conn \.excluded-list \{ max-height:240px; overflow-y:auto;/,
+  'the expanded list caps at 240 px and scrolls',
+);
+assert.match(
+  html,
+  /\.conn \.excluded-toggle \{/,
+  'the header is its own element, outside the scroller',
+);
+
 // Signed out on GitHub: the state, plainly, and one real action.
 const signedOutAt = card.indexOf("if (status === 'signed-out') {");
 const signedOut = card.slice(signedOutAt, card.indexOf('} else if', signedOutAt));

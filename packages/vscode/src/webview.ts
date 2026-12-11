@@ -1147,6 +1147,27 @@ export function chatHtml(
                           white-space:nowrap; overflow:hidden;
                           text-overflow:ellipsis; }
   .conn .mopt span { overflow:hidden; text-overflow:ellipsis; }
+  /* 2026-12-11 (Option A): not-offered models. One collapsed line, then a
+     disclosure. The header is OUTSIDE the scroller, so it stays fixed; the
+     list scrolls after about five rows and nowhere else does. */
+  .conn .excluded-toggle { display:block; width:100%; text-align:left;
+    margin-top:8px; padding:4px 0; border:0; background:none;
+    color:var(--pl-muted); font-size:11.5px; cursor:pointer; }
+  .conn .excluded-toggle:hover { color:var(--vscode-foreground); }
+  .conn .excluded-toggle:focus-visible { outline:1px solid var(--vscode-focusBorder); }
+  .conn .excluded-toggle::before { content:'▸'; display:inline-block;
+    width:12px; transition:transform .12s ease; }
+  .conn .excluded-toggle[aria-expanded="true"]::before { transform:rotate(90deg); }
+  @media (prefers-reduced-motion: reduce) {
+    .conn .excluded-toggle::before { transition:none; }
+  }
+  .conn .excluded-list { max-height:240px; overflow-y:auto;
+    padding:2px 0 2px 12px; }
+  .conn .excluded-row { padding:4px 0; }
+  .conn .excluded-id { font-size:11.5px; }
+  .conn .excluded-reason { color:var(--pl-muted); font-size:11px; }
+  .conn .excluded-detail { color:var(--pl-muted); font-size:10.5px;
+    opacity:.8; }
   /* Add-connection card: the prominent CTA. */
   .add-card { border:1px dashed var(--pl-border); border-radius:8px;
               padding:16px 18px; margin-top:14px;
@@ -4199,16 +4220,35 @@ export function chatHtml(
         }
         const excluded = Array.isArray(cop.excluded) ? cop.excluded : [];
         if (excluded.length > 0) {
-          // 2026-12-11: a model Pluto cannot run on is named with its reason
-          // ("auto" refuses a tool-result follow-up; some models cannot call
-          // tools). The old sentence assumed tools were the only reason.
-          const parts = excluded.map((x) =>
-            typeof x === 'string'
-              ? String(x)
-              : String(x.id) + ' (' +
-                String(x.reason || 'not usable for agent runs').replace(/\.\s*$/, '') + ')');
-          card.appendChild(el('div', 'note',
-            'Not offered for agent runs: ' + parts.join(', ') + '.'));
+          // 2026-12-11 (founder, Option A): one collapsed line, and a
+          // disclosure that names each model, its short reason, and the
+          // platform's own sentence. Native button + aria-expanded; the list
+          // scrolls after about five rows and the header stays fixed.
+          const toggle = el('button', 'excluded-toggle');
+          toggle.type = 'button';
+          toggle.setAttribute('aria-expanded', 'false');
+          toggle.textContent = excluded.length === 1
+            ? '1 model is not available for agent runs'
+            : excluded.length + ' models are not available for agent runs';
+          const listEl = el('div', 'excluded-list');
+          listEl.hidden = true;
+          for (const x of excluded) {
+            const row = el('div', 'excluded-row');
+            row.appendChild(el('div', 'excluded-id', String(x.id)));
+            row.appendChild(el('div', 'excluded-reason',
+              String(x.reason || 'Not usable for agent runs')));
+            if (x.detail) {
+              row.appendChild(el('div', 'excluded-detail', String(x.detail)));
+            }
+            listEl.appendChild(row);
+          }
+          toggle.addEventListener('click', () => {
+            const open = toggle.getAttribute('aria-expanded') === 'true';
+            toggle.setAttribute('aria-expanded', open ? 'false' : 'true');
+            listEl.hidden = open;
+          });
+          card.appendChild(toggle);
+          card.appendChild(listEl);
         }
         // 2026-12-11 (founder feedback): no Connect and no Stop control. The
         // person already controls this by being signed in (or not) in VS Code;

@@ -90,6 +90,114 @@ const chip = (p) => p.evaluate(() => {
   await p.close();
 }
 
+/* ------------------------ not-offered models: collapsed line and disclosure */
+
+const EXCLUDED = (n) => Array.from({ length: n }, (_, i) => ({
+  id: i === 0 ? 'gpt-5.6-luna' : 'model-' + i,
+  reason: i === 0
+    ? 'Reserved by VS Code for its own use'
+    : 'Auto mode needs a prompt or a command to route a request.',
+  detail: i === 0
+    ? 'Model copilot-dictation-cleanup-nano is only available to VS Code core.'
+    : 'Auto mode needs a prompt or a command to route a request.',
+}));
+
+const readyWith = (excluded, over) => settings(copilot({
+  status: 'ready',
+  githubSignedIn: true,
+  signedIn: true,
+  connected: true,
+  models: MODELS,
+  excluded,
+  ...(over || {}),
+}));
+
+const exclusionState = (p) => p.evaluate(() => {
+  const c = [...document.querySelectorAll('.conn')]
+    .find((x) => (x.textContent || '').includes('GitHub Copilot'));
+  const t = c && c.querySelector('.excluded-toggle');
+  const list = c && c.querySelector('.excluded-list');
+  const rows = list ? [...list.querySelectorAll('.excluded-row')].map((r) => ({
+    id: (r.querySelector('.excluded-id') || {}).textContent,
+    reason: (r.querySelector('.excluded-reason') || {}).textContent,
+    detail: (r.querySelector('.excluded-detail') || {}).textContent,
+  })) : [];
+  const style = list ? getComputedStyle(list) : null;
+  return {
+    label: t ? t.textContent : null,
+    expanded: t ? t.getAttribute('aria-expanded') : null,
+    hidden: list ? list.hidden : null,
+    rows,
+    maxHeight: style ? style.maxHeight : null,
+    overflowY: style ? style.overflowY : null,
+    scrollHeight: list ? list.scrollHeight : 0,
+    clientHeight: list ? list.clientHeight : 0,
+  };
+});
+
+{
+  const p = await page(620, readyWith(EXCLUDED(3)));
+  const before = await exclusionState(p);
+  check(
+    'not offered: collapsed line counts three models',
+    before.label === '3 models are not available for agent runs',
+    before.label,
+  );
+  check('not offered: collapsed by default', before.expanded === 'false' && before.hidden === true, before);
+  await p.evaluate(() => {
+    const c = [...document.querySelectorAll('.conn')]
+      .find((x) => (x.textContent || '').includes('GitHub Copilot'));
+    c.querySelector('.excluded-toggle').click();
+  });
+  await p.waitForTimeout(120);
+  const after = await exclusionState(p);
+  check('not offered: a click expands it', after.expanded === 'true' && after.hidden === false, after);
+  check('not offered: every row is shown', after.rows.length === 3, after.rows.length);
+  check(
+    'not offered: the row names id, short reason and the platform sentence',
+    after.rows[0].id === 'gpt-5.6-luna' &&
+      after.rows[0].reason === 'Reserved by VS Code for its own use' &&
+      after.rows[0].detail === 'Model copilot-dictation-cleanup-nano is only available to VS Code core.',
+    after.rows[0],
+  );
+  checkPageClean(p, 'not offered (3)');
+  await p.close();
+}
+
+{
+  const p = await page(620, readyWith(EXCLUDED(7)));
+  await p.evaluate(() => {
+    const c = [...document.querySelectorAll('.conn')]
+      .find((x) => (x.textContent || '').includes('GitHub Copilot'));
+    c.querySelector('.excluded-toggle').click();
+  });
+  await p.waitForTimeout(120);
+  const seven = await exclusionState(p);
+  check('not offered: seven rows are drawn', seven.rows.length === 7, seven.rows.length);
+  check(
+    'not offered: the list is capped at 240 px',
+    seven.maxHeight === '240px',
+    seven.maxHeight,
+  );
+  check(
+    'not offered: the list scrolls when it exceeds five rows',
+    seven.overflowY === 'auto' && seven.scrollHeight > seven.clientHeight,
+    { h: seven.scrollHeight, c: seven.clientHeight },
+  );
+  check(
+    'not offered: the header sits outside the scroller',
+    await p.evaluate(() => {
+      const c = [...document.querySelectorAll('.conn')]
+        .find((x) => (x.textContent || '').includes('GitHub Copilot'));
+      const t = c.querySelector('.excluded-toggle');
+      const l = c.querySelector('.excluded-list');
+      return !!t && !!l && !l.contains(t);
+    }),
+  );
+  checkPageClean(p, 'not offered (7)');
+  await p.close();
+}
+
 /* --------------------------------- SIGNING IN: the attempt, not the old state */
 
 {

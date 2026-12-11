@@ -259,11 +259,16 @@ try {
     ['gpt-4o-mini'],
     'the card offers only the validated model',
   );
+  const autoExcluded = card.copilot.excluded.find((x) => x.id === 'auto');
   assert.ok(
-    card.copilot.excluded.some(
-      (x) => x.id === 'auto' && /Auto mode needs a prompt or a command/.test(String(x.reason)),
-    ),
-    "the excluded list names auto with the platform's own sentence",
+    autoExcluded !== undefined &&
+      /Auto mode needs a prompt or a command/.test(String(autoExcluded.reason)),
+    'the excluded entry carries a short reason derived from the platform sentence',
+  );
+  assert.equal(
+    autoExcluded === undefined ? null : autoExcluded.detail,
+    'Auto mode needs a prompt or a command to route a request.',
+    'and the platform sentence verbatim beneath it',
   );
   const values = card.modelItems.map((it) => it.value);
   assert.equal(values.includes('copilot:auto'), false, 'the composer never offers auto after sync');

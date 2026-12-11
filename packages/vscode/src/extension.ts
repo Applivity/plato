@@ -18,6 +18,7 @@ import {
   probeCopilotModel,
   validateCopilotPass,
   copilotValidationKey,
+  copilotShortReason,
   copilotRefusalReason,
   type CopilotValidationRecord,
 } from './copilot';
@@ -6453,7 +6454,7 @@ class ChatHost {
     signingIn: boolean;
     extension: { present: boolean; active: boolean };
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
-    excluded: { id: string; reason: string }[];
+    excluded: { id: string; reason: string; detail: string }[];
   }> {
     const connected = readConnections().some((c) => c.kind === 'copilot');
     if (copilotLm() === undefined) {
@@ -7086,19 +7087,29 @@ class ChatHost {
    */
   private copilotEvidence(models: Awaited<ReturnType<typeof listCopilotModels>>): {
     offered: typeof models;
-    excluded: { id: string; reason: string }[];
+    /**
+     * 2026-12-11 (Option A): the short label the row shows, and the platform's
+     * own sentence beneath it. The sentence is never rewritten.
+     */
+    excluded: { id: string; reason: string; detail: string }[];
   } {
     const known = this.copilotKnown();
     const offered: typeof models = [];
-    const excluded: { id: string; reason: string }[] = [];
+    const excluded: { id: string; reason: string; detail: string }[] = [];
     for (const model of models) {
       if (model.toolCalling === false) {
-        excluded.push({ id: model.id, reason: 'cannot call tools' });
+        // A capability the model object advertised — no platform sentence.
+        excluded.push({ id: model.id, reason: 'Cannot call tools', detail: '' });
         continue;
       }
       const record = known[copilotValidationKey(model.id, model.version)];
       if (record !== undefined && record.ok === false) {
-        excluded.push({ id: model.id, reason: record.reason ?? 'not usable' });
+        const raw = (record.reason ?? '').trim();
+        excluded.push({
+          id: model.id,
+          reason: raw === '' ? 'Not usable for agent runs' : copilotShortReason(raw),
+          detail: raw,
+        });
         continue;
       }
       offered.push(model);

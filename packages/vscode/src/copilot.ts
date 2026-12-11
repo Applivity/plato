@@ -390,6 +390,20 @@ export async function probeCopilotModel(id: string): Promise<CopilotProbeOutcome
 }
 
 /**
+ * The short label shown above the platform's sentence for a model that cannot
+ * serve agent runs (2026-12-11, founder's Option A). A refusal we recognise
+ * reads as plain words; anything else is the platform's own sentence,
+ * truncated so a long one cannot flood the card.
+ */
+export function copilotShortReason(sentence: string): string {
+  if (/only available to VS Code core/i.test(sentence)) {
+    return 'Reserved by VS Code for its own use';
+  }
+  const text = sentence.trim().replace(/\s+/g, ' ');
+  return text.length > 120 ? text.slice(0, 120).trimEnd() + '…' : text;
+}
+
+/**
  * Validate EVERY model the list offers, once per id@version (2026-12-11,
  * second round): the earlier rule probed only the persisted choice, so an
  * unprobed `auto` stayed selectable in the composer forever. Each unknown
