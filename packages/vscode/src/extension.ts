@@ -1777,6 +1777,16 @@ class ChatHost {
   private readonly sessionWrites = new Set<string>();
   /** 2026-12-11: a session-change poll for Copilot's models is in flight. */
   private copilotWaiting = false;
+  /**
+   * 2026-12-11 (order beats priority): one monotonic counter stamps the events
+   * that settle the Copilot card. A sign-out is only the truth until something
+   * NEWER says otherwise — a model listing or a signed-in session. The session
+   * lookup alone never decides, because it lags in both directions.
+   */
+  private copilotSeq = 0;
+  private copilotModelsAt = 0;
+  private copilotRemovalAt = 0;
+  private copilotSignedInAt = 0;
   private readonly sessionApprovals = new Set<string>();
   /**
    * D49bc: protected files the user chose to show IN FULL this session.
@@ -2171,7 +2181,24 @@ class ChatHost {
     ) {
       ctx.subscriptions.push(
         authApi.onDidChangeSessions((e) => {
-          if (e.provider.id === 'github') void this.onGithubSessionChange();
+          if (e.provider.id !== 'github') return;
+          // ORDER, not priority (2026-12-11). This REPLACES the earlier "an
+          // absent session beats models" rule: both reads lag, so neither may
+          // be trusted against the other's clock; only event order decides.
+          //
+          // The public event carries ONLY the provider — the 1.150 typings and
+          // the runtime both agree (ExtHostAuthentication fires `{provider}`),
+          // so the direction is read from the session AT the event: absent is
+          // the removal marker; present is the sign-in marker.
+          void (async () => {
+            const session = await copilotGithubSession();
+            if (session.state === 'absent') {
+              this.copilotRemovalAt = ++this.copilotSeq;
+            } else if (session.state === 'present') {
+              this.copilotSignedInAt = ++this.copilotSeq;
+            }
+            await this.onGithubSessionChange();
+          })();
         }),
       );
     }
@@ -2181,6 +2208,11 @@ class ChatHost {
     const modelsChanged = onCopilotModelsChanged(() => {
       this.copilotWaiting = false;
       void (async () => {
+        // A model event is a LISTING only when a session is there to serve it;
+        // a stale re-announcement after a sign-out must not undo the sign-out.
+        if ((await copilotGithubSession()).state !== 'absent') {
+          this.noteCopilotModels();
+        }
         // Step 5 (2026-12-11): a model that becomes internal after an update
         // is caught here, once and cheaply, for the choice Plato would use.
         await this.validateCopilotModels();
@@ -6436,16 +6468,18 @@ class ChatHost {
     try {
       const models = await listCopilotModels();
       const evidence = this.copilotEvidence(models);
-      // 2026-12-11 (founder's sign-out): an ABSENT session is authoritative.
-      // Copilot can keep listing models for a while after the account signs
-      // out, and trusting that stale list left the card Ready over a signed-out
-      // window. An UNKNOWN lookup still never overrides models.
+      // 2026-12-11 (ORDER, not priority): a sign-out counts only while it is
+      // newer than the last model listing and the last signed-in session.
+      // This REPLACES "an absent session beats models" — the session read lags
+      // right after a sign-in, and that rule painted a working Copilot red.
       const status =
-        session.state === 'absent'
+        this.copilotSignedOut()
           ? 'signed-out'
           : models.length > 0
             ? 'ready'
-            : 'not-started';
+            : session.state === 'absent'
+              ? 'signed-out'
+              : 'not-started';
       const offered = status === 'signed-out' ? [] : evidence.offered;
       return {
         experimental: true,
@@ -6470,7 +6504,10 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
-        status: session.state === 'absent' ? 'signed-out' : 'not-started',
+        status:
+          this.copilotSignedOut() || session.state === 'absent'
+            ? 'signed-out'
+            : 'not-started',
         githubSignedIn: session.state === 'present',
         signedIn: false,
         connected: false,
@@ -6947,10 +6984,12 @@ class ChatHost {
    */
   private async onGithubSessionChange(): Promise<void> {
     if (copilotLm() === undefined) return;
-    // Signed OUT: the stored Copilot connection cannot be used, so it goes.
-    // One truth per state — no "connected" count over a missing session. An
-    // UNKNOWN lookup removes nothing: a failed read is not a sign-out.
-    if ((await copilotGithubSession()).state === 'absent') {
+    // 2026-12-11 (ORDER, not priority — this replaces the earlier
+    // "absent beats models" rule): a sign-out holds only while it is newer
+    // than every model listing and every signed-in session. That is what
+    // keeps a lagging session read from painting a working Copilot as
+    // signed out, and a stale re-announcement from undoing a sign-out.
+    if (this.copilotSignedOut()) {
       await this.removeCopilotConnection();
       void this.sendSettings();
       return;
@@ -6963,12 +7002,31 @@ class ChatHost {
       // prompt (2026-12-11 sign-in loop).
       const outcome = await waitForCopilotModels({ waitMs: 30_000, intervalMs: 2_000 });
       if (outcome === 'ready') {
+        // The wait saw models after the session event: a fresh listing.
+        this.noteCopilotModels();
         await this.validateCopilotModels();
       }
     } finally {
       this.copilotWaiting = false;
       void this.sendSettings();
     }
+  }
+
+  /**
+   * Is a sign-out still the newest fact? (2026-12-11.) The markers are
+   * monotonic and every decision reads them, so Settings open, a re-render and
+   * a poll can never disagree about the order they happened in.
+   */
+  private copilotSignedOut(): boolean {
+    return (
+      this.copilotRemovalAt >
+      Math.max(this.copilotModelsAt, this.copilotSignedInAt)
+    );
+  }
+
+  /** A model listing was observed; it outranks every earlier sign-out. */
+  private noteCopilotModels(): void {
+    this.copilotModelsAt = ++this.copilotSeq;
   }
 
   /** Remove the stored Copilot connection when it cannot be used. */
@@ -7035,9 +7093,9 @@ class ChatHost {
    */
   private async validateCopilotModels(): Promise<void> {
     if (copilotLm() === undefined) return;
-    // 2026-12-11: signed out means nothing to learn. A stale model list must
-    // not be probed or synced back into a connection.
-    if ((await copilotGithubSession()).state === 'absent') {
+    // 2026-12-11: while a sign-out is the newest fact, nothing is learned or
+    // synced from the stale list. Order decides, not the session lookup.
+    if (this.copilotSignedOut()) {
       await this.removeCopilotConnection();
       return;
     }
@@ -7096,10 +7154,9 @@ class ChatHost {
 
   private async syncCopilotConnection(): Promise<boolean> {
     if (copilotLm() === undefined) return false;
-    // 2026-12-11 (founder's sign-out): a stored connection may never outlive
-    // the session. Absent is authoritative even while Copilot still lists
-    // stale models; only an unknown lookup leaves the connection alone.
-    if ((await copilotGithubSession()).state === 'absent') {
+    // 2026-12-11 (order): a stored connection may not outlive a sign-out that
+    // is still the newest fact. A stale model list cannot resurrect it.
+    if (this.copilotSignedOut()) {
       await this.removeCopilotConnection();
       return false;
     }
@@ -7163,6 +7220,8 @@ class ChatHost {
     try {
       const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
       if (outcome === 'ready') {
+        // A listing was observed after the wait: it outranks any sign-out.
+        this.noteCopilotModels();
         await this.validateCopilotModels();
       }
     } finally {
@@ -7192,6 +7251,7 @@ class ChatHost {
       );
       return;
     }
+    this.noteCopilotModels();
     await this.validateCopilotModels();
     void this.sendSettings('GitHub Copilot is ready.');
   }
@@ -7246,6 +7306,9 @@ class ChatHost {
       );
       return;
     }
+    // The sign-in flow observed models: a fresh listing, newer than the
+    // sign-out that started this round.
+    this.noteCopilotModels();
     await this.validateCopilotModels();
     void this.sendSettings('Signed in to GitHub \u2014 GitHub Copilot is ready.');
   }

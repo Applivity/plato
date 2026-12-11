@@ -166,12 +166,23 @@ export const authentication = {
   },
 };
 
-/** Fire the session-change event, as VS Code does after a sign-out. */
+/**
+ * Fire the session-change event, as VS Code does. The real consumer event
+ * carries ONLY the provider (1.150 typings and runtime agree), so the host
+ * reads the direction from the session at the event; a test sets `authMode`
+ * first: 'cancel' models a sign-out, 'ok' a sign-in.
+ */
 export function fireSessionChange() {
   const shared = state();
   for (const listener of shared.sessionListeners ?? []) {
-    listener({ provider: { id: 'github' } });
+    listener({ provider: { id: 'github', label: 'GitHub' } });
   }
+}
+
+/** Fire the model-list event, as Copilot does when it re-registers models. */
+export function fireModelChange() {
+  const shared = state();
+  for (const listener of shared.modelListeners ?? []) listener();
 }
 
 export const extensions = {
