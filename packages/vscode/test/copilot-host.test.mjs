@@ -67,12 +67,17 @@ try {
     (m) =>
       m.type === 'settings' &&
       Array.isArray(m.connections) &&
-      m.connections.some((c) => c.kind === 'copilot'),
-    'the settings payload with the Copilot connection',
+      m.copilot !== undefined,
+    'the settings payload with copilot state',
     cardFrom,
   );
-  const entry = withConn.connections.find((c) => c.kind === 'copilot');
-  assert.equal(entry.keyStatus, 'set', 'a Copilot connection needs no key, so it is not "No key"');
+  // 2026-12-11 (founder): the count is dynamic. A stored Copilot connection
+  // that cannot be used (no session, no models here) is not counted or listed.
+  assert.equal(
+    withConn.connections.some((c) => c.kind === 'copilot'),
+    false,
+    'an unusable Copilot connection is not listed, so the count stays honest',
+  );
 
   const runFrom = posts.length;
   configured.receive({ type: 'ask', text: 'Hello from a Copilot connection.' });

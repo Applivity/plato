@@ -233,25 +233,11 @@ export async function copilotSignIn(
   // The models register a moment after the account lands (and the person may
   // be in the browser). Saying "signed in" while the card still reads signed
   // out was the wrong answer; the wait ends in an honest result either way.
-  await activateCopilotChat();
-  const waitMs = options.waitMs ?? 60_000;
-  const until = Date.now() + waitMs;
-  let openedChat = false;
-  for (;;) {
-    try {
-      if ((await listCopilotModels()).length > 0) return 'signed-in';
-    } catch {
-      // Ask again on the next tick.
-    }
-    if (Date.now() >= until) return 'no-models';
-    // Fallback only: if activation alone did not wake Copilot within ~10 s,
-    // open its view once. The normal path never needs this.
-    if (!openedChat && Date.now() > until - waitMs + 10_000) {
-      openedChat = true;
-      await openCopilotChat();
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
+  // This wait never signs in again: the command above is the only prompt.
+  const ready = await waitForCopilotModels({ waitMs: options.waitMs ?? 60_000 });
+  if (ready === 'ready') return 'signed-in';
+  if (ready === 'unavailable') return 'unavailable';
+  return 'no-models';
 }
 
 /**
@@ -283,37 +269,14 @@ export async function recheckCopilot(
   options: { waitMs?: number; intervalMs?: number } = {},
 ): Promise<'ready' | 'no-models' | 'unavailable'> {
   if (copilotLm() === undefined) return 'unavailable';
-  const meta = vscode as { commands?: typeof vscode.commands };
-  const commands = meta.commands;
-  if (commands !== undefined && typeof commands.getCommands === 'function') {
-    try {
-      const available = await commands.getCommands(true);
-      // Opening the built-in Chat view is what initializes Copilot's model
-      // list in a window that was signed in while Copilot was idle; every
-      // successful capture had that view open. It is also visible feedback
-      // that Check again did something.
-      await openCopilotChat();
-      if (available.includes('github.copilot.chat.triggerPermissiveSignIn')) {
-        await commands.executeCommand(
-          'github.copilot.chat.triggerPermissiveSignIn',
-        );
-      }
-    } catch {
-      // Best effort only; the listing below is the answer.
-    }
-  }
-  const waitMs = options.waitMs ?? 10_000;
-  const intervalMs = options.intervalMs ?? 2_000;
-  const until = Date.now() + waitMs;
-  for (;;) {
-    try {
-      if ((await listCopilotModels()).length > 0) return 'ready';
-    } catch {
-      // Next tick.
-    }
-    if (Date.now() >= until) return 'no-models';
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
+  // Check again may open the chat view (visible action, and it can wake
+  // Copilot) but must never raise a sign-in prompt: that belongs to the
+  // person's Sign in click alone (2026-12-11 sign-in loop).
+  await openCopilotChat();
+  return await waitForCopilotModels({
+    waitMs: options.waitMs ?? 10_000,
+    intervalMs: options.intervalMs ?? 2_000,
+  });
 }
 
 /** What one validation request proved about a model (2026-12-11). */
@@ -444,6 +407,36 @@ export async function validateCopilotCandidates(options: {
     // not-usable: advance to the next candidate.
   }
   return { chosen, outcomes };
+}
+
+/**
+ * Wait for Copilot's models without ever starting a sign-in (2026-12-11).
+ * Activation is attempted; the chat view opens once as a late fallback. This
+ * is what session-change and model-change handlers may call — never the
+ * sign-in command, which is reserved for the person's own click.
+ */
+export async function waitForCopilotModels(
+  options: { waitMs?: number; intervalMs?: number } = {},
+): Promise<'ready' | 'no-models' | 'unavailable'> {
+  if (copilotLm() === undefined) return 'unavailable';
+  await activateCopilotChat();
+  const waitMs = options.waitMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 2_000;
+  const until = Date.now() + waitMs;
+  let openedChat = false;
+  for (;;) {
+    try {
+      if ((await listCopilotModels()).length > 0) return 'ready';
+    } catch {
+      // Next tick.
+    }
+    if (Date.now() >= until) return 'no-models';
+    if (!openedChat && Date.now() > until - waitMs + 10_000) {
+      openedChat = true;
+      await openCopilotChat();
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
 }
 
 /** The code and a plain sentence for a refused LM request. */

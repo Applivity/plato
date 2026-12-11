@@ -135,6 +135,11 @@ assert.equal(
   1,
   'one primary action in the not-started state',
 );
+assert.equal(
+  /Sign in with GitHub/.test(inactive),
+  false,
+  'a session that exists never also shows the Sign in button (one truth)',
+);
 
 // The waiting state shows activity, and motion is optional.
 assert.match(waiting, /el\('span', 'spin'\)/, 'the wait carries a spinner');

@@ -43,6 +43,7 @@ await esbuild.build({
 const {
   CopilotProvider,
   activateCopilotChat,
+  waitForCopilotModels,
   probeCopilotModel,
   validateCopilotCandidates,
   copilotValidationKey,
@@ -391,7 +392,7 @@ console.log('copilot provider: error mapping ok');
   resetFake({ models: [{ id: 'fake-model' }] });
   globalThis.__lmFake.extension = { present: true, active: false };
   globalThis.__lmFake.appearAfter = 2;
-  assert.equal(await copilotSignIn({ waitMs: 2_000 }), 'signed-in');
+  assert.equal(await copilotSignIn({ waitMs: 5_000 }), 'signed-in');
   assert.equal(
     globalThis.__lmFake.activateCalls,
     1,
@@ -405,7 +406,7 @@ console.log('copilot provider: error mapping ok');
   assert.deepEqual(
     globalThis.__lmFake.commandsRun,
     ['github.copilot.chat.triggerPermissiveSignIn'],
-    'the Copilot sign-in command runs first',
+    'the Copilot sign-in command runs once, and it is the only sign-in action',
   );
   assert.equal(
     globalThis.__lmFake.authCalls,
@@ -573,8 +574,8 @@ console.log('copilot provider: error mapping ok');
   );
   assert.deepEqual(
     globalThis.__lmFake.commandsRun,
-    ['workbench.action.chat.open', 'github.copilot.chat.triggerPermissiveSignIn'],
-    'Check again opens the Chat view and nudges Copilot before listing',
+    ['workbench.action.chat.open'],
+    'Check again opens the Chat view but never raises a sign-in prompt',
   );
 
   resetFake({ models: [] });
@@ -611,6 +612,17 @@ console.log('copilot provider: error mapping ok');
     'no-models',
     'the poll times out with the no-models answer',
   );
+  // The shared wait never signs in; it activates and polls.
+  resetFake({ models: [{ id: 'm' }] });
+  globalThis.__lmFake.appearAfter = 2;
+  globalThis.__lmFake.extension = { present: true, active: false };
+  assert.equal(await waitForCopilotModels({ waitMs: 2_000, intervalMs: 5 }), 'ready');
+  assert.equal(globalThis.__lmFake.activateCalls, 1, 'the wait activates Copilot');
+  assert.equal(globalThis.__lmFake.commandsRun, undefined, 'and runs no command or sign-in');
+
+  resetFake({ models: [{ id: 'm' }] });
+  globalThis.__lmFake.appearAfter = 10_000;
+  assert.equal(await waitForCopilotModels({ waitMs: 30, intervalMs: 5 }), 'no-models');
   console.log('copilot provider: session presence and recheck ok');
 }
 

@@ -10,6 +10,7 @@ import {
   copilotSignIn,
   copilotSessionPresent,
   recheckCopilot,
+  waitForCopilotModels,
   copilotExtensionState,
   onCopilotModelsChanged,
   openCopilotChat,
@@ -6459,8 +6460,13 @@ class ChatHost {
     error = false,
   ): Promise<void> {
     const userRaw = new Set(rawUserConnections().map((u) => u.id));
+    // 2026-12-11 (founder): one truth per state. The Copilot state decides
+    // whether its connection may appear at all, so "Providers — N configured"
+    // counts a Copilot connection only while it is actually usable.
+    const copilotState = await this.copilotSettingsState();
     const connections = [];
     for (const c of readConnections()) {
+      if (c.kind === 'copilot' && !copilotState.signedIn) continue;
       // Copilot borrows the signed-in account; it has no key of Plato's.
       const keyStatus =
         c.kind === 'copilot' ||
@@ -6561,7 +6567,7 @@ class ChatHost {
       mcp: this.mcpStatus(),
       // 2026-12-11 (D49gy): the Copilot card's state. `experimental` is part of
       // the payload on purpose, so the label cannot drift from the feature.
-      copilot: await this.copilotSettingsState(),
+      copilot: copilotState,
       ...(flash ? { flash, ...(error ? { flashError: true } : {}) } : {}),
     });
     this.postModelState();
@@ -6912,16 +6918,40 @@ class ChatHost {
    * tone. Check again and Reload appear only when this times out.
    */
   private async onGithubSessionChange(): Promise<void> {
-    if (copilotLm() === undefined || this.copilotWaiting) return;
+    if (copilotLm() === undefined) return;
+    // Signed OUT: the stored Copilot connection cannot be used, so it goes.
+    // One truth per state — no "connected" count over a missing session.
+    if (!(await copilotSessionPresent())) {
+      await this.removeCopilotConnection();
+      void this.sendSettings();
+      return;
+    }
+    if (this.copilotWaiting) return;
     this.copilotWaiting = true;
     void this.sendSettings();
     try {
-      const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
-      if (outcome === 'ready') await this.syncCopilotConnection();
+      // No sign-in command here: a session change must never raise another
+      // prompt (2026-12-11 sign-in loop).
+      const outcome = await waitForCopilotModels({ waitMs: 30_000, intervalMs: 2_000 });
+      if (outcome === 'ready') {
+        await this.validateCopilotModels();
+        await this.syncCopilotConnection();
+      }
     } finally {
       this.copilotWaiting = false;
       void this.sendSettings();
     }
+  }
+
+  /** Remove the stored Copilot connection when it cannot be used. */
+  private async removeCopilotConnection(): Promise<void> {
+    const user = rawUserConnections();
+    if (!user.some((u) => u.kind === 'copilot')) return;
+    await vscode.workspace.getConfiguration('plato').update(
+      'connections',
+      user.filter((u) => u.kind !== 'copilot'),
+      vscode.ConfigurationTarget.Global,
+    );
   }
 
   /**
