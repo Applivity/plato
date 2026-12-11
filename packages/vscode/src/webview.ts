@@ -4181,10 +4181,15 @@ export function chatHtml(
         }
         const excluded = Array.isArray(cop.excluded) ? cop.excluded : [];
         if (excluded.length > 0) {
+          // 2026-12-11: a model Pluto cannot run on is named with its reason
+          // ("auto" refuses a tool-result follow-up; some models cannot call
+          // tools). The old sentence assumed tools were the only reason.
+          const parts = excluded.map((x) =>
+            typeof x === 'string'
+              ? String(x)
+              : String(x.id) + ' (' + String(x.reason || 'not usable for agent runs') + ')');
           card.appendChild(el('div', 'note',
-            excluded.length + (excluded.length === 1 ? ' model cannot' : ' models cannot')
-            + ' be used for agent runs because ' + (excluded.length === 1 ? 'it cannot' : 'they cannot')
-            + ' call tools: ' + excluded.join(', ')));
+            'Not offered for agent runs: ' + parts.join(', ') + '.'));
         }
         // 2026-12-11 (founder feedback): no Connect and no Stop control. The
         // person already controls this by being signed in (or not) in VS Code;

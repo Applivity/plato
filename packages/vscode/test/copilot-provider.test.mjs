@@ -95,10 +95,14 @@ const baseRequest = (over = {}) => ({
       maxInputTokens: 64000,
       toolCalling: true,
       imageInput: true,
+      usable: true,
+      unusableReason: null,
     },
     'the capabilities ride along, so the card can refuse a model without tools',
   );
   assert.equal(models[1].toolCalling, false);
+  assert.equal(models[1].usable, false);
+  assert.equal(models[1].unusableReason, 'cannot call tools');
 
   resetFake({ models: [] });
   assert.deepEqual(await listCopilotModels(), [], 'signed out is an empty list, not an error');
@@ -121,9 +125,10 @@ const baseRequest = (over = {}) => ({
   assert.ok(response.usage.inputTokens > 0, 'input tokens are counted with countTokens');
   assert.equal(response.usage.outputTokens, 2, 'output is estimated from the text');
   assert.equal(shared.requests.length, 1);
-  assert.ok(
-    typeof shared.requests[0].options.justification === 'string',
-    'the consent UI gets a justification',
+  assert.match(
+    String(shared.requests[0].options.justification),
+    /Plato sends this chat's messages to the GitHub Copilot models you select\. Your Copilot plan and its limits apply\./,
+    'the consent justification says what leaves the editor and what governs it',
   );
   assert.equal(
     'maxTokens' in shared.requests[0].options,
@@ -413,6 +418,43 @@ console.log('copilot provider: error mapping ok');
   assert.equal(await copilotSignIn(), 'failed', 'a failed sign-in is reported, not thrown');
 
   console.log('copilot provider: sign-in route ok');
+}
+
+/* ------------------------------------- the auto router is not offered */
+
+{
+  resetFake({
+    models: [
+      { id: 'auto', family: 'albatross', capabilities: { supportsToolCalling: true } },
+      { id: 'copilot-utility', capabilities: { supportsToolCalling: true } },
+    ],
+  });
+  const models = await listCopilotModels();
+  assert.equal(models[0].usable, false, 'Copilot auto is not offered for agent runs');
+  assert.equal(models[0].unusableReason, 'cannot continue after a tool result');
+  assert.equal(models[1].usable, true, 'a concrete model is offered');
+
+  // If a stored connection still names auto, the refusal is plain and names
+  // the next step — and never a vendor host.
+  resetFake({
+    models: [
+      {
+        id: 'auto',
+        capabilities: { supportsToolCalling: true },
+        script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }],
+      },
+    ],
+  });
+  await assert.rejects(
+    new CopilotProvider().completeTurn(baseRequest({ model: 'copilot:auto' })),
+    (error) => {
+      assert.match(String(error.message), /Auto routing cannot answer a follow-up/);
+      assert.match(String(error.message), /Settings → Providers/);
+      assert.equal(/api\.anthropic\.com/.test(String(error.message)), false);
+      return true;
+    },
+  );
+  console.log('copilot provider: auto router excluded and refused plainly');
 }
 
 /* ------------------------------- extension detection, event and chat open */

@@ -6391,7 +6391,7 @@ class ChatHost {
     waiting: boolean;
     extension: { present: boolean; active: boolean };
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
-    excluded: string[];
+    excluded: { id: string; reason: string }[];
   }> {
     const connected = readConnections().some((c) => c.kind === 'copilot');
     if (copilotLm() === undefined) {
@@ -6422,14 +6422,19 @@ class ChatHost {
         waiting: this.copilotWaiting,
         extension: copilotExtensionState(),
         models: models
-          .filter((m) => m.toolCalling !== false)
+          .filter((m) => m.usable)
           .map((m) => ({
             id: m.id,
             name: m.name,
             family: m.family,
             maxInputTokens: m.maxInputTokens,
           })),
-        excluded: models.filter((m) => m.toolCalling === false).map((m) => m.id),
+        excluded: models
+          .filter((m) => !m.usable)
+          .map((m) => ({
+            id: m.id,
+            reason: m.unusableReason ?? 'not usable for agent runs',
+          })),
       };
     } catch {
       return {
@@ -6925,7 +6930,7 @@ class ChatHost {
     } catch {
       return false;
     }
-    const usable = models.filter((m) => m.toolCalling !== false);
+    const usable = models.filter((m) => m.usable);
     if (usable.length === 0) return false;
     const ids = usable.map((m) => m.id);
     const user = rawUserConnections();
@@ -9650,9 +9655,15 @@ class ChatHost {
         conn.kind === 'openai'
           ? `${conn.id} (${conn.baseUrl ?? 'https://api.openai.com/v1'})`
           : `${conn.id} (api.anthropic.com)`;
+      // 2026-12-11 (Windows): a Copilot request has no endpoint of Plato's to
+      // name — the provider's sentence already names GitHub Copilot and the
+      // next step. The "Sent to ..." wrapper is for keyed endpoints only; it
+      // put "api.anthropic.com" in front of a Copilot error.
       const text =
-        `Sent to ${wentTo} for model "${parts?.model ?? ref}".\n` +
-        describeError(e);
+        conn.kind === 'copilot'
+          ? describeError(e)
+          : `Sent to ${wentTo} for model "${parts?.model ?? ref}".\n` +
+            describeError(e);
       this.send('error', text);
       this.push({ k: 'msg', cls: 'bot', who: 'Error', text });
     } finally {

@@ -55,6 +55,19 @@ export interface CopilotModelInfo {
    */
   toolCalling: boolean | number | null;
   imageInput: boolean | null;
+  /**
+   * 2026-12-11 (Windows): whether Plato can run on this model at all. A model
+   * that cannot call tools, or the Copilot "auto" router (which refuses a
+   * follow-up that carries only a tool result), is not offered.
+   */
+  usable: boolean;
+  /** Why not, in the card's own words; null when usable. */
+  unusableReason: string | null;
+}
+
+/** The Copilot router cannot answer a tool-result-only follow-up. */
+function isAutoRouter(id: string): boolean {
+  return id.toLowerCase() === 'auto';
 }
 
 /** Whether Copilot Chat is installed, and whether it has started in this window. */
@@ -138,20 +151,31 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
   const lm = copilotLm();
   if (lm === undefined) return [];
   const models = await lm.selectChatModels({ vendor: 'copilot' });
-  return models.map((model) => ({
-    id: model.id,
-    name: model.name,
-    family: model.family,
-    maxInputTokens: model.maxInputTokens,
-    toolCalling:
+  return models.map((model) => {
+    const toolCalling =
       model.capabilities?.supportsToolCalling === undefined
         ? null
-        : model.capabilities.supportsToolCalling,
-    imageInput:
+        : model.capabilities.supportsToolCalling;
+    const imageInput =
       model.capabilities?.supportsImageToText === undefined
         ? null
-        : model.capabilities.supportsImageToText,
-  }));
+        : model.capabilities.supportsImageToText;
+    const usable = toolCalling !== false && !isAutoRouter(model.id);
+    return {
+      id: model.id,
+      name: model.name,
+      family: model.family,
+      maxInputTokens: model.maxInputTokens,
+      toolCalling,
+      imageInput,
+      usable,
+      unusableReason: usable
+        ? null
+        : toolCalling === false
+          ? 'cannot call tools'
+          : 'cannot continue after a tool result',
+    };
+  });
 }
 
 /**
@@ -561,7 +585,7 @@ export class CopilotProvider implements ChatProvider {
         messages,
         {
           justification:
-            'Plato needs to use GitHub Copilot models to answer your chat messages.',
+            "Plato sends this chat's messages to the GitHub Copilot models you select. Your Copilot plan and its limits apply.",
           ...(tools.length > 0
             ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto }
             : {}),
@@ -595,6 +619,14 @@ export class CopilotProvider implements ChatProvider {
         const cancelled = new Error('cancelled');
         cancelled.name = 'AbortError';
         throw cancelled;
+      }
+      const raw = error instanceof Error ? error.message : '';
+      if (/Auto mode needs a prompt or a command/i.test(raw)) {
+        // 2026-12-11 (Windows): measured. "auto" routes only a prompt or a
+        // command; Plato's second turn carries only the tool result.
+        throw new Error(
+          "GitHub Copilot's Auto routing cannot answer a follow-up that carries only a tool result. Choose a specific Copilot model in Settings → Providers.",
+        );
       }
       throw new Error(copilotRefusal(error).message);
     } finally {
