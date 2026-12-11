@@ -11182,3 +11182,28 @@ only.**
     0.31.31 run showed a cost on the done row, fixed at 0.31.32 (artifact
     796,911 bytes, SHA-256
     `94533620bba111df8860311b1b571324517d30bee4488d3da7e8481bfacf1946`).
+
+## A pre-release audit of the Copilot round finds two defects (2026-12-11)
+
+**D49gz — signing out on a Copilot-only setup left the composer holding a dead
+model, and the ready card named only one moment for a dialog that can appear at
+two. Both are fixed in 0.31.54.**
+
+- **The dead model after sign-out.** On a setup with no keyed provider, signing
+  out left the stored model as a `copilot` ref. `syncCopilotConnection`
+  returned at the sign-out guard before the selection reset,
+  `removeCopilotConnection` filtered only the connections, and the model
+  resolver falls back to the stored preference when no models are available —
+  so the composer kept the dead model, and the next send refused it as an
+  unknown connection.
+- **The fix.** The sign-out writes the same default the model setting is read
+  with (`anthropic:claude-sonnet-4-5`) and assigns `modelOverride`.
+- **The consent sentence.** The ready card said the one-time consent dialog
+  appears "on your first message". The model check issues the first
+  `sendRequest` before any message, so the dialog can appear at sign-in or when
+  Settings opens. The sentence now names both moments.
+- **Evidence.** A host check fails on the old code (actual true, expected false
+  at `copilot-host.test.mjs:379`) and passes after the fix, 53 checks; 43/43
+  unit files; all render suites pass. Commit `a0ac4de`.
+- **Versions.** VS Code 0.31.54. Source only, not released; the UI is frozen
+  pending the founder's release decision.
