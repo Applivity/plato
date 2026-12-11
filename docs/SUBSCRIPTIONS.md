@@ -182,6 +182,12 @@ What the API actually gives, measured while building the first version
 - **Consent is a gate.** Copilot's models sit behind a per-extension access
   gate. VS Code asks once, per extension, and the card's Connect action raises
   that dialog at the point of use.
+- **The card has one action per state.** Signed out, it says so and offers
+  Sign in with GitHub; ready to connect, it offers Connect; connected, it shows
+  the model list and a secondary Disconnect. The sign-in button starts the flow
+  itself — Copilot's command first, the documented authentication call as
+  fallback — waits up to 60 s, and a non-modal toast reports the browser
+  hand-off.
 - **The list is Copilot's.** Plato lists the models Copilot offers and excludes
   those that cannot call tools. A model reserved for VS Code core passes its
   own sentence through instead of being hidden.
@@ -222,10 +228,13 @@ History summary and the run detail all suppress it, because the cost is
 Copilot's, not Plato's. Keyed providers keep their price lines. The provider
 is marked experimental.
 
-**Status.** Built in source at VS Code 0.31.32 (0.31.31 carried the provider;
-0.31.32 fixed the price defect the first signed-in run found). Not released.
-The first signed-in run listed seven models, four of them answered, and a tool
-round trip read `README.md` and quoted a token from it.
+**Status.** Built in source at VS Code 0.31.33 (0.31.31 carried the provider;
+0.31.32 fixed the price defect the first signed-in run found; 0.31.33 gave the
+card its one-action sign-in flow). Not released. The first signed-in run listed
+seven models, four of them answered, and a tool round trip read `README.md` and
+quoted a token from it. The 0.31.33 check proved the flow starts from a
+signed-out window; reaching Ready after a completed sign-in rests on the real
+run and the provider tests.
 
 ## The decision record (2026-12-11)
 

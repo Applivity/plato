@@ -11108,6 +11108,19 @@ only.**
 - **Consent is a gate.** Copilot's models sit behind a per-extension access
   gate. The card's Connect action runs a tiny request to raise the dialog at
   the point of use.
+- **The card has one action per state.** The founder reported that the
+  signed-out card said "Signed out" and offered no action. The Copilot block
+  now sits after the keyed providers and Add a provider, under a divider
+  reading OR with the sentence "Or use the GitHub Copilot plan you already pay
+  for — no API key." Signed out, it says "You are not signed in to GitHub
+  Copilot in this window." and offers Sign in with GitHub; ready to connect
+  offers Connect; connected shows the model list and a secondary Disconnect.
+- **The button starts the sign-in itself.** Copilot's own command runs first —
+  a plain GitHub session can exist while Copilot exposes no models, measured —
+  the documented authentication call is the fallback, and a wait of up to 60 s
+  ends in one of two states: ready to connect, or "signed in but Copilot
+  reported no models yet". A non-modal toast reports the browser hand-off; a
+  host without the model API stays silent.
 - **The model list.** Models that cannot call tools are excluded. A model
   reserved for VS Code core passes its own sentence through instead of being
   hidden.
@@ -11116,7 +11129,8 @@ only.**
   theirs.
 - **The label.** The provider is marked experimental.
 - **Versions.** VS Code 0.31.31 builds the provider; 0.31.32 fixes the first
-  run's defect. Source only, not released.
+  run's price defect; 0.31.33 gives the card its one-action sign-in flow.
+  Source only, not released.
 - **Evidence.** Installed 0.31.31 in a fresh profile; the founder signed in
   himself and allowed consent; seven models were listed and four answered. One
   tool round trip read `README.md` and the reply quoted
@@ -11125,3 +11139,12 @@ only.**
   42/42, render suites pass. Artifact `plato-0.31.32.vsix`, 796,911 bytes,
   SHA-256
   `94533620bba111df8860311b1b571324517d30bee4488d3da7e8481bfacf1946`.
+- **The 0.31.33 check.** In an installed signed-out window, the block rendered
+  as above, and the click raised VS Code's "The extension 'Plato by Applivity'
+  wants to sign in using GitHub" dialog with the toast. Suite 42/42, render
+  suites pass. Artifact `plato-0.31.33.vsix`, 797,455 bytes, SHA-256
+  `264229a24d5d09d9bc2fcddcb4b277c8802700158cc6e8a66b238b4258357a2c`.
+  Screenshots C1 (signed out), C2 (click) and P10 (final run) are in
+  `plato-artifacts/copilot-2026-12-11/`. Honest limit: the check proves the
+  flow starts; the card reaching Ready after a completed sign-in rests on the
+  earlier real run and the provider tests.
