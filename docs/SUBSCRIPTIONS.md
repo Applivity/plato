@@ -179,18 +179,29 @@ What the API actually gives, measured while building the first version
   never assumed.
 - **Refusals are plain.** A refused request becomes a plain sentence and is
   never retried.
-- **Consent is a gate.** Copilot's models sit behind a per-extension access
-  gate. VS Code shows its model-access consent once, when the first message is
-  sent.
-- **The card follows the session.** It listens to GitHub session changes and
-  redraws; the host picks up a signed-in connection silently. Its states are
-  not signed in → signed in with no models ("Check again", "Reload window") →
-  ready with models → connected, and the chip follows the strongest true fact.
-  The ready state is informational: signing in to VS Code is the action.
+- **Sign-in is one click, and no scope is requested.** Plato calls Copilot's
+  own sign-in command only. The Windows GitHub session never carries a
+  `copilot` scope; asking for one produced a false "signed out" and a sign-in
+  loop. Session detection is a silent, scope-free lookup, and the status
+  follows event order with the model list as the platform's truth.
+- **One action per state.** Signed out, Signing in, Signed in while waiting for
+  Copilot, installed but not started (Open Copilot Chat and Check again),
+  ready, or connected. A 60 s attempt ends with a plain message, and activity
+  lines are announced to assistive technology; reduced motion keeps a static
+  cue.
+- **The model offer is evidence-based.** Every unknown model is tried once per
+  id@version — at sign-in and when the list changes, with a cap of 10 — and a
+  quota or permission answer stops the pass. Refusals keep the platform's own
+  sentence. Unusable models, including `auto` and VS Code's internal ones, sit
+  behind a collapsed "N models are not available for agent runs" line with a
+  plain reason instead of appearing in the list.
+- **Consent.** VS Code shows its one-time model-access dialog at the first sent
+  message. There is no justification line, and the display name is "Plato".
 - **The copy.** "Or use your existing GitHub Copilot subscription."
-- **The list is Copilot's.** Plato lists the models Copilot offers and excludes
-  those that cannot call tools. A model reserved for VS Code core passes its
-  own sentence through instead of being hidden.
+- **No price, ever.** A Copilot run never displays a cost: the done row, the
+  History summary and the run detail all suppress it, and usage is estimated
+  and tilde-marked. Sign-out clears the connection, the models, the composer
+  list and the provider count.
 
 **What it keeps.** Plato's own loop, prompt, tools, approvals, protected-file
 policy, attachment pipeline and run record. This is a model provider inside
@@ -223,19 +234,21 @@ dependency — the adapter uses the built-in `vscode` module. The bulk of the
 work is in the failure paths: quota exhaustion, a model without tools or
 images, a model that vanishes.
 
-**The price rule.** A Copilot run never displays a cost. The done row, the
-History summary and the run detail all suppress it, because the cost is
-Copilot's, not Plato's. Keyed providers keep their price lines. The provider
-is marked experimental.
+**The label.** The provider is marked experimental. Keyed providers keep their
+price lines; a Copilot run does not show one.
 
-**Status.** Built in source at VS Code 0.31.38 (0.31.31 carried the provider;
-0.31.32 fixed the price defect the first signed-in run found; 0.31.33 gave the
-card its first one-action form; 0.31.38 replaced it with the session-following
-card that the founder's staged-window pass shaped). Not released. The first
-signed-in run listed seven models, four of them answered, and a tool round trip
-read `README.md` and quoted a token from it. The founder's remaining acceptance
-is to drive the full flow himself in the staged window; the earlier full run on
-0.31.31 remains the signed-in proof.
+**Status.** Settled in source at VS Code 0.31.53, with the UI frozen pending the
+founder's release decision; not released. The round went through many builds
+because the first design assumed the macOS test build's session behaviour held
+on Windows, and the final rule — event order, models as truth — replaced those
+assumptions. Evidence: real signed-in runs on the Windows 11 box with the
+founder's free and paid accounts; a full run at 0.31.31 with `gpt-4o-mini` read
+`README.md` and quoted a token from it; sign-in, sign-out, one prompt per click
+and the consent dialog were each observed in a real window; 43/43 unit files
+and all render suites pass, plus a host harness running the real extension
+against a fake `vscode.lm`. Artifact `plato-0.31.53.vsix`, 800,944 bytes,
+SHA-256
+`46af85fa6b70b9646be5b65e921158097b1bee02e4e59b9b8df1a27935fcb3ff`.
 
 ## The decision record (2026-12-11)
 

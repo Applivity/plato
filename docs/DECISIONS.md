@@ -11105,60 +11105,80 @@ only.**
     estimated, and the total carries a tilde.
   - Tool calling and image input are per model and read at runtime.
   - A refusal is mapped to a plain sentence and never retried.
-- **Consent appears at the first sent message.** Copilot's models sit behind a
-  per-extension access gate. At 0.31.33 the card's Connect action raised it;
-  from 0.31.38 VS Code shows its model-access consent once, when the first
-  message is sent.
-- **The card follows the founder's flow, and its earlier one-action form was
-  superseded.** At 0.31.33 the card offered one action per state — Sign in with
-  GitHub, Connect, Disconnect — under a divider reading OR with "Or use the
-  GitHub Copilot plan you already pay for — no API key." Using the staged
-  window, the founder found three things the tests missed: a browser sign-in
-  landing while Settings was open left "Signed out" on a real session; the chip
-  could read "Connected" above a "not signed in" sentence; and the
-  Connect/Disconnect buttons were steps he already controls by signing in to VS
-  Code. The 0.31.38 card replaces that form.
-- **The card listens and redraws.** It follows GitHub session changes. The host
-  also picks up a signed-in Copilot connection silently: with Settings open, on
-  a session change, after a sign-in, and after "Check again".
-- **The states follow the strongest true fact.** Not signed in → signed in with
-  no models ("Check again", "Reload window") → ready with models → connected.
-  The chip follows the strongest true fact, and the ready state is
-  informational, not an action.
-- **The sign-in scaffolding is gone.** The Connect handler, its method and
-  `probeCopilot()` were removed as dead code, with their tests.
+- **One-click sign-in.** Plato calls Copilot's own sign-in command only, and
+  never asks for a scope. The Windows GitHub session never carries a `copilot`
+  scope; requesting one produced a false "signed out" and a sign-in loop.
+  Session detection is a silent, scope-free session lookup. The model list is
+  the platform's truth, and the status follows event order: a model listing
+  newer than a sign-out event means ready; a removal newer than a listing means
+  signed out, even while Copilot briefly still lists models.
+- **States, one action each.** Signed out (red) with Sign in with GitHub;
+  Signing in (amber, spinner, no buttons); Signed in, waiting for Copilot
+  (spinner); installed but not started (Open Copilot Chat and Check again);
+  ready (the models, informational) or connected. A 60 s attempt ends with a
+  plain message. Activity lines are announced (`role=status`, `aria-live`
+  polite), and reduced motion keeps a static cue.
+- **The model offer is evidence-based, never a name list.** Every unknown model
+  is tried once per id@version — at sign-in and when the model list changes,
+  with a cap of 10. A quota or permission answer stops the pass and brands
+  nothing. A version change revalidates that model once. Refusals are stored
+  with the platform's own sentence. The stored connection, the composer and the
+  card all draw from that validated set, and a stale selection resets. `auto`
+  and VS Code's internal models are not usable and appear only under the
+  disclosure line.
+- **The disclosure.** A collapsed line reads "N models are not available for
+  agent runs". It expands to rows of id, a plain reason ("Reserved by VS Code
+  for its own use") and the platform sentence only when it adds text,
+  truncated above 120 characters; it scrolls past 240 px.
+- **Consent.** VS Code shows its one-time model-access dialog at the first sent
+  message. There is no justification line. The display name is "Plato" (it was
+  "Plato by Applivity"), guarded by a packaging test.
 - **The copy.** "Or use your existing GitHub Copilot subscription." The earlier
   OR sentence and the "no API key" phrasing are gone.
-- **The model list.** Models that cannot call tools are excluded. A model
-  reserved for VS Code core passes its own sentence through instead of being
-  hidden.
 - **The price rule.** A Copilot run never displays a cost: the done row, the
-  History summary and the run detail all suppress it. Keyed providers keep
-  theirs.
-- **The label.** The provider is marked experimental.
-- **Versions.** VS Code 0.31.31 builds the provider; 0.31.32 fixes the first
-  run's price defect; 0.31.33 gave the card its one-action form, superseded at
-  0.31.38; 0.31.38 is the revised card. Source only, not released.
-- **Evidence.** Installed 0.31.31 in a fresh profile; the founder signed in
-  himself and allowed consent; seven models were listed and four answered. One
-  tool round trip read `README.md` and the reply quoted
-  `PLATO-COPILOT-TOKEN-7QZ4`. That run exposed the price defect — the done row
-  showed a cost — and 0.31.32 fixes it, with host tests on both sides. Suite
-  42/42, render suites pass. Artifact `plato-0.31.32.vsix`, 796,911 bytes,
-  SHA-256
-  `94533620bba111df8860311b1b571324517d30bee4488d3da7e8481bfacf1946`.
-- **The 0.31.33 check (superseded at 0.31.38).** In an installed signed-out
-  window, the block rendered its signed-out state, and the click raised VS
-  Code's "The extension 'Plato by Applivity' wants to sign in using GitHub"
-  dialog with the toast. Suite 42/42, render
-  suites pass. Artifact `plato-0.31.33.vsix`, 797,455 bytes, SHA-256
-  `264229a24d5d09d9bc2fcddcb4b277c8802700158cc6e8a66b238b4258357a2c`.
-  Screenshots C1 (signed out), C2 (click) and P10 (final run) are in
-  `plato-artifacts/copilot-2026-12-11/`. Honest limit: the check proves the
-  flow starts; the card reaching Ready after a completed sign-in rests on the
-  earlier real run and the provider tests.
-- **The 0.31.38 check.** Suite 42/42. Artifact `plato-0.31.38.vsix`, 797,737
-  bytes (779 KB), SHA-256
-  `3aa9da6ea123bb9fbbc004aba499839758a838a5e51a755d2a5464aa5c02634c`. The
-  founder's remaining acceptance is to drive the full flow himself in the
-  staged window; the earlier full run on 0.31.31 remains the signed-in proof.
+  History summary and the run detail all suppress it. Usage is estimated and
+  marked with a tilde. Keyed providers keep their price lines.
+- **Sign-out clears everything.** The connection, the models, the composer's
+  list and the provider count all reset.
+- **Scope and label.** VS Code only; no equivalent API exists in Visual Studio
+  or the CLI. The provider is marked experimental.
+- **Why it took many builds.** The first design assumed the macOS test build's
+  session behaviour held on Windows; the final rule — event order, models as
+  truth — replaced the assumptions.
+- **Versions.** 0.31.31 builds the provider; 0.31.32 fixed the first run's
+  price defect; 0.31.38 revised the card; 0.31.53 is the settled form. Source
+  only, not released; the UI is frozen pending the founder's release decision.
+- **Evidence.** Real signed-in runs on the Windows 11 box with the founder's
+  free and paid accounts. A full run at 0.31.31 with `gpt-4o-mini` read
+  `README.md` and quoted `PLATO-COPILOT-TOKEN-7QZ4`. Sign-in, sign-out, one
+  prompt per click and the consent dialog were each observed in a real window.
+  43/43 unit files, all render suites pass, and a host harness runs the real
+  extension against a fake `vscode.lm`. Artifact `plato-0.31.53.vsix`, 800,944
+  bytes (782.17 KB), SHA-256
+  `46af85fa6b70b9646be5b65e921158097b1bee02e4e59b9b8df1a27935fcb3ff`.
+- **How it got here, kept for history (superseded at 0.31.53).**
+  - 0.31.33 gave the card one action per state — Sign in with GitHub, Connect,
+    Disconnect — under a divider reading OR with "Or use the GitHub Copilot
+    plan you already pay for — no API key." Driving the staged window, the
+    founder found three things the tests missed: a browser sign-in landing
+    while Settings was open left "Signed out" on a real session; the chip could
+    read "Connected" above a "not signed in" sentence; and the Connect and
+    Disconnect buttons were steps he already controls by signing in to VS Code.
+  - 0.31.38 made the card listen to GitHub session changes and redraw, with
+    states not signed in → signed in with no models ("Check again", "Reload
+    window") → ready with models → connected, the chip following the strongest
+    true fact, consent at the first sent message, and the Connect handler, its
+    method and `probeCopilot()` removed as dead code.
+  - The 0.31.33 check drove an installed signed-out window: the block rendered
+    and the click raised VS Code's "The extension 'Plato by Applivity' wants to
+    sign in using GitHub" dialog with a toast. Artifact `plato-0.31.33.vsix`,
+    797,455 bytes, SHA-256
+    `264229a24d5d09d9bc2fcddcb4b277c8802700158cc6e8a66b238b4258357a2c`;
+    screenshots C1 (signed out), C2 (click) and P10 (final run) are in
+    `plato-artifacts/copilot-2026-12-11/`.
+  - The 0.31.38 build was 797,737 bytes, SHA-256
+    `3aa9da6ea123bb9fbbc004aba499839758a838a5e51a755d2a5464aa5c02634c`.
+  - The first signed-in proof, and the defect it exposed, stand above: the
+    0.31.31 run showed a cost on the done row, fixed at 0.31.32 (artifact
+    796,911 bytes, SHA-256
+    `94533620bba111df8860311b1b571324517d30bee4488d3da7e8481bfacf1946`).
