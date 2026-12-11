@@ -448,6 +448,28 @@ console.log('copilot provider: error mapping ok');
     ['workbench.action.chat.open'],
     'the Chat view is opened even when the answer is no models',
   );
+
+  // The session-change auto-wait: models appear after a few polls.
+  resetFake({ models: [{ id: 'fake-model' }] });
+  globalThis.__lmFake.appearAfter = 2;
+  assert.equal(
+    await recheckCopilot({ waitMs: 2_000, intervalMs: 5 }),
+    'ready',
+    'a delayed model list is found by the poll',
+  );
+  assert.ok(
+    (globalThis.__lmFake.selects ?? 0) >= 3,
+    'after at least three queries',
+  );
+
+  // The timeout path: it ends honestly instead of polling forever.
+  resetFake({ models: [{ id: 'fake-model' }] });
+  globalThis.__lmFake.appearAfter = 10_000;
+  assert.equal(
+    await recheckCopilot({ waitMs: 30, intervalMs: 5 }),
+    'no-models',
+    'the poll times out with the no-models answer',
+  );
   console.log('copilot provider: session presence and recheck ok');
 }
 

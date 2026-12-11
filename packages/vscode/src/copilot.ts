@@ -181,7 +181,7 @@ export async function copilotSessionPresent(): Promise<boolean> {
  * Copilot lists nothing, 'unavailable' when this host has no Language Model API.
  */
 export async function recheckCopilot(
-  options: { waitMs?: number } = {},
+  options: { waitMs?: number; intervalMs?: number } = {},
 ): Promise<'ready' | 'no-models' | 'unavailable'> {
   if (copilotLm() === undefined) return 'unavailable';
   const meta = vscode as { commands?: typeof vscode.commands };
@@ -206,6 +206,7 @@ export async function recheckCopilot(
     }
   }
   const waitMs = options.waitMs ?? 10_000;
+  const intervalMs = options.intervalMs ?? 2_000;
   const until = Date.now() + waitMs;
   for (;;) {
     try {
@@ -214,7 +215,7 @@ export async function recheckCopilot(
       // Next tick.
     }
     if (Date.now() >= until) return 'no-models';
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }
 

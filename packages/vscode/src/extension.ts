@@ -1765,6 +1765,8 @@ class ChatHost {
   // picker's own decision (D49x) already refused to accept for the model.
   private mode: Mode = 'edit';
   private readonly sessionWrites = new Set<string>();
+  /** 2026-12-11: a session-change poll for Copilot's models is in flight. */
+  private copilotWaiting = false;
   private readonly sessionApprovals = new Set<string>();
   /**
    * D49bc: protected files the user chose to show IN FULL this session.
@@ -2159,14 +2161,7 @@ class ChatHost {
     ) {
       ctx.subscriptions.push(
         authApi.onDidChangeSessions((e) => {
-          if (e.provider.id === 'github') {
-            // Pick the new session up and make the models available without
-            // asking the person to press anything.
-            void (async () => {
-              await this.syncCopilotConnection();
-              void this.sendSettings();
-            })();
-          }
+          if (e.provider.id === 'github') void this.onGithubSessionChange();
         }),
       );
     }
@@ -6375,6 +6370,7 @@ class ChatHost {
     githubSignedIn: boolean;
     signedIn: boolean;
     connected: boolean;
+    waiting: boolean;
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
     excluded: string[];
   }> {
@@ -6386,6 +6382,7 @@ class ChatHost {
         githubSignedIn: false,
         signedIn: false,
         connected,
+        waiting: false,
         models: [],
         excluded: [],
       };
@@ -6402,6 +6399,7 @@ class ChatHost {
         githubSignedIn,
         signedIn: models.length > 0,
         connected,
+        waiting: this.copilotWaiting,
         models: models
           .filter((m) => m.toolCalling !== false)
           .map((m) => ({
@@ -6419,6 +6417,7 @@ class ChatHost {
         githubSignedIn,
         signedIn: false,
         connected,
+        waiting: this.copilotWaiting,
         models: [],
         excluded: [],
       };
@@ -6877,6 +6876,25 @@ class ChatHost {
    * prompt still appears once, when the first message is actually sent.
    * Returns true when the stored connection changed.
    */
+  /**
+   * A GitHub session just changed (2026-12-11): the exact moment a browser
+   * sign-in lands. Pick it up, nudge Copilot, and poll its model list for up
+   * to ~30 s so the card heals itself; the page shows the wait in the amber
+   * tone. Check again and Reload appear only when this times out.
+   */
+  private async onGithubSessionChange(): Promise<void> {
+    if (copilotLm() === undefined || this.copilotWaiting) return;
+    this.copilotWaiting = true;
+    void this.sendSettings();
+    try {
+      const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
+      if (outcome === 'ready') await this.syncCopilotConnection();
+    } finally {
+      this.copilotWaiting = false;
+      void this.sendSettings();
+    }
+  }
+
   private async syncCopilotConnection(): Promise<boolean> {
     if (copilotLm() === undefined) return false;
     let models: Awaited<ReturnType<typeof listCopilotModels>>;

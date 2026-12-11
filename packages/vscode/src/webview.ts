@@ -1078,6 +1078,9 @@ export function chatHtml(
                      border-color:rgba(115,201,145,.35); }
   .conn .cstat.miss { color:var(--vscode-testing-iconFailed,#f14c4c);
                       border-color:rgba(241,76,76,.35); }
+  /* 2026-12-11: "signed in, waiting for Copilot" is normal, not a failure. */
+  .conn .cstat.warn { color:var(--vscode-editorWarning-foreground,#d9a441);
+                      border-color:rgba(217,164,65,.35); }
   .conn .cstat .dot { width:7px; height:7px; border-radius:50%;
                       background:currentColor; }
   .conn .cbase { font-size:11.5px; color:var(--pl-muted);
@@ -4082,9 +4085,12 @@ export function chatHtml(
           : cop.signedIn
             ? 'Ready'
             : cop.githubSignedIn ? 'Signed in' : 'Signed out';
-      const statClass = chipState === 'Connected' || chipState === 'Ready'
-        ? 'cstat set'
-        : 'cstat miss';
+      // Connected/Ready are good (green); Signed in is a normal wait (amber);
+      // only Signed out is the miss tone (red).
+      const statClass =
+        chipState === 'Connected' || chipState === 'Ready'
+          ? 'cstat set'
+          : chipState === 'Signed in' ? 'cstat warn' : 'cstat miss';
       const statText = chipState;
       const stat = el('span', statClass);
       stat.appendChild(el('span', 'dot'));
@@ -4103,17 +4109,25 @@ export function chatHtml(
         card.appendChild(crow);
       } else if (!cop.signedIn) {
         // 2026-12-11: the browser sign-in can land before Copilot lists a
-        // model. That is not "signed out"; say what it is, and re-check.
-        card.appendChild(el('div', 'note',
-          'You are signed in to GitHub, but GitHub Copilot has not provided its models in this window yet.'));
-        const crow = el('div', 'crow');
-        crow.appendChild(sbtn('Check again', () => {
-          vsapi.postMessage({ type: 'settings-copilot-recheck' });
-        }, 'primary'));
-        crow.appendChild(sbtn('Reload window', () => {
-          vsapi.postMessage({ type: 'settings-copilot-reload' });
-        }, 'secondary'));
-        card.appendChild(crow);
+        // model. While the host is polling, this is a normal wait, not a dead
+        // end: one sentence, no buttons, and it heals itself.
+        if (cop.waiting) {
+          card.appendChild(el('div', 'note',
+            'Signed in. Waiting for GitHub Copilot to start\u2026'));
+        } else {
+          card.appendChild(el('div', 'note',
+            'You are signed in to GitHub, but GitHub Copilot has not provided its models in this window yet.'));
+          card.appendChild(el('div', 'note',
+            'If the browser opened a different VS Code window, sign in there with the Accounts icon.'));
+          const crow = el('div', 'crow');
+          crow.appendChild(sbtn('Check again', () => {
+            vsapi.postMessage({ type: 'settings-copilot-recheck' });
+          }, 'primary'));
+          crow.appendChild(sbtn('Reload window', () => {
+            vsapi.postMessage({ type: 'settings-copilot-reload' });
+          }, 'secondary'));
+          card.appendChild(crow);
+        }
       } else {
         card.appendChild(el('div', 'note',
           'Ready — using the GitHub Copilot plan signed in to this window.'));

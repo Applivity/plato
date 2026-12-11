@@ -70,22 +70,56 @@ assert.equal(
 
 // Signed in to GitHub, no Copilot models YET (2026-12-11): not "signed out".
 const noModelsAt = card.indexOf('} else if (!cop.signedIn) {');
-const noModels = card.slice(noModelsAt, card.indexOf('} else {', noModelsAt));
+// The branch contains its own if/else, so the next "} else {" belongs to the
+// inner wait; the ready sentence is the reliable end of the timed-out branch.
+const noModels = card.slice(noModelsAt, card.indexOf("'Ready — using", noModelsAt));
 assert.match(
   noModels,
-  /signed in to GitHub, but GitHub Copilot has not provided its models/,
+  /You are signed in to GitHub, but GitHub Copilot has not provided its models/,
   'a session without models is named for what it is',
 );
-assert.match(noModels, /type: 'settings-copilot-recheck'/, 'Check again re-lists the models');
-assert.match(noModels, /type: 'settings-copilot-reload'/, 'and Reload is offered beside it');
+assert.match(noModels, /settings-copilot-recheck/, 'Check again re-lists the models');
+assert.match(noModels, /settings-copilot-reload/, 'and Reload is offered beside it');
+assert.match(
+  noModels,
+  /the browser opened a different VS Code window, sign in there with the Accounts icon/,
+  'the dead end names the realistic cause',
+);
 assert.equal(
   (noModels.match(/, 'primary'\)/g) || []).length,
   1,
-  'the no-models state has exactly one primary action',
+  'the timed-out state has exactly one primary action',
+);
+
+// While the host is polling, it is a normal wait: one sentence, no buttons.
+const waitingAt = noModels.indexOf('if (cop.waiting) {');
+const waiting = noModels.slice(waitingAt, noModels.indexOf('} else {', waitingAt));
+assert.match(
+  waiting,
+  /Signed in\. Waiting for GitHub Copilot to start\u2026/,
+  'the waiting sentence says what is happening',
+);
+assert.equal(
+  /sbtn\(|settings-copilot-/.test(waiting),
+  false,
+  'and offers no dead-end buttons while the poll runs',
+);
+
+// Tones: Signed in is amber (warn); only Signed out is the miss tone.
+assert.match(
+  html.slice(html.indexOf('.conn .cstat.warn')),
+  /cstat\.warn \{ color:var\(--vscode-editorWarning-foreground/,
+  'a warn tone exists for the transitional state',
+);
+assert.match(
+  card,
+  /chipState === 'Signed in' \? 'cstat warn' : 'cstat miss'/,
+  'Signed in uses warn; Signed out keeps miss',
 );
 
 // Signed in with models: ready, with no action at all (founder feedback).
-const signedIn = card.slice(card.indexOf('} else {'));
+const readyAt = card.indexOf("'Ready — using");
+const signedIn = card.slice(card.lastIndexOf('} else {', readyAt));
 assert.equal(
   /sbtn\(|settings-copilot-(connect|disconnect)/.test(signedIn),
   false,

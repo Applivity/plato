@@ -174,6 +174,14 @@ export const lm = {
   async selectChatModels(selector) {
     const shared = state();
     shared.selects = (shared.selects ?? 0) + 1;
+    // Model discovery can lag a sign-in: appearAfter models how many queries
+    // return nothing before the list exists.
+    if (
+      shared.appearAfter !== undefined &&
+      shared.selects <= shared.appearAfter
+    ) {
+      return [];
+    }
     const all = (shared.models ?? []).map((spec) => modelFor(spec));
     if (selector === undefined) return all;
     return all.filter(
