@@ -11,6 +11,27 @@ import {
   resolveMaxOutput,
   resolveOfferedModels,
 } from '../src/providers/registry.js';
+import type { ChatProvider, TurnResponse } from '../src/providers/types.js';
+
+/**
+ * Compile-time guard (2026-12-11): the provider id also names a host-supplied
+ * provider. `copilot` is the VS Code Language Model API — the VS Code host
+ * constructs it, core has no adapter for it, and it is not a connection. If
+ * the union narrows again, this declaration fails tsc.
+ */
+const HOST_SUPPLIED_PROVIDER: ChatProvider = {
+  id: 'copilot',
+  completeTurn: async (): Promise<TurnResponse> => ({
+    content: [],
+    usage: { inputTokens: 0, outputTokens: 0 },
+  }),
+};
+
+describe('ChatProvider id', () => {
+  it('admits a host-supplied provider id', () => {
+    expect(HOST_SUPPLIED_PROVIDER.id).toBe('copilot');
+  });
+});
 
 describe('parseModelRef', () => {
   const KNOWN = ['anthropic', 'openai', 'litellm'];

@@ -151,6 +151,12 @@ export interface TurnRequest {
 
 /** One API turn. Instances bind their credentials. */
 export interface ChatProvider {
-  readonly id: 'anthropic' | 'openai';
+  /**
+   * The wire the provider speaks. `copilot` names a host-supplied provider,
+   * not a connection: the VS Code host backs it with VS Code's Language Model
+   * API (GitHub Copilot), so it has no key and `createProvider` never returns
+   * it. The CLI and Visual Studio cannot construct one.
+   */
+  readonly id: 'anthropic' | 'openai' | 'copilot';
   completeTurn(req: TurnRequest): Promise<TurnResponse>;
 }
