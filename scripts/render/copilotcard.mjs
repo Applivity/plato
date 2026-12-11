@@ -80,6 +80,12 @@ const chip = (p) => p.evaluate(() => {
     text !== null && /Ready/.test(text),
     text,
   );
+  check(
+    'contradictory payload: the one-time consent sentence is shown',
+    text !== null &&
+      /VS Code asks once for permission to use Copilot, on your first message\./.test(text),
+    text,
+  );
   checkPageClean(p, 'contradictory payload');
   await p.close();
 }

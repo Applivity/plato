@@ -362,13 +362,12 @@ export async function probeCopilotModel(id: string): Promise<CopilotProbeOutcome
   const model = models.find((m) => m.id === id);
   if (model === undefined) return { kind: 'inconclusive', reason: 'model not found' };
   try {
-    const response = await model.sendRequest(
-      [vscode.LanguageModelChatMessage.User('Reply with OK.')],
-      {
-        justification:
-          "Plato sends this chat's messages to the GitHub Copilot models you select. Your Copilot plan and its limits apply.",
-      },
-    );
+    // 2026-12-11 (founder): no `justification`. VS Code shows one only when
+    // one is given ("Justification: …"); without it the dialog is the plain
+    // one-time access question, which is the whole of what we want to say.
+    const response = await model.sendRequest([
+      vscode.LanguageModelChatMessage.User('Reply with OK.'),
+    ]);
     for await (const _part of response.stream) {
       // One request is the point; the text does not matter.
     }
@@ -735,13 +734,12 @@ export class CopilotProvider implements ChatProvider {
     try {
       const response = await model.sendRequest(
         messages,
-        {
-          justification:
-            "Plato sends this chat's messages to the GitHub Copilot models you select. Your Copilot plan and its limits apply.",
-          ...(tools.length > 0
-            ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto }
-            : {}),
-        },
+        // No `justification` (2026-12-11, founder): VS Code renders one only
+        // when given, as a "Justification: …" line. The dialog's own sentence
+        // is enough; the card already says what is sent and whose plan governs.
+        tools.length > 0
+          ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto }
+          : undefined,
         source.token,
       );
       for await (const part of response.stream) {

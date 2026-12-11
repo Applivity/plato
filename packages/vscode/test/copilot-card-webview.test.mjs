@@ -184,6 +184,11 @@ assert.match(
   /Ready \u2014 using the GitHub Copilot plan signed in to this window\./,
   'it says plainly that the signed-in plan is in use',
 );
+assert.match(
+  signedIn,
+  /VS Code asks once for permission to use Copilot, on your first message\./,
+  'and it says the one-time consent dialog is coming, so it is not a surprise',
+);
 
 // The chip follows the derived status; Connected needs a stored connection.
 assert.match(

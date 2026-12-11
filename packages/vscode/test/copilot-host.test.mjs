@@ -22,7 +22,7 @@ import {
   stub,
   waitPost,
 } from './host-harness.mjs';
-import { resetFake } from './fake-lm-vscode.mjs';
+import { fireSessionChange, resetFake } from './fake-lm-vscode.mjs';
 
 try {
   /* ------------------------------------ the payload names the host limitation */
@@ -268,6 +268,11 @@ try {
   const values = card.modelItems.map((it) => it.value);
   assert.equal(values.includes('copilot:auto'), false, 'the composer never offers auto after sync');
   assert.ok(values.includes('copilot:gpt-4o-mini'), 'the composer offers the validated model');
+  assert.deepEqual(
+    values.filter((v) => String(v).startsWith('copilot:')).map((v) => String(v).slice('copilot:'.length)),
+    card.copilot.models.map((m) => m.id),
+    'the composer lists exactly the offered models, in the same order',
+  );
   assert.equal(card.defaultModel, 'copilot:gpt-4o-mini', 'the stale selection moved');
   const conn = card.connections.find((c) => c.kind === 'copilot');
   assert.deepEqual(conn.models, ['gpt-4o-mini'], 'the stored connection was rewritten from the offered set');
@@ -298,7 +303,58 @@ try {
   );
   assert.ok(removed, 'the removed model left the card and the composer');
 
-  console.log('copilot host: 31 checks passed');
+  // 2026-12-11 (founder, paid account): signing out of GitHub in VS Code must
+  // reach the card. VS Code fires the session event, but Copilot keeps listing
+  // its models until a reload. The session read is ABSENT — a definite answer —
+  // so it is authoritative: the connection and the cached list go, and the
+  // card reads Signed out over the stale list.
+  const stillListed = globalThis.__lmFake.models.map((m) => m.id);
+  assert.ok(stillListed.includes('gpt-4o-mini'), 'the fake still lists a stale model, as Copilot does');
+  globalThis.__lmFake.authMode = 'cancel';
+  const outFrom = posts.length;
+  fireSessionChange();
+  const out = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined && m.copilot.status === 'signed-out',
+    'the signed-out payload after the session event',
+    outFrom,
+  );
+  assert.equal(
+    out.connections.some((c) => c.kind === 'copilot'),
+    false,
+    'the stored Copilot connection is removed',
+  );
+  assert.equal(out.connections.length, 0, 'the providers count decrements');
+  assert.deepEqual(out.copilot.models, [], 'the cached model list is cleared from the card');
+  assert.equal(out.copilot.connected, false);
+  assert.equal(
+    out.modelItems.some((it) => String(it.value).startsWith('copilot:')),
+    false,
+    'the composer drops every Copilot model',
+  );
+
+  // A later model event with the session still absent keeps it signed out.
+  const againFrom = posts.length;
+  for (const listener of globalThis.__lmFake.modelListeners ?? []) listener();
+  const stillOut = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined && m.copilot.status === 'signed-out',
+    'still signed out after a stale model event',
+    againFrom,
+  );
+  assert.deepEqual(stillOut.copilot.models, [], 'a stale model event resurrects nothing');
+
+  // An UNKNOWN lookup is not absent: models still win over a failed read.
+  globalThis.__lmFake.authMode = 'throw';
+  const unknownFrom = posts.length;
+  for (const listener of globalThis.__lmFake.modelListeners ?? []) listener();
+  const unknownReady = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      m.copilot.status === 'ready' && m.copilot.models.length === 1,
+    'ready again once models exist and the lookup is only unknown',
+    unknownFrom,
+  );
+  assert.ok(unknownReady, 'models beat unknown, so the card returns to ready');
+
+  console.log('copilot host: 39 checks passed');
 } finally {
   stub.kill();
 }

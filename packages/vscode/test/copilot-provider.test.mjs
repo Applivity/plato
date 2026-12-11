@@ -129,14 +129,18 @@ const baseRequest = (over = {}) => ({
   assert.ok(response.usage.inputTokens > 0, 'input tokens are counted with countTokens');
   assert.equal(response.usage.outputTokens, 2, 'output is estimated from the text');
   assert.equal(shared.requests.length, 1);
-  assert.match(
-    String(shared.requests[0].options.justification),
-    /Plato sends this chat's messages to the GitHub Copilot models you select\. Your Copilot plan and its limits apply\./,
-    'the consent justification says what leaves the editor and what governs it',
+  // 2026-12-11 (founder): no `justification` is sent. VS Code renders one only
+  // when the extension gives one; without it the consent dialog is the plain
+  // one-time access question and nothing more.
+  assert.equal(
+    shared.requests[0].options,
+    undefined,
+    'a request without tools carries no options, so no Justification line',
   );
   assert.equal(
-    'maxTokens' in shared.requests[0].options,
-    false,
+    shared.requests[0].options === undefined ||
+      !('maxTokens' in shared.requests[0].options),
+    true,
     'maxTokens is deliberately not sent: the API cannot honour it',
   );
   console.log('copilot provider: stream and usage ok');
