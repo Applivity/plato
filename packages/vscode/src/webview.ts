@@ -4159,6 +4159,11 @@ export function chatHtml(
       } else {
         card.appendChild(el('div', 'note',
           'Ready — using the GitHub Copilot plan signed in to this window.'));
+        // 2026-12-11 (founder, paid account): VS Code's per-extension consent
+        // dialog appeared at the first message and surprised him. It is a
+        // one-time OS-level gate we cannot remove; saying so is the fix.
+        card.appendChild(el('div', 'note',
+          'VS Code asks once for permission to use Copilot, on your first message.'));
         const cmodels = Array.isArray(cop.models) ? cop.models : [];
         if (cmodels.length > 0) {
           const det = document.createElement('details');
@@ -4187,7 +4192,8 @@ export function chatHtml(
           const parts = excluded.map((x) =>
             typeof x === 'string'
               ? String(x)
-              : String(x.id) + ' (' + String(x.reason || 'not usable for agent runs') + ')');
+              : String(x.id) + ' (' +
+                String(x.reason || 'not usable for agent runs').replace(/\.\s*$/, '') + ')');
           card.appendChild(el('div', 'note',
             'Not offered for agent runs: ' + parts.join(', ') + '.'));
         }

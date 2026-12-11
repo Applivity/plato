@@ -160,6 +160,60 @@ await esbuild.build({
 await copyWasm(join(BUILD, 'wasm'));
 const { start } = createRequire(import.meta.url)(bundle);
 
+/* ------------------------------------------------- the Copilot-capable host */
+
+/**
+ * 2026-12-11: a second bundle of the SAME host, with `vscode` replaced by the
+ * shim plus the fake Language Model API (`test/copilot-shim.ts`). The Copilot
+ * card and the composer can only be checked against a host that has `vscode.lm`,
+ * which the Visual Studio shim deliberately does not.
+ */
+const COPILOT_SHIM = join(HERE, 'copilot-shim.ts');
+assert.ok(existsSync(COPILOT_SHIM), `${COPILOT_SHIM} is missing`);
+const copilotBundle = join(BUILD, 'host-copilot.cjs');
+await esbuild.build({
+  entryPoints: [HOST_ENTRY],
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  outfile: copilotBundle,
+  logLevel: 'silent',
+  define: { 'import.meta.url': '"file:///"' },
+  plugins: [
+    {
+      name: 'vscode-copilot-shim',
+      setup(build_) {
+        build_.onResolve({ filter: /^vscode$/ }, () => ({ path: COPILOT_SHIM }));
+      },
+    },
+  ],
+});
+const { start: startCopilot } = createRequire(import.meta.url)(copilotBundle);
+
+/** Its own state dir: the two shim instances must not share a settings file. */
+export const COPILOT_STATE = mkdtempSync(join(tmpdir(), 'plato-copilot-state-'));
+
+/**
+ * Start the host with the fake Copilot. The fake's state is
+ * `globalThis.__lmFake` (see `fake-lm-vscode.mjs`), so a test seeds it with
+ * `resetFake` before this call.
+ */
+export async function startCopilotHost(options = {}) {
+  const from = posts.length;
+  const host = startCopilot({
+    root: options.root ?? ROOT,
+    stateDir: options.stateDir ?? COPILOT_STATE,
+    settings: options.settings ?? settings,
+    secrets: options.secrets ?? { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /** Everything the host posted, in order, and when each reached the chat. */
 export const posts = [];
 export const stamps = [];

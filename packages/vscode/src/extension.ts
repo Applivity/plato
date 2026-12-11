@@ -16,7 +16,7 @@ import {
   onCopilotModelsChanged,
   openCopilotChat,
   probeCopilotModel,
-  validateCopilotCandidates,
+  validateCopilotPass,
   copilotValidationKey,
   copilotRefusalReason,
   type CopilotValidationRecord,
@@ -2184,7 +2184,6 @@ class ChatHost {
         // Step 5 (2026-12-11): a model that becomes internal after an update
         // is caught here, once and cheaply, for the choice Plato would use.
         await this.validateCopilotModels();
-        await this.syncCopilotConnection();
         void this.sendSettings();
       })();
     });
@@ -2406,7 +2405,6 @@ class ChatHost {
             // would use before the card is drawn, then sync. This is what
             // replaces a stale `auto` with an offered model on a fresh reload.
             await this.validateCopilotModels();
-            await this.syncCopilotConnection();
             void this.sendSettings(undefined, true);
           })();
           return;
@@ -6438,30 +6436,35 @@ class ChatHost {
     try {
       const models = await listCopilotModels();
       const evidence = this.copilotEvidence(models);
+      // 2026-12-11 (founder's sign-out): an ABSENT session is authoritative.
+      // Copilot can keep listing models for a while after the account signs
+      // out, and trusting that stale list left the card Ready over a signed-out
+      // window. An UNKNOWN lookup still never overrides models.
       const status =
-        models.length > 0
-          ? 'ready'
-          : session.state === 'absent'
-            ? 'signed-out'
+        session.state === 'absent'
+          ? 'signed-out'
+          : models.length > 0
+            ? 'ready'
             : 'not-started';
+      const offered = status === 'signed-out' ? [] : evidence.offered;
       return {
         experimental: true,
         hostAvailable: true,
         status,
         githubSignedIn: session.state === 'present',
-        signedIn: models.length > 0,
+        signedIn: status === 'ready',
         // Models are the primary truth: a stored connection counts as
         // connected only while Copilot actually offers a model in this window.
-        connected: connected && models.length > 0,
+        connected: connected && status === 'ready',
         waiting: this.copilotWaiting,
         extension: copilotExtensionState(),
-        models: evidence.offered.map((m) => ({
+        models: offered.map((m) => ({
           id: m.id,
           name: m.name,
           family: m.family,
           maxInputTokens: m.maxInputTokens,
         })),
-        excluded: evidence.excluded,
+        excluded: status === 'signed-out' ? [] : evidence.excluded,
       };
     } catch {
       return {
@@ -6961,7 +6964,6 @@ class ChatHost {
       const outcome = await waitForCopilotModels({ waitMs: 30_000, intervalMs: 2_000 });
       if (outcome === 'ready') {
         await this.validateCopilotModels();
-        await this.syncCopilotConnection();
       }
     } finally {
       this.copilotWaiting = false;
@@ -7025,14 +7027,20 @@ class ChatHost {
   }
 
   /**
-   * Validate the model Plato would actually use (persisted choice first), at
-   * most three tiny requests per run of this, and remember what the platform
-   * said per id@version. Quota/permission answers brand nothing. If the stored
-   * choice is proven unusable, the default moves to the first model that
-   * worked so a broken model is never what a new run picks.
+   * Learn the platform's answer for EVERY offered model, once per id@version
+   * (2026-12-11, second round). Every unknown model gets one tiny request,
+   * capped at the list size or 10; a quota/permission answer stops the pass
+   * and brands nothing. The stored connection is then rewritten from the
+   * offered set, so the composer and the card read the same list.
    */
   private async validateCopilotModels(): Promise<void> {
     if (copilotLm() === undefined) return;
+    // 2026-12-11: signed out means nothing to learn. A stale model list must
+    // not be probed or synced back into a connection.
+    if ((await copilotGithubSession()).state === 'absent') {
+      await this.removeCopilotConnection();
+      return;
+    }
     let models: Awaited<ReturnType<typeof listCopilotModels>>;
     try {
       models = await listCopilotModels();
@@ -7041,13 +7049,9 @@ class ChatHost {
     }
     models = models.filter((m) => m.toolCalling !== false);
     if (models.length === 0) return;
-    const parts = splitModelRef(this.effectiveModel());
-    const persistedId =
-      parts !== null && parts.connectionId === 'copilot' ? parts.model : null;
     const known = this.copilotKnown();
-    const result = await validateCopilotCandidates({
+    const result = await validateCopilotPass({
       models,
-      persistedId,
       known,
       probe: (id) => probeCopilotModel(id),
     });
@@ -7063,10 +7067,10 @@ class ChatHost {
       }
       await this.saveCopilotKnown(next);
     }
-    // Models are the primary truth (2026-12-11): a stored Copilot choice the
-    // live list no longer offers moves to the first offered model, so neither
-    // the composer nor a run keeps naming a model that is gone.
-    await this.resetCopilotSelection(this.copilotEvidence(models).offered);
+    // Rewrite the stored connection from the offered set (which drops every
+    // proven-bad model) and move a stale selection. One list feeds the card
+    // and the composer; neither can offer a model the platform refused.
+    await this.syncCopilotConnection();
   }
 
   /**
@@ -7092,6 +7096,13 @@ class ChatHost {
 
   private async syncCopilotConnection(): Promise<boolean> {
     if (copilotLm() === undefined) return false;
+    // 2026-12-11 (founder's sign-out): a stored connection may never outlive
+    // the session. Absent is authoritative even while Copilot still lists
+    // stale models; only an unknown lookup leaves the connection alone.
+    if ((await copilotGithubSession()).state === 'absent') {
+      await this.removeCopilotConnection();
+      return false;
+    }
     let models: Awaited<ReturnType<typeof listCopilotModels>>;
     try {
       models = await listCopilotModels();
@@ -7153,7 +7164,6 @@ class ChatHost {
       const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
       if (outcome === 'ready') {
         await this.validateCopilotModels();
-        await this.syncCopilotConnection();
       }
     } finally {
       this.copilotWaiting = false;
@@ -7183,7 +7193,6 @@ class ChatHost {
       return;
     }
     await this.validateCopilotModels();
-    await this.syncCopilotConnection();
     void this.sendSettings('GitHub Copilot is ready.');
   }
 
@@ -7238,7 +7247,6 @@ class ChatHost {
       return;
     }
     await this.validateCopilotModels();
-    await this.syncCopilotConnection();
     void this.sendSettings('Signed in to GitHub \u2014 GitHub Copilot is ready.');
   }
 

@@ -17,10 +17,12 @@ import {
   RUNS_DIR,
   setScript,
   settings,
+  startCopilotHost,
   startHost,
   stub,
   waitPost,
 } from './host-harness.mjs';
+import { resetFake } from './fake-lm-vscode.mjs';
 
 try {
   /* ------------------------------------ the payload names the host limitation */
@@ -209,7 +211,94 @@ try {
     'the run detail still says which model served it',
   );
 
-  console.log('copilot host: 21 checks passed');
+  /* ------- the offer list is the validated set, in the card AND the composer */
+
+  // 2026-12-11 (second round): the founder still saw `auto` in the composer.
+  // The stored connection carried it and only the choice was rewritten. This
+  // host runs the real extension against a fake Copilot with the exact stored
+  // state; every unknown model is validated once, then the connection (and so
+  // the composer) is rebuilt from the offered set.
+  resetFake({
+    models: [
+      {
+        id: 'auto',
+        script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }],
+      },
+      { id: 'gpt-4o-mini', script: [{ kind: 'text', text: 'OK' }] },
+    ],
+  });
+  const cop = await startCopilotHost({
+    settings: {
+      ...settings,
+      'plato.connections': [
+        {
+          id: 'copilot',
+          kind: 'copilot',
+          models: ['auto', 'gpt-4o-mini'],
+          allModels: ['auto', 'gpt-4o-mini'],
+        },
+      ],
+      'plato.model': 'copilot:auto',
+    },
+  });
+
+  const listFrom = posts.length;
+  cop.receive({ type: 'openSettings' });
+  const card = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined && m.copilot.status === 'ready',
+    'the Copilot settings payload after validation',
+    listFrom,
+  );
+  assert.deepEqual(
+    globalThis.__lmFake.requests.map((r) => r.model),
+    ['auto', 'gpt-4o-mini'],
+    'the pass tried every unknown model exactly once',
+  );
+  assert.deepEqual(
+    card.copilot.models.map((m) => m.id),
+    ['gpt-4o-mini'],
+    'the card offers only the validated model',
+  );
+  assert.ok(
+    card.copilot.excluded.some(
+      (x) => x.id === 'auto' && /Auto mode needs a prompt or a command/.test(String(x.reason)),
+    ),
+    "the excluded list names auto with the platform's own sentence",
+  );
+  const values = card.modelItems.map((it) => it.value);
+  assert.equal(values.includes('copilot:auto'), false, 'the composer never offers auto after sync');
+  assert.ok(values.includes('copilot:gpt-4o-mini'), 'the composer offers the validated model');
+  assert.equal(card.defaultModel, 'copilot:gpt-4o-mini', 'the stale selection moved');
+  const conn = card.connections.find((c) => c.kind === 'copilot');
+  assert.deepEqual(conn.models, ['gpt-4o-mini'], 'the stored connection was rewritten from the offered set');
+
+  // A model Copilot ADDS is validated by the same pass and offered.
+  globalThis.__lmFake.models.push({ id: 'luna', script: [{ kind: 'text', text: 'OK' }] });
+  const addFrom = posts.length;
+  for (const listener of globalThis.__lmFake.modelListeners ?? []) listener();
+  const added = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      Array.isArray(m.copilot.models) && m.copilot.models.some((x) => x.id === 'luna'),
+    'the added model validated and offered',
+    addFrom,
+  );
+  assert.ok(added.modelItems.some((it) => it.value === 'copilot:luna'), 'and the composer offers it');
+
+  // A model Copilot REMOVES leaves the card and the composer.
+  globalThis.__lmFake.models = globalThis.__lmFake.models.filter((m) => m.id !== 'luna');
+  const removeFrom = posts.length;
+  for (const listener of globalThis.__lmFake.modelListeners ?? []) listener();
+  const removed = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      Array.isArray(m.copilot.models) && m.copilot.models.length === 1 &&
+      m.copilot.models[0].id === 'gpt-4o-mini' &&
+      !m.modelItems.some((it) => it.value === 'copilot:luna'),
+    'the removed model dropped from both lists',
+    removeFrom,
+  );
+  assert.ok(removed, 'the removed model left the card and the composer');
+
+  console.log('copilot host: 31 checks passed');
 } finally {
   stub.kill();
 }

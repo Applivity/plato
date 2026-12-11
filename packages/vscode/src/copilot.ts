@@ -313,22 +313,28 @@ export type CopilotProbeOutcome =
   | { kind: 'not-usable'; reason: string }
   | { kind: 'inconclusive'; reason: string };
 
-/** The platform's own sentences that mean "this model cannot serve a run". */
-const NOT_USABLE_PATTERNS: { match: RegExp; reason: string }[] = [
+/**
+ * The platform's own sentences that mean "this model cannot serve a run". The
+ * patterns GATE the verdict; the sentence itself is what gets recorded and
+ * shown (2026-12-11, second round) — the copy is the platform's, not ours.
+ */
+const NOT_USABLE_PATTERNS: { match: RegExp; fallback: string }[] = [
   {
     match: /only available to VS Code core/i,
-    reason: 'only available to VS Code core',
+    fallback: 'only available to VS Code core',
   },
   {
     match: /Auto mode needs a prompt or a command/i,
-    reason: 'cannot continue after a tool result',
+    fallback: 'cannot continue after a tool result',
   },
 ];
 
-/** The platform sentence a refusal matched, or null (2026-12-11). */
+/** The platform's refusal sentence, or null (2026-12-11). */
 export function copilotRefusalReason(message: string): string | null {
   for (const pattern of NOT_USABLE_PATTERNS) {
-    if (pattern.match.test(message)) return pattern.reason;
+    if (pattern.match.test(message)) {
+      return message.trim() || pattern.fallback;
+    }
   }
   return null;
 }
@@ -378,63 +384,51 @@ export async function probeCopilotModel(id: string): Promise<CopilotProbeOutcome
       return { kind: 'inconclusive', reason: code };
     }
     const raw = error instanceof Error ? error.message : '';
-    for (const pattern of NOT_USABLE_PATTERNS) {
-      if (pattern.match.test(raw)) {
-        return { kind: 'not-usable', reason: pattern.reason };
-      }
-    }
+    const reason = copilotRefusalReason(raw);
+    if (reason !== null) return { kind: 'not-usable', reason };
     return { kind: 'inconclusive', reason: raw || 'unknown error' };
   }
 }
 
 /**
- * Validate the model Plato would use, in order: the persisted choice first,
- * then the rest, bounded by maxProbes (3). Already-proven models cost nothing.
- * A model we have not tried stays selectable; only the platform's own answer
- * marks one not usable.
+ * Validate EVERY model the list offers, once per id@version (2026-12-11,
+ * second round): the earlier rule probed only the persisted choice, so an
+ * unprobed `auto` stayed selectable in the composer forever. Each unknown
+ * model gets one tiny request; the pass is capped at the list size or 10,
+ * whichever is smaller. A quota/permission answer is an account fact, not a
+ * model fact, so it stops the pass and brands nothing. Known models (proven or
+ * proven bad) cost no request; a new version has a new key and is revalidated
+ * once.
  */
-export async function validateCopilotCandidates(options: {
+export async function validateCopilotPass(options: {
   models: CopilotModelInfo[];
-  persistedId: string | null;
   known: Record<string, CopilotValidationRecord | undefined>;
   probe: (id: string) => Promise<CopilotProbeOutcome>;
   maxProbes?: number;
 }): Promise<{
-  chosen: string | null;
   outcomes: { id: string; version: string; outcome: CopilotProbeOutcome }[];
+  stopped: 'quota' | null;
 }> {
-  const maxProbes = options.maxProbes ?? 3;
-  const candidates: CopilotModelInfo[] = [];
-  if (options.persistedId !== null) {
-    const persisted = options.models.find((m) => m.id === options.persistedId);
-    if (persisted !== undefined) candidates.push(persisted);
-  }
-  for (const model of options.models) {
-    if (!candidates.some((c) => c.id === model.id)) candidates.push(model);
-  }
+  const cap = Math.min(options.maxProbes ?? 10, options.models.length);
   const outcomes: { id: string; version: string; outcome: CopilotProbeOutcome }[] = [];
   let probes = 0;
-  let chosen: string | null = null;
-  for (const model of candidates) {
+  for (const model of options.models) {
+    if (probes >= cap) break;
     const key = copilotValidationKey(model.id, model.version);
-    const known = options.known[key];
-    if (known !== undefined && known.ok === false) continue;
-    if (known !== undefined && known.ok) {
-      chosen = model.id;
-      break;
-    }
-    if (probes >= maxProbes) break;
+    if (options.known[key] !== undefined) continue;
     probes += 1;
     const outcome = await options.probe(model.id);
     outcomes.push({ id: model.id, version: model.version, outcome });
-    if (outcome.kind === 'ok') {
-      chosen = model.id;
-      break;
+    // Blocked / NoPermissions describe the account or the moment. Stop: the
+    // remaining requests would learn nothing about their models.
+    if (
+      outcome.kind === 'inconclusive' &&
+      (outcome.reason === 'Blocked' || outcome.reason === 'NoPermissions')
+    ) {
+      return { outcomes, stopped: 'quota' };
     }
-    if (outcome.kind === 'inconclusive') break;
-    // not-usable: advance to the next candidate.
   }
-  return { chosen, outcomes };
+  return { outcomes, stopped: null };
 }
 
 /**

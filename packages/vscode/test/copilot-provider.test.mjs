@@ -45,7 +45,7 @@ const {
   activateCopilotChat,
   waitForCopilotModels,
   probeCopilotModel,
-  validateCopilotCandidates,
+  validateCopilotPass,
   copilotValidationKey,
   copilotExtensionState,
   onCopilotModelsChanged,
@@ -459,71 +459,95 @@ console.log('copilot provider: error mapping ok');
 
   // A known-good model costs no request.
   assert.deepEqual(
-    await validateCopilotCandidates({
+    await validateCopilotPass({
       models: base,
-      persistedId: 'gpt-4o-mini',
       known: { [copilotValidationKey('gpt-4o-mini', 'v1')]: { ok: true } },
       probe: noProbe,
     }),
-    { chosen: 'gpt-4o-mini', outcomes: [] },
-    'a model already proven usable is chosen without a request',
+    { outcomes: [], stopped: null },
+    'a model already proven usable costs no request',
   );
 
-  // The persisted choice is tried first; a core-only answer advances.
+  // Every unknown model is tried once, in list order (2026-12-11, second
+  // round): the old pass stopped at the first success, so `auto` was never
+  // probed and stayed selectable in the composer forever.
   const models = [
+    { id: 'auto', version: 'a', toolCalling: true },
     { id: 'luna', version: 'v9', toolCalling: true },
     { id: 'gpt-4o-mini', version: 'v1', toolCalling: true },
-    { id: 'auto', version: 'a', toolCalling: true },
   ];
   const probed = [];
-  const result = await validateCopilotCandidates({
+  const result = await validateCopilotPass({
     models,
-    persistedId: 'luna',
     known: {},
     probe: async (id) => {
       probed.push(id);
-      if (id === 'luna') return { kind: 'not-usable', reason: 'only available to VS Code core' };
-      return { kind: 'ok' };
+      if (id === 'gpt-4o-mini') return { kind: 'ok' };
+      return { kind: 'not-usable', reason: 'only available to VS Code core' };
     },
   });
-  assert.deepEqual(probed, ['luna', 'gpt-4o-mini'], 'persisted first, then the next candidate');
-  assert.equal(result.chosen, 'gpt-4o-mini');
+  assert.deepEqual(
+    probed,
+    ['auto', 'luna', 'gpt-4o-mini'],
+    'every unknown model is tried exactly once, in list order',
+  );
+  assert.equal(result.outcomes.length, 3);
   assert.equal(result.outcomes[0].outcome.reason, 'only available to VS Code core');
+  assert.equal(result.stopped, null, 'a full pass with no quota answer runs to the end');
 
-  // At most three probes, whatever the list length.
-  const many = Array.from({ length: 6 }, (_, i) => ({ id: 'm' + i, version: 'v', toolCalling: true }));
+  // A version change makes that model unknown again; one request, once.
+  const revisited = [];
+  await validateCopilotPass({
+    models: [{ id: 'a', version: 'v2', toolCalling: true }],
+    known: {
+      [copilotValidationKey('a', 'v1')]: { ok: true },
+      [copilotValidationKey('b', 'v1')]: { ok: false, reason: 'x' },
+    },
+    probe: async (id) => { revisited.push(id); return { kind: 'ok' }; },
+  });
+  assert.deepEqual(revisited, ['a'], 'a new version is revalidated once');
+
+  // The pass is capped at the list size or 10, whichever is smaller.
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: 'm' + i, version: 'v', toolCalling: true }));
   let probes = 0;
-  await validateCopilotCandidates({
+  await validateCopilotPass({
     models: many,
-    persistedId: null,
     known: {},
     probe: async () => { probes += 1; return { kind: 'not-usable', reason: 'only available to VS Code core' }; },
   });
-  assert.equal(probes, 3, 'validation is bounded to three requests');
+  assert.equal(probes, 10, 'a 12-model list costs ten requests, not twelve');
+  const short = Array.from({ length: 4 }, (_, i) => ({ id: 's' + i, version: 'v', toolCalling: true }));
+  let shortProbes = 0;
+  await validateCopilotPass({
+    models: short,
+    known: {},
+    probe: async () => { shortProbes += 1; return { kind: 'ok' }; },
+  });
+  assert.equal(shortProbes, 4, 'a 4-model list costs four');
 
-  // A quota/permission answer brands nothing and stops the probing.
+  // A quota/permission answer stops the pass and brands nothing.
   let afterQuota = 0;
-  const quota = await validateCopilotCandidates({
+  const quota = await validateCopilotPass({
     models: many,
-    persistedId: null,
     known: {},
     probe: async () => { afterQuota += 1; return { kind: 'inconclusive', reason: 'Blocked' }; },
   });
-  assert.equal(afterQuota, 1, 'an inconclusive answer stops, it does not advance');
-  assert.equal(quota.chosen, null);
-  assert.equal(quota.outcomes[0].outcome.kind, 'inconclusive');
-  console.log('copilot provider: bounded, evidence-based validation');
+  assert.equal(afterQuota, 1, 'the pass stops on the account fact');
+  assert.equal(quota.stopped, 'quota');
+  assert.equal(quota.outcomes.length, 1);
+  assert.equal(quota.outcomes[0].outcome.kind, 'inconclusive', 'and records no verdict');
+  console.log('copilot provider: full evidence-based validation pass');
 
-  // The probe maps the platform's answers exactly.
+  // The probe maps the platform's answers exactly, and keeps ITS sentence.
   resetFake({ models: [{ id: 'luna', version: 'v9', script: [{ kind: 'error', code: 'Unknown', message: 'Model luna is only available to VS Code core.' }] }] });
   assert.deepEqual(await probeCopilotModel('luna'), {
     kind: 'not-usable',
-    reason: 'only available to VS Code core',
+    reason: 'Model luna is only available to VS Code core.',
   });
   resetFake({ models: [{ id: 'auto', version: 'a', script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }] }] });
   assert.deepEqual(await probeCopilotModel('auto'), {
     kind: 'not-usable',
-    reason: 'cannot continue after a tool result',
+    reason: 'Auto mode needs a prompt or a command to route a request.',
   });
   resetFake({ models: [{ id: 'x', version: 'v', script: [{ kind: 'error', code: 'Blocked', message: 'quota' }] }] });
   const quotaOutcome = await probeCopilotModel('x');

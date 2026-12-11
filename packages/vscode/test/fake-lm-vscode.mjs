@@ -157,7 +157,22 @@ export const authentication = {
     // `copilot` scope; the tests set sessionScopes to model that.
     return { id: 'session', scopes: shared.sessionScopes ?? [] };
   },
+  // 2026-12-11: the host listens for session changes. A test fires them with
+  // `fireSessionChange()` below to prove the sign-out path.
+  onDidChangeSessions(listener) {
+    const shared = state();
+    shared.sessionListeners = (shared.sessionListeners ?? []).concat(listener);
+    return { dispose() {} };
+  },
 };
+
+/** Fire the session-change event, as VS Code does after a sign-out. */
+export function fireSessionChange() {
+  const shared = state();
+  for (const listener of shared.sessionListeners ?? []) {
+    listener({ provider: { id: 'github' } });
+  }
+}
 
 export const extensions = {
   getExtension(id) {
