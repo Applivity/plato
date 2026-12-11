@@ -1,0 +1,255 @@
+# Subscription plans as a model source
+
+This is the standing record of one product question: can a Plato user bring a
+consumer AI subscription instead of an API key? It keeps the answer, the vendor
+rules, what other products do, the route Plato chose, and what is still
+unverified. When a vendor changes a term or a route, add a dated note here. Do
+not rewrite the history.
+
+The founder's instruction on 2026-12-11: "keep chasing subscription plans and do
+not back down; Plato must be attractive enough for people to opt in."
+
+## The question, and the settled answer
+
+The question: may a user bring ChatGPT Plus/Pro, Claude Pro/Max or Google AI
+Pro/Ultra to Plato instead of an API key?
+
+The answer, verified against vendor pages on 2026-12-10 and 2026-12-11: **no
+vendor lets a third-party product use a consumer subscription as a model API.**
+There is no sanctioned "subscription as API".
+
+What exists instead is a different arrangement: a vendor can let another
+product host the vendor's own agent, with the user signed in to that agent. The
+three vendors treat that differently, and the difference decides what Plato can
+honestly offer. The line every vendor draws is the same:
+
+- Using the subscription credential as a model key is not allowed.
+- Running the vendor's unmodified client, with the user signed in themselves,
+  can be allowed, because the user's plan pays the vendor.
+
+## Each vendor's rule
+
+### Anthropic
+
+Claude Code is included in Pro, Max, Ultra, Team and Enterprise. The legal page
+states the boundary directly:
+
+> "OAuth authentication is intended exclusively for purchasers of Claude Free,
+> Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to
+> support ordinary use of Claude Code and other native Anthropic applications."
+
+> "Anthropic does not permit third-party developers to offer Claude.ai login
+> into their own applications, or to route requests through Free, Pro, Max, or
+> Ultra plan credentials on behalf of their users."
+
+> "Moreover, developers may not collect, store, or intermediate Claude.ai
+> credentials or session tokens — sign-in to a Claude account must complete
+> through Anthropic's own flow."
+
+Hosting the unmodified Claude Code binary is carved out, but with conditions.
+The host "requires agreeing to our Commercial Terms of Service and complying
+with the conditions below": the binary "must not be modified"; the host "may
+not remove, disable, or restrict any authentication method built into it"; and
+it "may not pay for, resell, or intermediate Claude usage". Each user signs in
+with their own account.
+
+The page supports two readings for an ACP-style adapter, and they lead to
+different answers. Under one reading, Plato launching the user's unmodified
+`claude` binary is the carve-out. Under the other, the adapter is a third-party
+application receiving the user's session, which is the prohibition. The page
+does not settle it. The safe position is to treat this as needing a written
+answer from Anthropic sales, which the page itself invites.
+
+### OpenAI
+
+Codex supports "Sign in with ChatGPT for subscription access", and OpenAI
+documents an app-server for embedding: "Embed Codex into your product with the
+app-server protocol". The restriction sits under the page's "Auth endpoints"
+heading:
+
+> "App-server authentication has never been permitted for commercial or hosted
+> services."
+
+The same page says that local or open-source apps built on that authentication
+"can continue", subject to that limitation. The ChatGPT Terms of Use forbid
+extracting data, circumventing limits and sharing credentials, and contain no
+clause that either permits or prohibits third-party clients.
+
+OpenAI does not define "commercial or hosted" in the part of the page we could
+read. Plato is published to marketplaces, so the safe reading is that ChatGPT
+plan authentication through the app-server is not available to Plato. API keys
+remain available.
+
+### Google
+
+On 18 June 2026, Google stopped serving individuals from Gemini CLI: AI Pro and
+Ultra plan requests ended, free individual access ended, and the effort moved
+to Antigravity. The Gemini CLI README now says "Enterprise Code Assist only"
+and "No free tier or Google AI plans". Gemini CLI's own terms also name the
+forbidden pattern: using its OAuth in an outside tool is "a violation of
+applicable terms and policies", with suspension or termination as the stated
+consequence.
+
+The Antigravity terms draw the line for the replacement. Prohibited:
+
+> "using entitlements or credentials (such as OAuth tokens)" "directly within
+> third-party software, tools, or services outside the official Antigravity
+> runtime"
+
+and "repurposing the Antigravity harness to act as a raw model proxy".
+
+Permitted: "running the unmodified Antigravity harness through its supported
+interfaces", including "wrapping it with a third-party user interface" and
+"calling it as a tool or subagent from another harness". The Antigravity CLI
+(`agy`) documents an ACP server (`agy acp`) that reuses the cached credential.
+This is the only vendor whose published terms name the exact architecture a
+third-party wrapper would use.
+
+## How Hermes gets subscriptions
+
+Hermes Agent, by Nous Research, is a local, open-source agent (MIT). It is the
+clearest working example, and it is worth reading closely because the parts
+that make subscription sign-in "just work" are the parts Plato will not copy.
+
+What the repository shows, verified 2026-12-11:
+
+- **Claude, core provider: borrowing.** The core `anthropic` provider reads
+  Claude Code's stored login: "Hermes will use Claude Code's credential store
+  directly when available". The setting `auth.adopt_external_logins: false`
+  turns this off, which means the default reads and refreshes Claude Code's
+  credentials.
+- **Claude, official plugin: hosting the executable.** The plugin
+  `claude-subscription-directsdk` "drives the unmodified official Claude Code
+  executable as a request-scoped model client". It states "The plugin never
+  opens, copies, refreshes, or prints its credential files." It needs Claude
+  Max plus purchased extra usage credits — the base Max allowance is not
+  consumed — and "Claude Pro subscribers cannot use this path."
+- **ChatGPT: borrowing.** The provider stores its own copy of the ChatGPT
+  credentials in `~/.hermes/auth.json` and "can import existing Codex CLI
+  credentials from `~/.codex/auth.json`". No Codex installation is required.
+- **Google: borrowing with a clock.** The route is Google AI Ultra only (AI Pro
+  is "not eligible") and the sign-in "expires every 7 days".
+
+The plain reading: Nous publishes no vendor permission for the borrowing
+routes. The official Claude plugin is the clean shape — the vendor's CLI holds
+its own login — but the core Claude provider, the ChatGPT provider and a
+community Antigravity plugin all reuse the vendor's stored login inside another
+application. Hermes can accept that risk because of its shape: it runs locally
+and is open source, and OpenAI's carve-out is written for local or open-source
+apps. "Commercial" is not defined, and a paid tier or a hosted service would
+remove that argument. So the precedent is real but thin, and it is not
+transferable to Plato by copying alone.
+
+Two more facts from the same reading: even Hermes's working routes are not
+free — Claude needs Max plus bought credits, Google needs AI Ultra — and
+Anthropic has published no view of the plugin.
+
+## The shape the founder rejected
+
+The one route with clear vendor permission was Antigravity over ACP. It would
+make Plato an ACP client: the user signs in to Google's own agent, and Plato
+supplies the panel, the transcript and the approval cards. Google's agent would
+run the loop and own the tools, the model choice and the context. Plato's
+prompt, skills, protected-file policy and run record would not apply to that
+run.
+
+The founder rejected it on 2026-12-10: **Plato must stay the agent.** A route
+that turns Plato into a panel over someone else's agent is a different product,
+not a subscription feature. It remains permitted and documented; it is not the
+direction Plato takes.
+
+## The route Plato chose: GitHub Copilot
+
+Through the official VS Code Language Model API (`vscode.lm`), a Plato chat can
+use the GitHub Copilot models the user already pays for. This is an official
+extension surface, not a workaround: the extension asks for consent, the user
+approves once, and the extension receives streaming text, tool calls, images
+(where the model supports them) and a per-model input limit.
+
+**What it keeps.** Plato's own loop, prompt, tools, approvals, protected-file
+policy, attachment pipeline and run record. This is a model provider inside
+Plato, so Plato remains the agent — the mirror image of the rejected ACP shape.
+
+**What it limits.**
+
+- **VS Code only.** No comparable public model API was found for Visual Studio
+  or JetBrains. Treat that as "none found", not "proven absent".
+- **The quota is GitHub's.** Copilot's plan decides what is available and how
+  much. Running out is a normal state, not an error, and needs its own path.
+- **The model catalogue is GitHub's.** A model can disappear with a plan or an
+  organisation policy change. Plato must present the models it actually
+  receives.
+- **Never promise a model or a cost.** Token accounting is not Plato's.
+
+**Policy status.** The Copilot extensibility policy and GitHub's Terms of
+Service (Section J, AI features) contain no competing-agent ban and no resale
+clause. The policy requires user notice of generative AI and a reporting route
+for problems, and it lets GitHub "disable access to the Platform for your
+plugin" if it becomes aware the plugin does not comply. Roo Code already runs
+an agent on this API, so there is precedent. No case of GitHub blocking an
+extension for using `vscode.lm` was found; that absence is unverified, not a
+guarantee.
+
+**Build estimate.** Roughly 300–500 lines plus tests for the VS Code host,
+about a week: model discovery, capability filtering, message and tool mapping,
+streaming, cancellation, consent, error mapping and a settings card. No new
+dependency — the adapter uses the built-in `vscode` module. The bulk of the
+work is in the failure paths: quota exhaustion, a model without tools or
+images, a model that vanishes.
+
+## The decision record (2026-12-11)
+
+1. **Build the Copilot provider in the VS Code host first.** It is official, it
+   keeps Plato as the agent, and it is the smallest route to "no second bill".
+2. **API keys remain the primary path.** Copilot is an additional provider, not
+   a replacement, and it does not reach Visual Studio or the CLI.
+3. **Do not copy or intermediate vendor login credentials.** Plato does not
+   read `~/.claude/.credentials.json` or `~/.codex/auth.json`, does not link
+   Antigravity tokens, and does not host a vendor binary in a way that receives
+   or routes the user's session. The founding rule from the 2026-12-10 research
+   stands: a wrapper that shows it works is not permission.
+4. **Keep pursuing the other vendors.** Two things would change the picture: a
+   written answer from Anthropic on whether hosting the unmodified Claude Code
+   binary as an ACP client is its carve-out, and any official OpenAI programme
+   for embedding Codex with ChatGPT plans. Keep the subscription question open;
+   do not let the Copilot route close it.
+
+## Open questions
+
+- **Copilot's billing model is not settled.** The plans page uses AI credits
+  ("1 AI credit = $0.01 USD"); the premium-requests article still counts
+  premium requests per month. The two official pages disagree. Read the user's
+  live entitlement at runtime; hard-code neither.
+- **The free Google tier is unverified.** The Antigravity transition post says
+  the CLI "is available to everyone", but the ACP page names no eligible plan.
+- **Visual Studio and JetBrains equivalents:** none found. Microsoft documents
+  no `vscode.lm` analogue for third-party extensions; JetBrains none either.
+- **Enforcement incidents:** none verified. Web search was unavailable in both
+  research sessions, so no account-ban or token-revocation case was confirmed
+  against any vendor. The absence of a documented crackdown is not permission.
+
+## Sources
+
+Research briefs, kept outside this repository for their working detail:
+`plato-artifacts/UI-RND-20261210-subscriptions.md` and
+`plato-artifacts/UI-RND-20261211-hermes-copilot.md`.
+
+Primary pages, all fetched 2026-12-10 or 2026-12-11:
+
+- Anthropic, Claude Code legal and compliance — https://code.claude.com/docs/en/legal-and-compliance
+- Anthropic, Claude Code authentication — https://code.claude.com/docs/en/authentication
+- OpenAI, Codex app-server — https://learn.chatgpt.com/docs/app-server
+- OpenAI, ChatGPT Terms of Use — https://openai.com/policies/terms-of-use/
+- Gemini CLI to Antigravity transition — https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/
+- Gemini CLI repository — https://github.com/google-gemini/gemini-cli
+- Gemini CLI terms and privacy — https://www.geminicli.com/docs/resources/tos-privacy
+- Antigravity CLI and ACP — https://antigravity.google/docs/cli and https://antigravity.google/docs/cli/acp
+- Antigravity terms — https://antigravity.google/terms
+- Hermes Agent — https://github.com/NousResearch/hermes-agent
+- Hermes official plugins — https://github.com/NousResearch/hermes-official-plugins
+- VS Code Language Model API — https://code.visualstudio.com/api/extension-guides/ai/language-model
+- Copilot plans — https://github.com/features/copilot/plans
+- Copilot premium requests — https://docs.github.com/en/copilot/managing-copilot/monitoring-usage-and-entitlements/about-premium-requests
+- Copilot extensibility policy — https://docs.github.com/en/early-access/copilot/github-copilot-extensibility-platform-partnership-plugin-acceptable-development-and-use-policy
+- GitHub Terms of Service, Section J — https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
+- Roo Code VS Code LM provider — https://roocodeinc.github.io/Roo-Code/providers/vscode-lm
