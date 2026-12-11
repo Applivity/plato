@@ -42,6 +42,7 @@ await esbuild.build({
 
 const {
   CopilotProvider,
+  copilotSignIn,
   listCopilotModels,
   probeCopilot,
   mergeSystem,
@@ -357,6 +358,57 @@ console.log('copilot provider: error mapping ok');
   );
   assert.equal(shared.requests.length, 0, 'no request is made to a model without image input');
   console.log('copilot provider: image-less model refused before a request');
+}
+
+/* ------------------------------------------------------ the sign-in button */
+
+{
+  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  const shared = globalThis.__lmFake;
+  const before = shared.selects ?? 0;
+  assert.equal(await copilotSignIn(), 'signed-in', 'a session means signed in');
+  assert.deepEqual(
+    shared.authCalls[0],
+    { provider: 'github', scopes: ['copilot'], options: { createIfNone: true } },
+    'it asks GitHub for the Copilot scope and nothing else',
+  );
+  assert.ok(
+    (shared.selects ?? 0) > before,
+    'it re-lists the models after the sign-in',
+  );
+
+  // Copilot's own sign-in command is preferred when the extension is present.
+  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
+  assert.equal(await copilotSignIn({ waitMs: 0 }), 'signed-in');
+  assert.deepEqual(
+    globalThis.__lmFake.commandsRun,
+    ['github.copilot.chat.triggerPermissiveSignIn'],
+    'the Copilot sign-in command runs first',
+  );
+  assert.equal(
+    globalThis.__lmFake.authCalls,
+    undefined,
+    'the generic GitHub session is not asked when Copilot has its own flow',
+  );
+
+  // A session with no models is not "ready": say so.
+  resetFake({ models: [] });
+  assert.equal(
+    await copilotSignIn({ waitMs: 0 }),
+    'no-models',
+    'signed in but no models is reported distinctly',
+  );
+
+  resetFake({ models: [] });
+  globalThis.__lmFake.authMode = 'cancel';
+  assert.equal(await copilotSignIn(), 'cancelled', 'a dismissed sign-in is reported as cancelled');
+
+  resetFake({ models: [] });
+  globalThis.__lmFake.authMode = 'throw';
+  assert.equal(await copilotSignIn(), 'failed', 'a failed sign-in is reported, not thrown');
+
+  console.log('copilot provider: sign-in route ok');
 }
 
 /* ------------------------------------------------------ signed out and probe */

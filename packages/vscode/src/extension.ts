@@ -8,6 +8,7 @@ import {
   listCopilotModels,
   probeCopilot,
   copilotLm,
+  copilotSignIn,
 } from './copilot';
 import {
   runAgentLoop,
@@ -2447,6 +2448,10 @@ class ChatHost {
               true,
             );
           }
+          return;
+        }
+        if (m.type === 'settings-copilot-signin') {
+          await this.signInCopilot();
           return;
         }
         if (m.type === 'settings-copilot-connect') {
@@ -6826,6 +6831,59 @@ class ChatHost {
       hideBeforeSummary:
         cfg.get<boolean>('chat.hideBeforeSummary', true) !== false,
     };
+  }
+
+  /**
+   * The card's Sign in with GitHub action (2026-12-11). The supported route is
+   * the authentication API with Copilot's own scope; the outcome is always
+   * said in plain words, and a success re-posts Settings so the card moves on
+   * to Ready without the person doing anything else.
+   */
+  private async signInCopilot(): Promise<void> {
+    if (copilotLm() === undefined) {
+      void this.sendSettings(
+        'GitHub sign-in is not available in this host.',
+        false,
+        true,
+      );
+      return;
+    }
+    // The browser carries the sign-in. Say so in this window too, so the
+    // button visibly does something even when the browser opens behind it.
+    // VS Code's toast is non-modal; this window stays usable.
+    void vscode.window.showInformationMessage(
+      'Opening GitHub sign-in in your browser. Return to this window when you are signed in.',
+    );
+    const outcome = await copilotSignIn();
+    if (outcome === 'unavailable') {
+      void this.sendSettings(
+        'GitHub sign-in is not available in this host.',
+        false,
+        true,
+      );
+      return;
+    }
+    if (outcome === 'cancelled') {
+      void this.sendSettings('GitHub sign-in was cancelled.');
+      return;
+    }
+    if (outcome === 'failed') {
+      void this.sendSettings(
+        'GitHub sign-in did not complete. Try again.',
+        false,
+        true,
+      );
+      return;
+    }
+    if (outcome === 'no-models') {
+      void this.sendSettings(
+        'Signed in to GitHub, but GitHub Copilot reported no models yet. Wait a moment, then open Settings again.',
+      );
+      return;
+    }
+    void this.sendSettings(
+      'Signed in to GitHub \u2014 GitHub Copilot is ready to connect.',
+    );
   }
 
   /**

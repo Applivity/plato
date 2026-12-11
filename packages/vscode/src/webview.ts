@@ -1054,6 +1054,12 @@ export function chatHtml(
   .workers .pline .btn { flex:none; white-space:nowrap; }
   /* Connection cards. */
   .conn-list { display:flex; flex-direction:column; gap:10px; }
+  /* 2026-12-11: GitHub Copilot stands apart from the keyed providers, under an
+     OR divider, because it is a different route in the person's head too. */
+  .or-divider { display:flex; align-items:center; gap:10px; margin:18px 0 10px; }
+  .or-divider::before, .or-divider::after { content:''; flex:1; height:1px;
+    background:var(--pl-border); }
+  .or-divider span { font-size:11px; letter-spacing:.12em; color:var(--pl-muted); }
   .conn { border:1px solid var(--pl-border); border-radius:8px;
           padding:12px 14px; background:transparent; }
   .conn .row1 { display:flex; align-items:center; gap:10px; }
@@ -3802,75 +3808,6 @@ export function chatHtml(
       sec1Body.appendChild(oc);
     }
 
-    // ---- GitHub Copilot (experimental), 2026-12-11 (D49gy) ----
-    // One card for all three states: signed out, ready to connect, connected.
-    // It never shows a key field or a price; the Copilot plan is the person's
-    // and Plato only borrows model inference through VS Code's Language Model
-    // API. A model that cannot call tools is named here, not left to fail
-    // mid-run.
-    const cop = d.copilot;
-    if (cop && cop.hostAvailable) {
-      const card = el('div', 'conn');
-      const r1 = el('div', 'row1');
-      r1.appendChild(el('span', 'cid', 'GitHub Copilot'));
-      r1.appendChild(el('span', 'ckind', 'Experimental'));
-      const statClass = cop.connected ? 'cstat set' : 'cstat miss';
-      const statText = cop.connected
-        ? 'Connected'
-        : cop.signedIn ? 'Ready to connect' : 'Signed out';
-      const stat = el('span', statClass);
-      stat.appendChild(el('span', 'dot'));
-      stat.appendChild(document.createTextNode(statText));
-      r1.appendChild(stat);
-      card.appendChild(r1);
-      if (!cop.signedIn) {
-        card.appendChild(el('div', 'note',
-          'GitHub Copilot must be signed in in this window before Plato can use it. Sign in with the Accounts icon at the bottom-left, then open Settings again.'));
-      } else {
-        card.appendChild(el('div', 'note',
-          'Uses the GitHub Copilot plan signed in to this window. Plato stays the agent; only model inference comes from Copilot. No key is needed, and no price is shown.'));
-        const cmodels = Array.isArray(cop.models) ? cop.models : [];
-        if (cmodels.length > 0) {
-          const det = document.createElement('details');
-          det.className = 'picker';
-          det.appendChild(el('summary', null,
-            'Models \u2014 ' + cmodels.length + ' available'));
-          const box = el('div', 'modellist');
-          for (const m of cmodels) {
-            const row = el('div', 'mopt');
-            const text = el('span', 'mopt-text');
-            text.appendChild(el('span', 'mopt-name', String(m.id)));
-            const cw = fmtCtx(Number(m.maxInputTokens));
-            text.appendChild(el('span', 'mopt-sub',
-              cw ? cw + ' context' : 'context unknown'));
-            row.appendChild(text);
-            box.appendChild(row);
-          }
-          det.appendChild(box);
-          card.appendChild(det);
-        }
-        const excluded = Array.isArray(cop.excluded) ? cop.excluded : [];
-        if (excluded.length > 0) {
-          card.appendChild(el('div', 'note',
-            excluded.length + (excluded.length === 1 ? ' model cannot' : ' models cannot')
-            + ' be used for agent runs because ' + (excluded.length === 1 ? 'it cannot' : 'they cannot')
-            + ' call tools: ' + excluded.join(', ')));
-        }
-        const crow = el('div', 'crow');
-        if (cop.connected) {
-          crow.appendChild(sbtn('Disconnect', () => {
-            vsapi.postMessage({ type: 'settings-copilot-disconnect' });
-          }, 'secondary'));
-        } else {
-          crow.appendChild(sbtn('Connect', () => {
-            vsapi.postMessage({ type: 'settings-copilot-connect' });
-          }, 'primary'));
-        }
-        card.appendChild(crow);
-      }
-      sec1Body.appendChild(card);
-    }
-
     const list = el('div', 'conn-list');
     // D38b: built-in providers (anthropic, openai) are reachable only
     // through the "+ Add a provider" presets, not as cards here. The
@@ -4115,6 +4052,85 @@ export function chatHtml(
     sec1Body.appendChild(addCard);
     sec1Body.appendChild(el('div', 'note',
       'Connections are stored in your settings under plato.connections. Keys live in the system credential store and are never displayed.'));
+
+    // ---- OR: GitHub Copilot (experimental), 2026-12-11 (D49gy) ----
+    // Not one more keyed row: a separate route under a divider, with a real
+    // action in every state. One primary action per state; no price, no key.
+    const cop = d.copilot;
+    if (cop && cop.hostAvailable) {
+      const orDivider = el('div', 'or-divider');
+      orDivider.appendChild(el('span', null, 'OR'));
+      sec1Body.appendChild(orDivider);
+      sec1Body.appendChild(el('p', 'shelp',
+        'Or use the GitHub Copilot plan you already pay for \u2014 no API key.'));
+
+      const card = el('div', 'conn');
+      const r1 = el('div', 'row1');
+      r1.appendChild(el('span', 'cid', 'GitHub Copilot'));
+      r1.appendChild(el('span', 'ckind', 'Experimental'));
+      const statClass = cop.connected ? 'cstat set' : 'cstat miss';
+      const statText = cop.connected
+        ? 'Connected'
+        : cop.signedIn ? 'Ready to connect' : 'Signed out';
+      const stat = el('span', statClass);
+      stat.appendChild(el('span', 'dot'));
+      stat.appendChild(document.createTextNode(statText));
+      r1.appendChild(stat);
+      card.appendChild(r1);
+
+      if (!cop.signedIn) {
+        // The state, plainly, and the action that changes it.
+        card.appendChild(el('div', 'note',
+          'You are not signed in to GitHub Copilot in this window.'));
+        const crow = el('div', 'crow');
+        crow.appendChild(sbtn('Sign in with GitHub', () => {
+          vsapi.postMessage({ type: 'settings-copilot-signin' });
+        }, 'primary'));
+        card.appendChild(crow);
+      } else {
+        card.appendChild(el('div', 'note',
+          'Uses the GitHub Copilot plan signed in to this window. Plato stays the agent; only model inference comes from Copilot. No price is shown.'));
+        const cmodels = Array.isArray(cop.models) ? cop.models : [];
+        if (cmodels.length > 0) {
+          const det = document.createElement('details');
+          det.className = 'picker';
+          det.appendChild(el('summary', null,
+            'Models \u2014 ' + cmodels.length + ' available'));
+          const box = el('div', 'modellist');
+          for (const m of cmodels) {
+            const row = el('div', 'mopt');
+            const text = el('span', 'mopt-text');
+            text.appendChild(el('span', 'mopt-name', String(m.id)));
+            const cw = fmtCtx(Number(m.maxInputTokens));
+            text.appendChild(el('span', 'mopt-sub',
+              cw ? cw + ' context' : 'context unknown'));
+            row.appendChild(text);
+            box.appendChild(row);
+          }
+          det.appendChild(box);
+          card.appendChild(det);
+        }
+        const excluded = Array.isArray(cop.excluded) ? cop.excluded : [];
+        if (excluded.length > 0) {
+          card.appendChild(el('div', 'note',
+            excluded.length + (excluded.length === 1 ? ' model cannot' : ' models cannot')
+            + ' be used for agent runs because ' + (excluded.length === 1 ? 'it cannot' : 'they cannot')
+            + ' call tools: ' + excluded.join(', ')));
+        }
+        const crow = el('div', 'crow');
+        if (cop.connected) {
+          crow.appendChild(sbtn('Disconnect', () => {
+            vsapi.postMessage({ type: 'settings-copilot-disconnect' });
+          }, 'secondary'));
+        } else {
+          crow.appendChild(sbtn('Connect', () => {
+            vsapi.postMessage({ type: 'settings-copilot-connect' });
+          }, 'primary'));
+        }
+        card.appendChild(crow);
+      }
+      sec1Body.appendChild(card);
+    }
 
 
     // ---- 2. Orchestration (always-open) ----

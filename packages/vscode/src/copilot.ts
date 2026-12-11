@@ -116,6 +116,75 @@ export async function probeCopilot(): Promise<
   }
 }
 
+/**
+ * Start GitHub's own sign-in for the Copilot scope (2026-12-11).
+ *
+ * This is the supported route: the same `github` provider and the same
+ * `copilot` scope Copilot's own sign-in uses, with `createIfNone` so the user
+ * sees the browser flow. It never touches a token; the session stays in VS
+ * Code's credential store.
+ */
+export async function copilotSignIn(
+  options: { waitMs?: number } = {},
+): Promise<'signed-in' | 'no-models' | 'cancelled' | 'unavailable' | 'failed'> {
+  const meta = vscode as {
+    authentication?: typeof vscode.authentication;
+    commands?: typeof vscode.commands;
+  };
+  const auth = meta.authentication;
+  const commands = meta.commands;
+  const copilotCommand = 'github.copilot.chat.triggerPermissiveSignIn';
+
+  // Copilot's own sign-in first (2026-12-11, measured): a plain GitHub session
+  // can already exist from the system credential store while Copilot still
+  // exposes no models. Its command refreshes Copilot's own auth state.
+  let started = false;
+  if (commands !== undefined && typeof commands.getCommands === 'function') {
+    let available: readonly string[] = [];
+    try {
+      available = await commands.getCommands(true);
+    } catch {
+      available = [];
+    }
+    if (available.includes(copilotCommand)) {
+      try {
+        await commands.executeCommand(copilotCommand);
+        started = true;
+      } catch {
+        return 'failed';
+      }
+    }
+  }
+  if (!started) {
+    if (auth === undefined || typeof auth.getSession !== 'function') {
+      return 'unavailable';
+    }
+    try {
+      const session = await auth.getSession('github', ['copilot'], {
+        createIfNone: true,
+      });
+      if (session === undefined) return 'cancelled';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  // The models register a moment after the account lands (and the person may
+  // be in the browser). Saying "signed in" while the card still reads signed
+  // out was the wrong answer; the wait ends in an honest result either way.
+  const waitMs = options.waitMs ?? 60_000;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      if ((await listCopilotModels()).length > 0) return 'signed-in';
+    } catch {
+      // Ask again on the next tick.
+    }
+    if (Date.now() >= until) return 'no-models';
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 /** The code and a plain sentence for a refused LM request. */
 function copilotRefusal(error: unknown): { code: string; message: string } {
   const lmError = languageModelError();

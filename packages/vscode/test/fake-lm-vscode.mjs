@@ -145,9 +145,35 @@ export function modelFor(spec) {
   return model;
 }
 
+export const authentication = {
+  async getSession(provider, scopes, options) {
+    const shared = state();
+    shared.authCalls = shared.authCalls ?? [];
+    shared.authCalls.push({ provider, scopes, options });
+    const mode = shared.authMode ?? 'ok';
+    if (mode === 'throw') throw new Error('auth failed');
+    if (mode === 'cancel') return undefined;
+    return { id: 'session' };
+  },
+};
+
+export const commands = {
+  async getCommands() {
+    const shared = state();
+    return shared.commands ?? [];
+  },
+  async executeCommand(id) {
+    const shared = state();
+    shared.commandsRun = (shared.commandsRun ?? []).concat(id);
+    if ((shared.commandFails ?? []).includes(id)) throw new Error('command failed');
+    return undefined;
+  },
+};
+
 export const lm = {
   async selectChatModels(selector) {
     const shared = state();
+    shared.selects = (shared.selects ?? 0) + 1;
     const all = (shared.models ?? []).map((spec) => modelFor(spec));
     if (selector === undefined) return all;
     return all.filter(

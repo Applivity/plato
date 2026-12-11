@@ -108,6 +108,20 @@ try {
     'with only Copilot configured, the key command says there is nothing to key',
   );
 
+  /* ------------------------------------- Sign in is answered in plain words */
+  const signinFrom = posts.length;
+  host.receive({ type: 'settings-copilot-signin' });
+  const signin = await waitPost(
+    (m) => m.type === 'settings' && m.flashError === true,
+    'the sign-in outcome flash',
+    signinFrom,
+  );
+  assert.match(
+    String(signin.flash),
+    /sign-in is not available in this host/,
+    'a host with no GitHub authentication says so instead of doing nothing',
+  );
+
   /* -------------------- a Copilot run never displays a price (D49gy) */
   mkdirSync(RUNS_DIR, { recursive: true });
   const copilotFile = '2026-12-11T00-00-00-000Z-copilotrun.jsonl';
@@ -159,7 +173,7 @@ try {
     'the run detail still says which model served it',
   );
 
-  console.log('copilot host: 13 checks passed');
+  console.log('copilot host: 15 checks passed');
 } finally {
   stub.kill();
 }
