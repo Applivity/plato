@@ -90,6 +90,38 @@ const chip = (p) => p.evaluate(() => {
   await p.close();
 }
 
+/* --------------------------------- SIGNING IN: the attempt, not the old state */
+
+{
+  const p = await page(620, settings(copilot({
+    status: 'signing-in',
+    signingIn: true,
+    githubSignedIn: false,
+    signedIn: false,
+    connected: false,
+  })));
+  const text = await cardText(p);
+  const btns = await buttons(p);
+  const state = await chip(p);
+  const live = await p.evaluate(() => {
+    const c = [...document.querySelectorAll('.conn')]
+      .find((x) => (x.textContent || '').includes('GitHub Copilot'));
+    const n = c && c.querySelector('.note[aria-live]');
+    return n ? { live: n.getAttribute('aria-live'), role: n.getAttribute('role'), spin: !!n.querySelector('.spin') } : null;
+  });
+  check('signing in: the attempt is named', text !== null && /Signing in with GitHub/.test(text), text);
+  check('signing in: no signed-out sentence', text !== null && !/not signed in/i.test(text), text);
+  check('signing in: no buttons', btns.length === 0, btns);
+  check('signing in: the chip says Signing in', state === 'Signing in', state);
+  check(
+    'signing in: the spinner is announced',
+    live !== null && live.live === 'polite' && live.role === 'status' && live.spin,
+    live,
+  );
+  checkPageClean(p, 'signing in');
+  await p.close();
+}
+
 /* -------------------------------- signed out: the sentence and the one action */
 
 {

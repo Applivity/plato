@@ -1787,6 +1787,12 @@ class ChatHost {
   private copilotModelsAt = 0;
   private copilotRemovalAt = 0;
   private copilotSignedInAt = 0;
+  /**
+   * 2026-12-11 (founder): a sign-in attempt is in flight. While true the card
+   * never renders Signed out — the browser is open, and the state before the
+   * click is not the state now.
+   */
+  private copilotSigningIn = false;
   private readonly sessionApprovals = new Set<string>();
   /**
    * D49bc: protected files the user chose to show IN FULL this session.
@@ -2196,6 +2202,9 @@ class ChatHost {
               this.copilotRemovalAt = ++this.copilotSeq;
             } else if (session.state === 'present') {
               this.copilotSignedInAt = ++this.copilotSeq;
+              // The browser flow has landed: the wait below becomes the card,
+              // so the signing-in state ends here (2026-12-11).
+              this.copilotSigningIn = false;
             }
             await this.onGithubSessionChange();
           })();
@@ -6435,11 +6444,13 @@ class ChatHost {
      * chip over a "not signed in" sentence; models decide, and the session
      * only separates "signed in, not started" from "signed out".
      */
-    status: 'ready' | 'not-started' | 'signed-out';
+    status: 'ready' | 'not-started' | 'signing-in' | 'signed-out';
     githubSignedIn: boolean;
     signedIn: boolean;
     connected: boolean;
     waiting: boolean;
+    /** A sign-in attempt is in flight; the page shows its own state for it. */
+    signingIn: boolean;
     extension: { present: boolean; active: boolean };
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
     excluded: { id: string; reason: string }[];
@@ -6456,6 +6467,7 @@ class ChatHost {
         // host cannot confirm a single model.
         connected: false,
         waiting: false,
+        signingIn: false,
         extension: { present: false, active: false },
         models: [],
         excluded: [],
@@ -6472,14 +6484,21 @@ class ChatHost {
       // newer than the last model listing and the last signed-in session.
       // This REPLACES "an absent session beats models" — the session read lags
       // right after a sign-in, and that rule painted a working Copilot red.
+      //
+      // And while a sign-in attempt is in flight (2026-12-11, founder), the
+      // card shows the ATTEMPT: a Signed out render between the browser return
+      // and the first listing is a false state, so it is never produced.
+      const pendingRemoval = this.copilotSignedOut();
       const status =
-        this.copilotSignedOut()
-          ? 'signed-out'
-          : models.length > 0
-            ? 'ready'
-            : session.state === 'absent'
+        models.length > 0 && !pendingRemoval
+          ? 'ready'
+          : this.copilotSigningIn
+            ? 'signing-in'
+            : pendingRemoval
               ? 'signed-out'
-              : 'not-started';
+              : session.state === 'absent'
+                ? 'signed-out'
+                : 'not-started';
       const offered = status === 'signed-out' ? [] : evidence.offered;
       return {
         experimental: true,
@@ -6491,6 +6510,7 @@ class ChatHost {
         // connected only while Copilot actually offers a model in this window.
         connected: connected && status === 'ready',
         waiting: this.copilotWaiting,
+        signingIn: this.copilotSigningIn,
         extension: copilotExtensionState(),
         models: offered.map((m) => ({
           id: m.id,
@@ -6504,14 +6524,16 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
-        status:
-          this.copilotSignedOut() || session.state === 'absent'
+        status: this.copilotSigningIn
+          ? 'signing-in'
+          : this.copilotSignedOut() || session.state === 'absent'
             ? 'signed-out'
             : 'not-started',
         githubSignedIn: session.state === 'present',
         signedIn: false,
         connected: false,
         waiting: this.copilotWaiting,
+        signingIn: this.copilotSigningIn,
         extension: copilotExtensionState(),
         models: [],
         excluded: [],
@@ -7277,7 +7299,23 @@ class ChatHost {
     void vscode.window.showInformationMessage(
       'Opening GitHub sign-in in your browser. Return to this window when you are signed in.',
     );
-    const outcome = await copilotSignIn();
+    // 2026-12-11 (founder): an explicit SIGNING-IN state from the click until
+    // the attempt ends. Without it the card falls back to "Signed out" between
+    // the browser return and the first models listing — a false state that
+    // reads as failure while the sign-in is actually working.
+    this.copilotSigningIn = true;
+    void this.sendSettings();
+    const deadline = setTimeout(() => {
+      if (this.copilotSigningIn) {
+        this.copilotSigningIn = false;
+        void this.sendSettings(
+          'GitHub sign-in is taking longer than expected. If the browser is still open, finish there, then choose Check again.',
+        );
+      }
+    }, 60_000);
+    const outcome = await copilotSignIn({ waitMs: 60_000 });
+    clearTimeout(deadline);
+    this.copilotSigningIn = false;
     if (outcome === 'unavailable') {
       // 2026-12-11: the only unavailable answer left is "Copilot offers no
       // sign-in command". Name the route that does exist instead of a dead end.

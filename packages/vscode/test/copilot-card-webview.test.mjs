@@ -58,6 +58,33 @@ assert.equal(
   'no boolean re-derivation in the page: one status, one truth',
 );
 
+// SIGNING IN (2026-12-11, founder): the browser is open. This state must not
+// be Signed out, and it has no buttons — the attempt is the whole message.
+const signingInAt = card.indexOf("if (status === 'signing-in') {");
+const signingIn = card.slice(signingInAt, card.indexOf('} else if', signingInAt));
+assert.ok(signingInAt > 0, 'the card has an explicit signing-in state');
+assert.match(
+  signingIn,
+  /Signing in with GitHub…/,
+  'the attempt is named, not the state before it',
+);
+assert.match(signingIn, /el\('span', 'spin'\)/, 'it carries the spinner');
+assert.match(
+  signingIn,
+  /setAttribute\('role', 'status'\)[\s\S]*setAttribute\('aria-live', 'polite'\)/,
+  'and the activity is announced, not only animated',
+);
+assert.equal(
+  /sbtn\(|settings-copilot-/.test(signingIn),
+  false,
+  'the signing-in state offers no buttons',
+);
+assert.match(
+  card,
+  /status === 'signing-in' \? 'Signing in' : 'Signed out'/,
+  'the chip says Signing in (amber), never Signed out',
+);
+
 // Signed out on GitHub: the state, plainly, and one real action.
 const signedOutAt = card.indexOf("if (status === 'signed-out') {");
 const signedOut = card.slice(signedOutAt, card.indexOf('} else if', signedOutAt));
@@ -154,6 +181,11 @@ assert.equal(
 // The waiting state shows activity, and motion is optional.
 assert.match(waiting, /el\('span', 'spin'\)/, 'the wait carries a spinner');
 assert.match(
+  waiting,
+  /setAttribute\('aria-live', 'polite'\)/,
+  'and the wait is announced to a screen reader',
+);
+assert.match(
   html,
   /@media \(prefers-reduced-motion: reduce\) \{ \.conn \.spin \{ animation: none; \} \}/,
   'the spinner respects reduced motion',
@@ -167,8 +199,8 @@ assert.match(
 );
 assert.match(
   card,
-  /chipState === 'Signed in' \? 'cstat warn' : 'cstat miss'/,
-  'Signed in uses warn; Signed out keeps miss',
+  /chipState === 'Signed in' \|\| chipState === 'Signing in'\s*\?\s*'cstat warn' : 'cstat miss'/,
+  'Signed in and Signing in use warn; Signed out keeps miss',
 );
 
 // Signed in with models: ready, with no action at all (founder feedback).

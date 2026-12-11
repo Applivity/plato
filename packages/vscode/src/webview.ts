@@ -4093,13 +4093,15 @@ export function chatHtml(
       const chipState =
         status === 'ready'
           ? (cop.connected ? 'Connected' : 'Ready')
-          : status === 'not-started' ? 'Signed in' : 'Signed out';
-      // Connected/Ready are good (green); Signed in is a normal wait (amber);
-      // only Signed out is the miss tone (red).
+          : status === 'not-started' ? 'Signed in'
+            : status === 'signing-in' ? 'Signing in' : 'Signed out';
+      // Connected/Ready are good (green); Signed in and Signing in are normal
+      // waits (amber); only Signed out is the miss tone (red).
       const statClass =
         chipState === 'Connected' || chipState === 'Ready'
           ? 'cstat set'
-          : chipState === 'Signed in' ? 'cstat warn' : 'cstat miss';
+          : chipState === 'Signed in' || chipState === 'Signing in'
+            ? 'cstat warn' : 'cstat miss';
       const statText = chipState;
       const stat = el('span', statClass);
       stat.appendChild(el('span', 'dot'));
@@ -4107,7 +4109,16 @@ export function chatHtml(
       r1.appendChild(stat);
       card.appendChild(r1);
 
-      if (status === 'signed-out') {
+      if (status === 'signing-in') {
+        // 2026-12-11 (founder): the browser is open and nothing has come back
+        // yet. Show the ATTEMPT — never the state before it — and announce it.
+        const signin = el('div', 'note');
+        signin.setAttribute('role', 'status');
+        signin.setAttribute('aria-live', 'polite');
+        signin.appendChild(el('span', 'spin'));
+        signin.appendChild(document.createTextNode('Signing in with GitHub…'));
+        card.appendChild(signin);
+      } else if (status === 'signed-out') {
         // The state, plainly, and the action that changes it.
         card.appendChild(el('div', 'note',
           'You are not signed in to GitHub Copilot in this window.'));
@@ -4122,6 +4133,8 @@ export function chatHtml(
         // end: one sentence, no buttons, and it heals itself.
         if (cop.waiting) {
           const wait = el('div', 'note');
+          wait.setAttribute('role', 'status');
+          wait.setAttribute('aria-live', 'polite');
           wait.appendChild(el('span', 'spin'));
           wait.appendChild(document.createTextNode(
             'Signed in. Waiting for GitHub Copilot to start\u2026'));

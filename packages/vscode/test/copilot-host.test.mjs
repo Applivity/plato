@@ -401,7 +401,67 @@ try {
   );
   assert.ok(unknownReady, 'unknown does not override models');
 
-  console.log('copilot host: 46 checks passed');
+  // (5) the SIGN-IN ATTEMPT (2026-12-11, founder): click → signing-in →
+  // session event → waiting → models → ready. The click arrives with a
+  // sign-out still pending; the card must show the attempt, not Signed out.
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
+  globalThis.__lmFake.models = [];
+  globalThis.__lmFake.authMode = 'cancel';
+  fireSessionChange();
+  await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined && m.copilot.status === 'signed-out',
+    'signed out before the click',
+    posts.length - 1,
+  );
+  const clickFrom = posts.length;
+  cop.receive({ type: 'settings-copilot-signin' });
+  const signing = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      m.copilot.status === 'signing-in' && m.copilot.signingIn === true,
+    'the signing-in payload after the click',
+    clickFrom,
+  );
+  assert.equal(
+    signing.copilot.models.length,
+    0,
+    'the attempt is shown even though a sign-out was pending a moment before',
+  );
+
+  // The browser returns: VS Code announces the session; the card waits.
+  globalThis.__lmFake.authMode = 'ok';
+  const waitFrom = posts.length;
+  fireSessionChange();
+  const waiting = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      m.copilot.status === 'not-started' && m.copilot.waiting === true,
+    'the waiting payload after the session event',
+    waitFrom,
+  );
+  assert.equal(waiting.copilot.signingIn, false, 'signing in yields to the model wait');
+
+  // The models arrive: ready, and the connection is back.
+  globalThis.__lmFake.models = [
+    {
+      id: 'auto',
+      script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }],
+    },
+    { id: 'gpt-4o-mini', script: [{ kind: 'text', text: 'OK' }] },
+  ];
+  const modelsFrom = posts.length;
+  fireModelChange();
+  const ready = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined &&
+      m.copilot.status === 'ready' && m.copilot.models.length === 1,
+    'ready after the models arrive',
+    modelsFrom,
+  );
+  assert.deepEqual(ready.copilot.models.map((m) => m.id), ['gpt-4o-mini']);
+  assert.ok(
+    ready.modelItems.some((it) => it.value === 'copilot:gpt-4o-mini'),
+    'and the composer offers it',
+  );
+
+  console.log('copilot host: 51 checks passed');
 } finally {
   stub.kill();
 }
