@@ -1048,7 +1048,8 @@ export function chatHtml(
   .workers .pf { margin-top:14px; padding-top:12px;
                  border-top:1px solid var(--pl-border); }
   .workers .pline { display:flex; align-items:center; gap:10px;
-                    min-height:28px; flex-wrap:wrap; }
+                    min-height:28px; flex-wrap:wrap; padding:8px 0; }
+  .workers .pline + .pline { margin-top:10px; }
   .workers .pname { font-size:12.5px; font-weight:600; min-width:110px; }
   .workers .pst { font-size:11.5px; color:var(--pl-muted);
                   min-width:0; overflow-wrap:anywhere; }
@@ -1163,11 +1164,16 @@ export function chatHtml(
   }
   .conn .excluded-list { max-height:240px; overflow-y:auto;
     padding:2px 0 2px 12px; }
-  .conn .excluded-row { padding:4px 0; }
-  .conn .excluded-id { font-size:11.5px; }
-  .conn .excluded-reason { color:var(--pl-muted); font-size:11px; }
+  /* 2026-12-11 (founder, screenshots): the rows read cramped. Whitespace
+     carries the rhythm: 8px inside each row, 10px between rows, 2px under the
+     id, 4px above the reason. */
+  .conn .excluded-row { padding:8px 0; }
+  .conn .excluded-row + .excluded-row { margin-top:10px; }
+  .conn .excluded-id { font-size:11.5px; margin-bottom:2px; }
+  .conn .excluded-reason { color:var(--pl-muted); font-size:11px;
+    margin-top:4px; }
   .conn .excluded-detail { color:var(--pl-muted); font-size:10.5px;
-    opacity:.8; }
+    opacity:.8; margin-top:4px; }
   /* Add-connection card: the prominent CTA. */
   .add-card { border:1px dashed var(--pl-border); border-radius:8px;
               padding:16px 18px; margin-top:14px;
@@ -1945,7 +1951,7 @@ export function chatHtml(
     <p>This project has no PLATO.md yet. Plato ships a bundled default that
        tunes how Plato behaves &mdash; create the file to make it yours.
        Your AGENTS.md or CLAUDE.md stays yours on top.</p>
-    <button id="projCta" class="btn btn-secondary" type="button">Create PLATO.md</button>
+    <button id="projCta" class="btn btn-secondary" type="button">Create custom PLATO.md</button>
   </div>
 </div>
 <div id="statusbar" hidden></div>
@@ -4237,7 +4243,11 @@ export function chatHtml(
             row.appendChild(el('div', 'excluded-id', String(x.id)));
             row.appendChild(el('div', 'excluded-reason',
               String(x.reason || 'Not usable for agent runs')));
-            if (x.detail) {
+            // 2026-12-11 (founder): the detail line appears only when it adds
+            // text. A mapped label has no detail; a short fallback repeats the
+            // reason, so it is hidden too. Only a truncated reason gets the
+            // full platform sentence beneath it.
+            if (x.detail && x.detail !== x.reason) {
               row.appendChild(el('div', 'excluded-detail', String(x.detail)));
             }
             listEl.appendChild(row);
@@ -4323,13 +4333,13 @@ export function chatHtml(
           ? 'Custom — this project'
           : w.plato === 'global'
             ? 'Using the global default (~/.plato/PLATO.md)'
-            : 'Using the bundled default'));
+            : 'Using the bundled default — no PLATO.md in this project.'));
       pline.appendChild(el('span', 'spacer'));
       pline.appendChild(w.plato === 'project'
         ? sbtn('Open PLATO.md', () => {
             vsapi.postMessage({ type: 'plato-open', from: 'settings' });
           }, 'secondary')
-        : sbtn('Create PLATO.md', () => {
+        : sbtn('Create custom PLATO.md', () => {
             vsapi.postMessage({ type: 'plato-open', from: 'settings' });
           }, 'secondary'));
       pf.appendChild(pline);
@@ -4338,7 +4348,7 @@ export function chatHtml(
       aline.appendChild(el('span', 'pst',
         w.agentsFile
           ? w.agentsFile + ' present'
-          : 'Not present — Plato reads it when it exists.'));
+          : 'No AGENTS.md in this project yet. Plato reads it when one exists.'));
       pf.appendChild(aline);
       wBlock.appendChild(pf);
     }

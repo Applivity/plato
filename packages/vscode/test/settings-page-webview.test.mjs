@@ -87,3 +87,53 @@ assert.match(
 );
 
 console.log('settings page: 8 checks passed');
+
+/* --------------------------------- project files: the plain copy (2026-12-11) */
+
+assert.match(
+  script,
+  /'Using the bundled default — no PLATO\.md in this project\.'/,
+  'the PLATO.md state names the bundled default and its cause',
+);
+assert.match(
+  script,
+  /'Create custom PLATO\.md'/,
+  'the Settings row button says what it creates',
+);
+assert.match(
+  html,
+  /Create custom PLATO\.md<\/button>/,
+  'the empty-state button uses the same words',
+);
+assert.match(
+  script,
+  /'No AGENTS\.md in this project yet\. Plato reads it when one exists\.'/,
+  'the AGENTS.md state is a sentence, not a fragment',
+);
+assert.equal(
+  script.includes("'Using the bundled default'"),
+  false,
+  'the old bare bundled-default line is gone',
+);
+assert.equal(
+  script.includes('Not present — Plato reads it when it exists.'),
+  false,
+  'the old AGENTS.md line is gone',
+);
+assert.equal(
+  script.includes('>Create PLATO.md</button>'),
+  false,
+  'the old button label is gone',
+);
+assert.match(
+  html,
+  /\.workers \.pline \{[^}]*padding:8px 0;/,
+  'project-file rows carry the same 8px rhythm',
+);
+assert.match(
+  html,
+  /\.workers \.pline \+ \.pline \{ margin-top:10px; \}/,
+  'and 10px between them',
+);
+
+console.log('settings page: project files copy ok');

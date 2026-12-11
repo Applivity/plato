@@ -389,6 +389,9 @@ export async function probeCopilotModel(id: string): Promise<CopilotProbeOutcome
   }
 }
 
+/** The longest short reason before the platform sentence is worth repeating. */
+export const COPILOT_REASON_MAX = 120;
+
 /**
  * The short label shown above the platform's sentence for a model that cannot
  * serve agent runs (2026-12-11, founder's Option A). A refusal we recognise
@@ -400,7 +403,17 @@ export function copilotShortReason(sentence: string): string {
     return 'Reserved by VS Code for its own use';
   }
   const text = sentence.trim().replace(/\s+/g, ' ');
-  return text.length > 120 ? text.slice(0, 120).trimEnd() + '…' : text;
+  return text.length > COPILOT_REASON_MAX
+    ? text.slice(0, COPILOT_REASON_MAX).trimEnd() + '…'
+    : text;
+}
+
+/** True when the short reason had to cut the platform sentence (2026-12-11). */
+export function copilotReasonTruncated(sentence: string): boolean {
+  return (
+    sentence.trim().replace(/\s+/g, ' ').length > COPILOT_REASON_MAX &&
+    !/only available to VS Code core/i.test(sentence)
+  );
 }
 
 /**

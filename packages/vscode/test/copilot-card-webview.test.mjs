@@ -135,6 +135,33 @@ assert.match(
   /\.conn \.excluded-toggle \{/,
   'the header is its own element, outside the scroller',
 );
+// 2026-12-11 (founder, screenshots): the rows read cramped; whitespace now
+// carries the rhythm, and a mapped refusal draws no repeated detail line.
+assert.match(
+  html,
+  /\.conn \.excluded-row \{ padding:8px 0; \}/,
+  'each row carries 8px',
+);
+assert.match(
+  html,
+  /\.conn \.excluded-row \+ \.excluded-row \{ margin-top:10px; \}/,
+  'and rows sit 10px apart',
+);
+assert.match(
+  html,
+  /\.conn \.excluded-id \{[^}]*margin-bottom:2px;/,
+  '2px under the id',
+);
+assert.match(
+  html,
+  /\.conn \.excluded-reason \{[^}]*margin-top:4px;/,
+  '4px above the reason',
+);
+assert.match(
+  card,
+  /if \(x\.detail && x\.detail !== x\.reason\) \{/,
+  'a row with no NEW text draws no detail line',
+);
 
 // Signed out on GitHub: the state, plainly, and one real action.
 const signedOutAt = card.indexOf("if (status === 'signed-out') {");

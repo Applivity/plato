@@ -92,15 +92,27 @@ const chip = (p) => p.evaluate(() => {
 
 /* ------------------------ not-offered models: collapsed line and disclosure */
 
-const EXCLUDED = (n) => Array.from({ length: n }, (_, i) => ({
-  id: i === 0 ? 'gpt-5.6-luna' : 'model-' + i,
-  reason: i === 0
-    ? 'Reserved by VS Code for its own use'
-    : 'Auto mode needs a prompt or a command to route a request.',
-  detail: i === 0
-    ? 'Model copilot-dictation-cleanup-nano is only available to VS Code core.'
-    : 'Auto mode needs a prompt or a command to route a request.',
-}));
+const LONG_REFUSAL =
+  'This model is unavailable because the platform explains the reason at length, with enough detail that the sentence runs well past one hundred and twenty characters in total.';
+const TRUNCATED = LONG_REFUSAL.slice(0, 120).trimEnd() + '\u2026';
+
+const EXCLUDED = (n) => Array.from({ length: n }, (_, i) => {
+  if (i === 0) {
+    // Mapped: the label says it; no detail.
+    return { id: 'gpt-5.6-luna', reason: 'Reserved by VS Code for its own use' };
+  }
+  if (i === 1) {
+    // Unmapped but short: the payload sends the same text again, and the page
+    // must not draw it twice.
+    return {
+      id: 'model-1',
+      reason: 'Auto mode needs a prompt or a command to route a request.',
+      detail: 'Auto mode needs a prompt or a command to route a request.',
+    };
+  }
+  // Unmapped and long: the reason is cut, the detail carries the full text.
+  return { id: 'model-' + i, reason: TRUNCATED, detail: LONG_REFUSAL };
+});
 
 const readyWith = (excluded, over) => settings(copilot({
   status: 'ready',
@@ -120,7 +132,18 @@ const exclusionState = (p) => p.evaluate(() => {
   const rows = list ? [...list.querySelectorAll('.excluded-row')].map((r) => ({
     id: (r.querySelector('.excluded-id') || {}).textContent,
     reason: (r.querySelector('.excluded-reason') || {}).textContent,
-    detail: (r.querySelector('.excluded-detail') || {}).textContent,
+    detail: r.querySelector('.excluded-detail')
+      ? r.querySelector('.excluded-detail').textContent
+      : null,
+    padTop: getComputedStyle(r).paddingTop,
+    padBottom: getComputedStyle(r).paddingBottom,
+    marginTop: getComputedStyle(r).marginTop,
+    idMb: r.querySelector('.excluded-id')
+      ? getComputedStyle(r.querySelector('.excluded-id')).marginBottom
+      : null,
+    reasonMt: r.querySelector('.excluded-reason')
+      ? getComputedStyle(r.querySelector('.excluded-reason')).marginTop
+      : null,
   })) : [];
   const style = list ? getComputedStyle(list) : null;
   return {
@@ -154,11 +177,38 @@ const exclusionState = (p) => p.evaluate(() => {
   check('not offered: a click expands it', after.expanded === 'true' && after.hidden === false, after);
   check('not offered: every row is shown', after.rows.length === 3, after.rows.length);
   check(
-    'not offered: the row names id, short reason and the platform sentence',
+    'not offered: the row names id and short reason',
     after.rows[0].id === 'gpt-5.6-luna' &&
-      after.rows[0].reason === 'Reserved by VS Code for its own use' &&
-      after.rows[0].detail === 'Model copilot-dictation-cleanup-nano is only available to VS Code core.',
+      after.rows[0].reason === 'Reserved by VS Code for its own use',
     after.rows[0],
+  );
+  check(
+    'not offered: a mapped refusal draws NO detail row',
+    after.rows[0].detail === null,
+    after.rows[0],
+  );
+  check(
+    'not offered: a short fallback is not repeated',
+    after.rows[1].reason === 'Auto mode needs a prompt or a command to route a request.' &&
+      after.rows[1].detail === null,
+    after.rows[1],
+  );
+  check(
+    'not offered: a truncated reason keeps the full sentence beneath it',
+    after.rows[2].reason === TRUNCATED && after.rows[2].detail === LONG_REFUSAL,
+    after.rows[2],
+  );
+  check(
+    'not offered: rows breathe — 8px padding, 10px gap, 2px/4px inside',
+    after.rows[0].padTop === '8px' && after.rows[0].padBottom === '8px' &&
+      after.rows[1].marginTop === '10px' &&
+      after.rows[0].idMb === '2px' && after.rows[0].reasonMt === '4px',
+    {
+      pad: after.rows[0].padTop,
+      gap: after.rows[1].marginTop,
+      idMb: after.rows[0].idMb,
+      reasonMt: after.rows[0].reasonMt,
+    },
   );
   checkPageClean(p, 'not offered (3)');
   await p.close();

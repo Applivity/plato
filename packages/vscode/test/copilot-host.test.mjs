@@ -218,12 +218,21 @@ try {
   // host runs the real extension against a fake Copilot with the exact stored
   // state; every unknown model is validated once, then the connection (and so
   // the composer) is rebuilt from the offered set.
+  // A refusal the platform words at length: it matches the Auto-mode pattern
+  // (so the probe can brand it) but runs past the 120-character short reason.
+  const longRefusal =
+    'Auto mode needs a prompt or a command to route a request. The platform explains in further detail why that routing cannot continue after a tool result, in a sentence that runs well past one hundred and twenty characters.';
   resetFake({
     models: [
       {
         id: 'auto',
         script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }],
       },
+      {
+        id: 'dictation',
+        script: [{ kind: 'error', code: 'Unknown', message: 'Model dictation is only available to VS Code core.' }],
+      },
+      { id: 'verbose', script: [{ kind: 'plainError', message: longRefusal }] },
       { id: 'gpt-4o-mini', script: [{ kind: 'text', text: 'OK' }] },
     ],
   });
@@ -251,7 +260,7 @@ try {
   );
   assert.deepEqual(
     globalThis.__lmFake.requests.map((r) => r.model),
-    ['auto', 'gpt-4o-mini'],
+    ['auto', 'dictation', 'verbose', 'gpt-4o-mini'],
     'the pass tried every unknown model exactly once',
   );
   assert.deepEqual(
@@ -263,12 +272,38 @@ try {
   assert.ok(
     autoExcluded !== undefined &&
       /Auto mode needs a prompt or a command/.test(String(autoExcluded.reason)),
-    'the excluded entry carries a short reason derived from the platform sentence',
+    'an unmapped refusal keeps the platform sentence as its short reason',
   );
   assert.equal(
     autoExcluded === undefined ? null : autoExcluded.detail,
-    'Auto mode needs a prompt or a command to route a request.',
-    'and the platform sentence verbatim beneath it',
+    '',
+    'a short fallback sentence is not repeated beneath itself',
+  );
+  const mappedExcluded = card.copilot.excluded.find((x) => x.id === 'dictation');
+  assert.equal(
+    mappedExcluded === undefined ? null : mappedExcluded.reason,
+    'Reserved by VS Code for its own use',
+    'a mapped refusal gets the plain label',
+  );
+  assert.equal(
+    mappedExcluded === undefined ? null : mappedExcluded.detail,
+    '',
+    'and no second line that would repeat it',
+  );
+  const longExcluded = card.copilot.excluded.find((x) => x.id === 'verbose');
+  assert.equal(
+    longExcluded === undefined ? null : String(longExcluded.reason).length,
+    121,
+    'a long refusal is cut to 120 characters plus an ellipsis',
+  );
+  assert.ok(
+    longExcluded !== undefined && String(longExcluded.reason).endsWith('\u2026'),
+    'and the cut is visible',
+  );
+  assert.equal(
+    longExcluded === undefined ? null : longExcluded.detail,
+    longRefusal,
+    'the full sentence is kept ONLY when the reason had to cut it',
   );
   const values = card.modelItems.map((it) => it.value);
   assert.equal(values.includes('copilot:auto'), false, 'the composer never offers auto after sync');

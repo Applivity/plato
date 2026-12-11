@@ -54,6 +54,7 @@ const {
   copilotGithubSession,
   copilotSelectionReset,
   copilotShortReason,
+  copilotReasonTruncated,
   copilotSignIn,
   recheckCopilot,
   listCopilotModels,
@@ -742,6 +743,17 @@ console.log('copilot provider: error mapping ok');
   const short = copilotShortReason(long);
   assert.equal(short.length, 121, 'a long sentence is truncated to 120 chars plus an ellipsis');
   assert.ok(short.endsWith('…'), 'and it ends in an ellipsis');
+  assert.equal(copilotReasonTruncated(long), true, 'the truncation is reported');
+  assert.equal(
+    copilotReasonTruncated('Auto mode needs a prompt or a command to route a request.'),
+    false,
+    'a short sentence is not truncated',
+  );
+  assert.equal(
+    copilotReasonTruncated('Model x is only available to VS Code core. ' + 'y'.repeat(200)),
+    false,
+    'a mapped refusal is never truncated (the label replaces it)',
+  );
   console.log('copilot provider: short reasons ok');
 }
 

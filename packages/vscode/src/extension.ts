@@ -19,6 +19,7 @@ import {
   validateCopilotPass,
   copilotValidationKey,
   copilotShortReason,
+  copilotReasonTruncated,
   copilotRefusalReason,
   type CopilotValidationRecord,
 } from './copilot';
@@ -7105,10 +7106,15 @@ class ChatHost {
       const record = known[copilotValidationKey(model.id, model.version)];
       if (record !== undefined && record.ok === false) {
         const raw = (record.reason ?? '').trim();
+        // 2026-12-11 (founder): when the short label was MAPPED it already
+        // says what happened, so the platform sentence is omitted — three
+        // lines per model repeated themselves. The verbatim sentence is shown
+        // ONLY when the short reason had to cut it, so it always adds text.
+        const mapped = /only available to VS Code core/i.test(raw);
         excluded.push({
           id: model.id,
           reason: raw === '' ? 'Not usable for agent runs' : copilotShortReason(raw),
-          detail: raw,
+          detail: !mapped && copilotReasonTruncated(raw) ? raw : '',
         });
         continue;
       }
