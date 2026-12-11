@@ -83,7 +83,7 @@ const chip = (p) => p.evaluate(() => {
   check(
     'contradictory payload: the one-time consent sentence is shown',
     text !== null &&
-      /VS Code asks once for permission to use Copilot, on your first message\./.test(text),
+      /VS Code asks once for permission to use Copilot — when Plato checks the models, or on your first message\./.test(text),
     text,
   );
   checkPageClean(p, 'contradictory payload');

@@ -296,7 +296,7 @@ assert.match(
 );
 assert.match(
   signedIn,
-  /VS Code asks once for permission to use Copilot, on your first message\./,
+  /VS Code asks once for permission to use Copilot — when Plato checks the models, or on your first message\./,
   'and it says the one-time consent dialog is coming, so it is not a surprise',
 );
 

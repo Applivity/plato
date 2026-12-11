@@ -7055,6 +7055,16 @@ class ChatHost {
 
   /** Remove the stored Copilot connection when it cannot be used. */
   private async removeCopilotConnection(): Promise<void> {
+    // 2026-12-11 (0.31.54): a sign-out releases the composer too. A copilot
+    // ref left in the stored model is what the page kept selecting, and the
+    // next send then refused it as an unknown connection. The default is the
+    // same one the model setting is read with (2179, 8513).
+    if (this.preferredModel().startsWith('copilot:')) {
+      this.modelOverride = 'anthropic:claude-sonnet-4-5';
+      await vscode.workspace
+        .getConfiguration('plato')
+        .update('model', this.modelOverride, vscode.ConfigurationTarget.Global);
+    }
     const user = rawUserConnections();
     if (!user.some((u) => u.kind === 'copilot')) return;
     await vscode.workspace.getConfiguration('plato').update(
@@ -7297,9 +7307,9 @@ class ChatHost {
 
   /**
    * The card's Sign in with GitHub action (2026-12-11). The supported route is
-   * the authentication API with Copilot's own scope; the outcome is always
-   * said in plain words, and a success re-posts Settings so the card moves on
-   * to Ready without the person doing anything else.
+   * Copilot's own sign-in command; the outcome is always said in plain words,
+   * and a success re-posts Settings so the card moves on to Ready without the
+   * person doing anything else.
    */
   private async signInCopilot(): Promise<void> {
     if (copilotLm() === undefined) {

@@ -372,6 +372,20 @@ try {
     false,
     'the composer drops every Copilot model',
   );
+  // 2026-12-11 (0.31.54): the sign-out also releases the composer. This host
+  // had Copilot as its only connection, so a copilot ref left in the stored
+  // model was shown as the selection and refused as an unknown connection on
+  // the next send. The posted state must name neither.
+  assert.equal(
+    String(out.defaultModel ?? '').startsWith('copilot:'),
+    false,
+    'the effective model is not a Copilot ref after sign-out',
+  );
+  assert.equal(
+    out.defaultModel,
+    'anthropic:claude-sonnet-4-5',
+    'and the sign-out moves it to the project default',
+  );
 
   // (2) removal → a model event with NO new listing (session still absent):
   // the sign-out stands, even though the stale list is still there.
@@ -501,7 +515,7 @@ try {
     'and the composer offers it',
   );
 
-  console.log('copilot host: 51 checks passed');
+  console.log('copilot host: 53 checks passed');
 } finally {
   stub.kill();
 }

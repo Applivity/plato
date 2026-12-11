@@ -4201,9 +4201,10 @@ export function chatHtml(
           'Ready — using the GitHub Copilot plan signed in to this window.'));
         // 2026-12-11 (founder, paid account): VS Code's per-extension consent
         // dialog appeared at the first message and surprised him. It is a
-        // one-time OS-level gate we cannot remove; saying so is the fix.
+        // one-time OS-level gate we cannot remove, and the model check can
+        // send its first request before any message, so both moments are said.
         card.appendChild(el('div', 'note',
-          'VS Code asks once for permission to use Copilot, on your first message.'));
+          'VS Code asks once for permission to use Copilot — when Plato checks the models, or on your first message.'));
         const cmodels = Array.isArray(cop.models) ? cop.models : [];
         if (cmodels.length > 0) {
           const det = document.createElement('details');
