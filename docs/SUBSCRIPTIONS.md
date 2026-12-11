@@ -180,14 +180,14 @@ What the API actually gives, measured while building the first version
 - **Refusals are plain.** A refused request becomes a plain sentence and is
   never retried.
 - **Consent is a gate.** Copilot's models sit behind a per-extension access
-  gate. VS Code asks once, per extension, and the card's Connect action raises
-  that dialog at the point of use.
-- **The card has one action per state.** Signed out, it says so and offers
-  Sign in with GitHub; ready to connect, it offers Connect; connected, it shows
-  the model list and a secondary Disconnect. The sign-in button starts the flow
-  itself — Copilot's command first, the documented authentication call as
-  fallback — waits up to 60 s, and a non-modal toast reports the browser
-  hand-off.
+  gate. VS Code shows its model-access consent once, when the first message is
+  sent.
+- **The card follows the session.** It listens to GitHub session changes and
+  redraws; the host picks up a signed-in connection silently. Its states are
+  not signed in → signed in with no models ("Check again", "Reload window") →
+  ready with models → connected, and the chip follows the strongest true fact.
+  The ready state is informational: signing in to VS Code is the action.
+- **The copy.** "Or use your existing GitHub Copilot subscription."
 - **The list is Copilot's.** Plato lists the models Copilot offers and excludes
   those that cannot call tools. A model reserved for VS Code core passes its
   own sentence through instead of being hidden.
@@ -228,13 +228,14 @@ History summary and the run detail all suppress it, because the cost is
 Copilot's, not Plato's. Keyed providers keep their price lines. The provider
 is marked experimental.
 
-**Status.** Built in source at VS Code 0.31.33 (0.31.31 carried the provider;
+**Status.** Built in source at VS Code 0.31.38 (0.31.31 carried the provider;
 0.31.32 fixed the price defect the first signed-in run found; 0.31.33 gave the
-card its one-action sign-in flow). Not released. The first signed-in run listed
-seven models, four of them answered, and a tool round trip read `README.md` and
-quoted a token from it. The 0.31.33 check proved the flow starts from a
-signed-out window; reaching Ready after a completed sign-in rests on the real
-run and the provider tests.
+card its first one-action form; 0.31.38 replaced it with the session-following
+card that the founder's staged-window pass shaped). Not released. The first
+signed-in run listed seven models, four of them answered, and a tool round trip
+read `README.md` and quoted a token from it. The founder's remaining acceptance
+is to drive the full flow himself in the staged window; the earlier full run on
+0.31.31 remains the signed-in proof.
 
 ## The decision record (2026-12-11)
 
