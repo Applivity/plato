@@ -33,26 +33,15 @@ try {
     'the settings payload with copilot state',
     from,
   );
+  const restore = posts.find((m) => m.type === 'restore');
+  assert.equal(
+    restore.copilotAvailable,
+    false,
+    'the VS host never offers the Copilot route in the empty state',
+  );
   assert.equal(payload.copilot.experimental, true, 'the payload carries the Experimental label');
   assert.equal(payload.copilot.hostAvailable, false, 'the shim has no vscode.lm');
   assert.equal(payload.copilot.connected, false);
-
-  /* ------------------------------------------ Connect refuses, and says why */
-  const connectFrom = posts.length;
-  host.receive({ type: 'settings-copilot-connect' });
-  const refused = await waitPost(
-    (m) => m.type === 'settings' && m.flashError === true,
-    'the refusal flash',
-    connectFrom,
-  );
-  assert.match(String(refused.flash), /available only in VS Code/);
-  assert.equal(
-    posts
-      .slice(connectFrom)
-      .some((m) => m.type === 'settings' && m.copilot && m.copilot.connected),
-    false,
-    'nothing was connected',
-  );
 
   /* ------------------------- a stored Copilot connection runs and fails plainly */
   await setScript([{ text: 'never reached' }]);
@@ -120,6 +109,20 @@ try {
     String(signin.flash),
     /sign-in is not available in this host/,
     'a host with no GitHub authentication says so instead of doing nothing',
+  );
+
+  /* ----------------------------- Check again is answered in plain words too */
+  const recheckFrom = posts.length;
+  host.receive({ type: 'settings-copilot-recheck' });
+  const recheck = await waitPost(
+    (m) => m.type === 'settings' && m.flashError === true,
+    'the re-check outcome flash',
+    recheckFrom,
+  );
+  assert.match(
+    String(recheck.flash),
+    /available only in VS Code/,
+    'Check again names a host without the Language Model API',
   );
 
   /* -------------------- a Copilot run never displays a price (D49gy) */

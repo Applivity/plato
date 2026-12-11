@@ -230,6 +230,9 @@ export function chatHtml(
   #emptyCta { font-size:12.5px; }
   /* 2026-12-09: the staged-items line under the connect card. Quiet state,
      not a second headline: the card's own sentence stays the instruction. */
+  .empty-card .empty-copilot { display:none; margin:0 0 16px; font-size:11.5px;
+    line-height:1.5; color:var(--pl-muted); }
+  body.copilot-available .empty-card .empty-copilot { display:block; }
   .empty-card .staged-note { margin:8px 0 0; font-size:11.5px;
                              line-height:1.5; color:var(--pl-muted); }
   /* D45a-2: the empty state can stack a second card (project rules) under
@@ -1900,6 +1903,8 @@ export function chatHtml(
     <p>Plato signs in to a provider when it answers — Anthropic, OpenAI,
        OpenRouter, or any compatible endpoint. Your API key stays in
        VS Code&rsquo;s secure storage.</p>
+    <p class="empty-copilot">Already signed in to GitHub Copilot? Open
+       Settings &rarr; Providers to use that plan &mdash; no API key.</p>
     <button id="emptyCta" class="btn-send mode-edit" type="button">Connect a provider</button>
   </div>
   <div class="empty-card" id="projCard" hidden>
@@ -4062,23 +4067,32 @@ export function chatHtml(
       orDivider.appendChild(el('span', null, 'OR'));
       sec1Body.appendChild(orDivider);
       sec1Body.appendChild(el('p', 'shelp',
-        'Or use the GitHub Copilot plan you already pay for \u2014 no API key.'));
+        'Or use your existing GitHub Copilot subscription.'));
 
       const card = el('div', 'conn');
       const r1 = el('div', 'row1');
       r1.appendChild(el('span', 'cid', 'GitHub Copilot'));
       r1.appendChild(el('span', 'ckind', 'Experimental'));
-      const statClass = cop.connected ? 'cstat set' : 'cstat miss';
-      const statText = cop.connected
-        ? 'Connected'
-        : cop.signedIn ? 'Ready to connect' : 'Signed out';
+      // The chip follows the strongest TRUE fact, and "not signed in" wins
+      // over a stored connection: the founder saw "Connected" above "You are
+      // not signed in", which cannot both be the state (2026-12-11).
+      const chipState =
+        cop.signedIn && cop.connected
+          ? 'Connected'
+          : cop.signedIn
+            ? 'Ready'
+            : cop.githubSignedIn ? 'Signed in' : 'Signed out';
+      const statClass = chipState === 'Connected' || chipState === 'Ready'
+        ? 'cstat set'
+        : 'cstat miss';
+      const statText = chipState;
       const stat = el('span', statClass);
       stat.appendChild(el('span', 'dot'));
       stat.appendChild(document.createTextNode(statText));
       r1.appendChild(stat);
       card.appendChild(r1);
 
-      if (!cop.signedIn) {
+      if (!cop.githubSignedIn) {
         // The state, plainly, and the action that changes it.
         card.appendChild(el('div', 'note',
           'You are not signed in to GitHub Copilot in this window.'));
@@ -4087,9 +4101,22 @@ export function chatHtml(
           vsapi.postMessage({ type: 'settings-copilot-signin' });
         }, 'primary'));
         card.appendChild(crow);
+      } else if (!cop.signedIn) {
+        // 2026-12-11: the browser sign-in can land before Copilot lists a
+        // model. That is not "signed out"; say what it is, and re-check.
+        card.appendChild(el('div', 'note',
+          'You are signed in to GitHub, but GitHub Copilot has not provided its models in this window yet.'));
+        const crow = el('div', 'crow');
+        crow.appendChild(sbtn('Check again', () => {
+          vsapi.postMessage({ type: 'settings-copilot-recheck' });
+        }, 'primary'));
+        crow.appendChild(sbtn('Reload window', () => {
+          vsapi.postMessage({ type: 'settings-copilot-reload' });
+        }, 'secondary'));
+        card.appendChild(crow);
       } else {
         card.appendChild(el('div', 'note',
-          'Uses the GitHub Copilot plan signed in to this window. Plato stays the agent; only model inference comes from Copilot. No price is shown.'));
+          'Ready — using the GitHub Copilot plan signed in to this window.'));
         const cmodels = Array.isArray(cop.models) ? cop.models : [];
         if (cmodels.length > 0) {
           const det = document.createElement('details');
@@ -4117,17 +4144,10 @@ export function chatHtml(
             + ' be used for agent runs because ' + (excluded.length === 1 ? 'it cannot' : 'they cannot')
             + ' call tools: ' + excluded.join(', ')));
         }
-        const crow = el('div', 'crow');
-        if (cop.connected) {
-          crow.appendChild(sbtn('Disconnect', () => {
-            vsapi.postMessage({ type: 'settings-copilot-disconnect' });
-          }, 'secondary'));
-        } else {
-          crow.appendChild(sbtn('Connect', () => {
-            vsapi.postMessage({ type: 'settings-copilot-connect' });
-          }, 'primary'));
-        }
-        card.appendChild(crow);
+        // 2026-12-11 (founder feedback): no Connect and no Stop control. The
+        // person already controls this by being signed in (or not) in VS Code;
+        // Plato uses the plan and VS Code's own consent prompt appears once,
+        // at the first sent message.
       }
       sec1Body.appendChild(card);
     }
@@ -4934,7 +4954,12 @@ export function chatHtml(
         if (sec.tagName === 'DETAILS') { sec.open = wasOpen.has(id); }
       }
       const sb = document.getElementById('sbody');
-      if (sb && settingsScroll !== null) { sb.scrollTop = settingsScroll; }
+      if (sb) {
+        // 2026-12-11: an outcome flash lives at the top of the page. Restoring
+        // the old scroll position hid it, so "Check again" looked like nothing
+        // happened. A payload with a flash wins over the restore.
+        sb.scrollTop = d.flash ? 0 : (settingsScroll !== null ? settingsScroll : sb.scrollTop);
+      }
       settingsScroll = null;
     }
 
@@ -6620,6 +6645,12 @@ export function chatHtml(
       // or the stored body's first lines, and why a file cannot be shown.
       case 'attach-info': fillAttachInfo(m.entries); break;
       case 'restore':
+        // 2026-12-11: the empty state names the Copilot route only where the
+        // host has one (VS Code); the VS shim sends false.
+        document.body.classList.toggle(
+          'copilot-available',
+          m.copilotAvailable === true,
+        );
         document.body.classList.remove('show-settings', 'show-history');
         // The tab id is what makes a reload restore THIS conversation. The
         // Visual Studio shim stubs setState, so the call is safe there too.

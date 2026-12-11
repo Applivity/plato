@@ -32,7 +32,7 @@ assert.match(
 );
 assert.match(
   script,
-  /Or use the GitHub Copilot plan you already pay for — no API key\./,
+  /Or use your existing GitHub Copilot subscription\./,
   'one sentence says what the Copilot block is for',
 );
 const divAt = script.indexOf("orDivider.appendChild(el('span', null, 'OR'))");
@@ -48,9 +48,9 @@ assert.ok(
 const card = script.slice(cardAt, script.indexOf('sec1Body.appendChild(card);', cardAt) + 40);
 assert.match(card, /cop\.hostAvailable/, 'the block appears only where the host has vscode.lm');
 
-// Signed out: the state, plainly, and one real action.
-const signedOutAt = card.indexOf('if (!cop.signedIn) {');
-const signedOut = card.slice(signedOutAt, card.indexOf('} else {', signedOutAt));
+// Signed out on GitHub: the state, plainly, and one real action.
+const signedOutAt = card.indexOf('if (!cop.githubSignedIn) {');
+const signedOut = card.slice(signedOutAt, card.indexOf('} else if', signedOutAt));
 assert.match(
   signedOut,
   /You are not signed in to GitHub Copilot in this window\./,
@@ -68,30 +68,42 @@ assert.equal(
   'the signed-out state has exactly one primary action',
 );
 
-// Signed in, not connected: Connect.
-const signedIn = card.slice(card.indexOf('} else {'));
+// Signed in to GitHub, no Copilot models YET (2026-12-11): not "signed out".
+const noModelsAt = card.indexOf('} else if (!cop.signedIn) {');
+const noModels = card.slice(noModelsAt, card.indexOf('} else {', noModelsAt));
 assert.match(
-  signedIn,
-  /type: 'settings-copilot-connect'/,
-  'Connect runs the consent probe',
+  noModels,
+  /signed in to GitHub, but GitHub Copilot has not provided its models/,
+  'a session without models is named for what it is',
 );
+assert.match(noModels, /type: 'settings-copilot-recheck'/, 'Check again re-lists the models');
+assert.match(noModels, /type: 'settings-copilot-reload'/, 'and Reload is offered beside it');
 assert.equal(
-  (signedIn.match(/, 'primary'\)/g) || []).length,
+  (noModels.match(/, 'primary'\)/g) || []).length,
   1,
-  'the ready state has exactly one primary action',
+  'the no-models state has exactly one primary action',
 );
 
-// Connected: models and Disconnect, no primary action left to press.
-const connectedAt = signedIn.indexOf('if (cop.connected) {');
-const connectedEnd = signedIn.indexOf('} else {', connectedAt);
-const connected = signedIn.slice(connectedAt, connectedEnd);
-assert.match(connected, /type: 'settings-copilot-disconnect'/, 'Disconnect removes the connection');
+// Signed in with models: ready, with no action at all (founder feedback).
+const signedIn = card.slice(card.indexOf('} else {'));
 assert.equal(
-  (connected.match(/, 'primary'\)/g) || []).length,
-  0,
-  'the connected state has no primary action',
+  /sbtn\(|settings-copilot-(connect|disconnect)/.test(signedIn),
+  false,
+  'the ready state has no Connect, no Stop control and no other button',
 );
-assert.match(signedIn, /No price is shown/, 'the block never quotes a price');
+assert.match(
+  signedIn,
+  /Ready \u2014 using the GitHub Copilot plan signed in to this window\./,
+  'it says plainly that the signed-in plan is in use',
+);
+
+// The chip may never say Connected over a missing sign-in.
+assert.match(
+  card,
+  /cop\.signedIn && cop\.connected\s*\? 'Connected'/,
+  'Connected is claimed only when models and a connection both exist',
+);
+assert.match(card, /'Signed out';/, 'and the last word is the truth about the sign-in');
 assert.equal(
   /settings-set-key|keyinput|settings-fetch/.test(card),
   false,
@@ -106,4 +118,27 @@ assert.match(
   'the generic connection card is skipped for Copilot, so it is drawn once',
 );
 
-console.log('copilot card: 14 checks passed');
+/* ------------------------------- the flash is seen; the empty state names it */
+
+assert.match(
+  script,
+  /sb\.scrollTop = d\.flash \? 0/,
+  'a payload with a flash scrolls the page to it instead of restoring the old position',
+);
+assert.match(
+  html,
+  /Already signed in to GitHub Copilot\? Open\s+Settings/,
+  'the empty state names the Copilot route',
+);
+assert.match(
+  html,
+  /body\.copilot-available \.empty-card \.empty-copilot/,
+  'and only in a host that has it',
+);
+assert.match(
+  script,
+  /copilotAvailable === true/,
+  'the page reads the host capability from the restore payload',
+);
+
+console.log('copilot card: 18 checks passed');

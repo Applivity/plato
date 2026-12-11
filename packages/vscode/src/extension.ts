@@ -6,9 +6,10 @@ import * as vscode from 'vscode';
 import {
   CopilotProvider,
   listCopilotModels,
-  probeCopilot,
   copilotLm,
   copilotSignIn,
+  copilotSessionPresent,
+  recheckCopilot,
 } from './copilot';
 import {
   runAgentLoop,
@@ -2147,6 +2148,28 @@ class ChatHost {
       .getConfiguration('plato')
       .get<string>('model', 'anthropic:claude-sonnet-4-5');
     this.applyPanelTitle();
+    // 2026-12-11: a GitHub sign-in that lands while Settings is open must move
+    // the Copilot card. This event is the trigger the browser flow cannot give
+    // the page; without it the card stayed "signed out" over a real session.
+    const authApi = (vscode as { authentication?: typeof vscode.authentication })
+      .authentication;
+    if (
+      authApi !== undefined &&
+      typeof authApi.onDidChangeSessions === 'function'
+    ) {
+      ctx.subscriptions.push(
+        authApi.onDidChangeSessions((e) => {
+          if (e.provider.id === 'github') {
+            // Pick the new session up and make the models available without
+            // asking the person to press anything.
+            void (async () => {
+              await this.syncCopilotConnection();
+              void this.sendSettings();
+            })();
+          }
+        }),
+      );
+    }
     this.panel.webview.onDidReceiveMessage(
       async (m: { type?: string; [k: string]: unknown }) => {
         // 2026-12-09: the window's targeting signal. Anything the page posts
@@ -2359,7 +2382,10 @@ class ChatHost {
         }
         if (m.type === 'openSettings') {
           this.ensureHomeWatch();
-          void this.sendSettings(undefined, true);
+          void (async () => {
+            await this.syncCopilotConnection();
+            void this.sendSettings(undefined, true);
+          })();
           return;
         }
         // 2026-12-09: a quote is staged in the page, so the page says when one
@@ -2450,16 +2476,16 @@ class ChatHost {
           }
           return;
         }
+        if (m.type === 'settings-copilot-recheck') {
+          await this.recheckCopilotCard();
+          return;
+        }
+        if (m.type === 'settings-copilot-reload') {
+          await vscode.commands.executeCommand('workbench.action.reloadWindow');
+          return;
+        }
         if (m.type === 'settings-copilot-signin') {
           await this.signInCopilot();
-          return;
-        }
-        if (m.type === 'settings-copilot-connect') {
-          await this.connectCopilot();
-          return;
-        }
-        if (m.type === 'settings-copilot-disconnect') {
-          await this.disconnectCopilot();
           return;
         }
         if (m.type === 'settings-key' && typeof m.connId === 'string') {
@@ -3172,6 +3198,9 @@ class ChatHost {
           });
           void panel.webview.postMessage({
             type: 'restore',
+            // 2026-12-11: the empty state names the Copilot route only where
+            // the host has one.
+            copilotAvailable: copilotLm() !== undefined,
             log: decorated,
             // The shell saves this so a reload restores THIS conversation, not
             // merely a panel of the same type.
@@ -6343,6 +6372,7 @@ class ChatHost {
   private async copilotSettingsState(): Promise<{
     experimental: true;
     hostAvailable: boolean;
+    githubSignedIn: boolean;
     signedIn: boolean;
     connected: boolean;
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
@@ -6353,17 +6383,23 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: false,
+        githubSignedIn: false,
         signedIn: false,
         connected,
         models: [],
         excluded: [],
       };
     }
+    // 2026-12-11: "signed in" and "models exist" are different facts. The
+    // browser sign-in can land while Copilot has not listed a model yet, and
+    // calling that "not signed in" was a lie the founder hit.
+    const githubSignedIn = await copilotSessionPresent();
     try {
       const models = await listCopilotModels();
       return {
         experimental: true,
         hostAvailable: true,
+        githubSignedIn,
         signedIn: models.length > 0,
         connected,
         models: models
@@ -6380,6 +6416,7 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
+        githubSignedIn,
         signedIn: false,
         connected,
         models: [],
@@ -6834,6 +6871,76 @@ class ChatHost {
   }
 
   /**
+   * 2026-12-11 (founder feedback): there is no separate Connect step. When
+   * VS Code has a signed-in Copilot that lists models, the connection is
+   * stored silently so the models are simply available; VS Code's own consent
+   * prompt still appears once, when the first message is actually sent.
+   * Returns true when the stored connection changed.
+   */
+  private async syncCopilotConnection(): Promise<boolean> {
+    if (copilotLm() === undefined) return false;
+    let models: Awaited<ReturnType<typeof listCopilotModels>>;
+    try {
+      models = await listCopilotModels();
+    } catch {
+      return false;
+    }
+    const usable = models.filter((m) => m.toolCalling !== false);
+    if (usable.length === 0) return false;
+    const ids = usable.map((m) => m.id);
+    const user = rawUserConnections();
+    const existing = user.find((u) => u.kind === 'copilot');
+    const same =
+      existing !== undefined &&
+      JSON.stringify(existing.models ?? []) === JSON.stringify(ids) &&
+      JSON.stringify((existing.pool ?? []).map((p) => p.id)) === JSON.stringify(ids);
+    if (same) return false;
+    let entry = existing;
+    if (entry === undefined) {
+      entry = { id: 'copilot', kind: 'copilot' };
+      user.push(entry);
+    }
+    entry.kind = 'copilot';
+    entry.models = ids;
+    entry.allModels = ids;
+    entry.pool = usable.map((m) => {
+      const p: ConnectionPoolEntry = { id: m.id };
+      if (m.maxInputTokens > 0) p.maxContext = m.maxInputTokens;
+      return p;
+    });
+    entry.pooledAt = Date.now();
+    await vscode.workspace
+      .getConfiguration('plato')
+      .update('connections', user, vscode.ConfigurationTarget.Global);
+    return true;
+  }
+
+  /**
+   * The card's Check again action (2026-12-11): signed in to GitHub, but
+   * Copilot listed no models. Nudge Copilot and re-list; the flash says the
+   * outcome, and the settings re-post moves the card if models appeared.
+   */
+  private async recheckCopilotCard(): Promise<void> {
+    const outcome = await recheckCopilot();
+    if (outcome === 'unavailable') {
+      void this.sendSettings(
+        'GitHub Copilot is available only in VS Code. This host cannot use it.',
+        false,
+        true,
+      );
+      return;
+    }
+    if (outcome === 'no-models') {
+      void this.sendSettings(
+        'Still no models from GitHub Copilot in this window. Reload the window, or sign in again from GitHub Copilot.',
+      );
+      return;
+    }
+    await this.syncCopilotConnection();
+    void this.sendSettings('GitHub Copilot is ready.');
+  }
+
+  /**
    * The card's Sign in with GitHub action (2026-12-11). The supported route is
    * the authentication API with Copilot's own scope; the outcome is always
    * said in plain words, and a success re-posts Settings so the card moves on
@@ -6881,9 +6988,8 @@ class ChatHost {
       );
       return;
     }
-    void this.sendSettings(
-      'Signed in to GitHub \u2014 GitHub Copilot is ready to connect.',
-    );
+    await this.syncCopilotConnection();
+    void this.sendSettings('Signed in to GitHub \u2014 GitHub Copilot is ready.');
   }
 
   /**
@@ -6895,86 +7001,6 @@ class ChatHost {
    * out of the connection, because Plato's runs always call tools and the card
    * says why instead of a run failing partway. Nothing is retried.
    */
-  private async connectCopilot(): Promise<void> {
-    if (copilotLm() === undefined) {
-      void this.sendSettings(
-        'GitHub Copilot is available only in VS Code. This host cannot use it.',
-        false,
-        true,
-      );
-      return;
-    }
-    let models: Awaited<ReturnType<typeof listCopilotModels>>;
-    try {
-      models = await listCopilotModels();
-    } catch (e) {
-      void this.sendSettings(
-        'Could not ask GitHub Copilot for its models \u2014 ' +
-          (e instanceof Error ? e.message : 'unknown error'),
-        false,
-        true,
-      );
-      return;
-    }
-    if (models.length === 0) {
-      void this.sendSettings(
-        'GitHub Copilot must be signed in in this window before it can be connected.',
-        false,
-        true,
-      );
-      return;
-    }
-    const probe = await probeCopilot();
-    if (probe.kind === 'refused') {
-      void this.sendSettings(probe.message, false, true);
-      return;
-    }
-    const usable = models.filter((m) => m.toolCalling !== false);
-    if (usable.length === 0) {
-      void this.sendSettings(
-        'GitHub Copilot offers no model that can call tools in this window, so Plato cannot run with it. Choose a provider with an API key.',
-        false,
-        true,
-      );
-      return;
-    }
-    const ids = usable.map((m) => m.id);
-    const user = rawUserConnections();
-    let entry = user.find((u) => u.kind === 'copilot');
-    if (entry === undefined) {
-      entry = { id: 'copilot', kind: 'copilot' };
-      user.push(entry);
-    }
-    entry.kind = 'copilot';
-    entry.models = ids;
-    entry.allModels = ids;
-    entry.pool = usable.map((m) => {
-      const p: ConnectionPoolEntry = { id: m.id };
-      if (m.maxInputTokens > 0) p.maxContext = m.maxInputTokens;
-      return p;
-    });
-    entry.pooledAt = Date.now();
-    await vscode.workspace.getConfiguration('plato').update(
-      'connections',
-      user,
-      vscode.ConfigurationTarget.Global,
-    );
-    void this.sendSettings(
-      `GitHub Copilot connected \u2014 ${ids.length} model${ids.length === 1 ? '' : 's'} available.`,
-    );
-  }
-
-  /** Remove the Copilot connection. The Copilot sign-in itself is untouched. */
-  private async disconnectCopilot(): Promise<void> {
-    const user = rawUserConnections().filter((u) => u.kind !== 'copilot');
-    await vscode.workspace.getConfiguration('plato').update(
-      'connections',
-      user,
-      vscode.ConfigurationTarget.Global,
-    );
-    void this.sendSettings('GitHub Copilot disconnected.');
-  }
-
   private async addConnection(c: ConnectionConfig): Promise<boolean> {
     if (!/^[a-z0-9_-]+$/i.test(c.id)) {
       this.send('error', 'Connection id may use letters, numbers, - and _ only.');
@@ -7185,6 +7211,7 @@ class ChatHost {
     const decorated = this.pageLog();
     void this.panel.webview.postMessage({
       type: 'restore',
+      copilotAvailable: copilotLm() !== undefined,
       log: decorated,
       hasConnections: readConnections().length > 0,
       model: this.effectiveModel(),
@@ -8092,6 +8119,9 @@ class ChatHost {
     this.cancelStreamTimer();
     await this.panel.webview.postMessage({
       type: 'restore',
+      // 2026-12-11: the empty state may name the Copilot route only where the
+      // host has one. The VS shim has no vscode.lm and gets false.
+      copilotAvailable: copilotLm() !== undefined,
       log: [],
       hasConnections: readConnections().length > 0,
       title: '',

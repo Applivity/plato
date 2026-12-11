@@ -87,36 +87,6 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
 }
 
 /**
- * Ask GitHub Copilot for one tiny reply. This is the CONNECT action's probe:
- * the first request from an extension is what the Language Model API gates
- * behind its consent prompt, and a refusal arrives as a LanguageModelError.
- */
-export async function probeCopilot(): Promise<
-  { kind: 'ok' } | { kind: 'signed-out' } | { kind: 'refused'; code: string; message: string }
-> {
-  const lm = copilotLm();
-  if (lm === undefined) return { kind: 'signed-out' };
-  const models = await lm.selectChatModels({ vendor: 'copilot' });
-  const first = models[0];
-  if (first === undefined) return { kind: 'signed-out' };
-  try {
-    const response = await first.sendRequest(
-      [vscode.LanguageModelChatMessage.User('Reply with OK.')],
-      {
-        justification:
-          'Plato needs your permission to use GitHub Copilot for your chat messages.',
-      },
-    );
-    for await (const _part of response.stream) {
-      // One request is the point; the text does not matter.
-    }
-    return { kind: 'ok' };
-  } catch (error) {
-    return { kind: 'refused', ...copilotRefusal(error) };
-  }
-}
-
-/**
  * Start GitHub's own sign-in for the Copilot scope (2026-12-11).
  *
  * This is the supported route: the same `github` provider and the same
@@ -179,6 +149,69 @@ export async function copilotSignIn(
       if ((await listCopilotModels()).length > 0) return 'signed-in';
     } catch {
       // Ask again on the next tick.
+    }
+    if (Date.now() >= until) return 'no-models';
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+/**
+ * Is there a GitHub session for the Copilot scope, silently? This is the
+ * CARD's distinction between "not signed in" and "signed in but Copilot has
+ * not listed its models yet" (2026-12-11). It never prompts.
+ */
+export async function copilotSessionPresent(): Promise<boolean> {
+  const auth = (vscode as { authentication?: typeof vscode.authentication })
+    .authentication;
+  if (auth === undefined || typeof auth.getSession !== 'function') return false;
+  try {
+    const session = await auth.getSession('github', ['copilot'], {
+      createIfNone: false,
+      silent: true,
+    });
+    return session !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The card's "Check again": nudge Copilot's own flow and re-list the models.
+ * Returns 'ready' when models exist, 'no-models' when the sign-in is there but
+ * Copilot lists nothing, 'unavailable' when this host has no Language Model API.
+ */
+export async function recheckCopilot(
+  options: { waitMs?: number } = {},
+): Promise<'ready' | 'no-models' | 'unavailable'> {
+  if (copilotLm() === undefined) return 'unavailable';
+  const meta = vscode as { commands?: typeof vscode.commands };
+  const commands = meta.commands;
+  if (commands !== undefined && typeof commands.getCommands === 'function') {
+    try {
+      const available = await commands.getCommands(true);
+      // Opening the built-in Chat view is what initializes Copilot's model
+      // list in a window that was signed in while Copilot was idle; every
+      // successful capture had that view open. It is also visible feedback
+      // that Check again did something.
+      if (available.includes('workbench.action.chat.open')) {
+        await commands.executeCommand('workbench.action.chat.open');
+      }
+      if (available.includes('github.copilot.chat.triggerPermissiveSignIn')) {
+        await commands.executeCommand(
+          'github.copilot.chat.triggerPermissiveSignIn',
+        );
+      }
+    } catch {
+      // Best effort only; the listing below is the answer.
+    }
+  }
+  const waitMs = options.waitMs ?? 10_000;
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      if ((await listCopilotModels()).length > 0) return 'ready';
+    } catch {
+      // Next tick.
     }
     if (Date.now() >= until) return 'no-models';
     await new Promise((resolve) => setTimeout(resolve, 500));

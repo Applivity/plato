@@ -42,9 +42,10 @@ await esbuild.build({
 
 const {
   CopilotProvider,
+  copilotSessionPresent,
   copilotSignIn,
+  recheckCopilot,
   listCopilotModels,
-  probeCopilot,
   mergeSystem,
   refusalSentence,
   SYSTEM_BLOCK_OPEN,
@@ -411,6 +412,45 @@ console.log('copilot provider: error mapping ok');
   console.log('copilot provider: sign-in route ok');
 }
 
+/* ------------------------------------- session presence and Check again */
+
+{
+  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  assert.equal(await copilotSessionPresent(), true, 'a session is seen');
+  globalThis.__lmFake.authMode = 'cancel';
+  assert.equal(await copilotSessionPresent(), false, 'no session is reported as absent');
+
+  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  globalThis.__lmFake.commands = [
+    'workbench.action.chat.open',
+    'github.copilot.chat.triggerPermissiveSignIn',
+  ];
+  assert.equal(
+    await recheckCopilot({ waitMs: 0 }),
+    'ready',
+    'Check again reports ready when models exist',
+  );
+  assert.deepEqual(
+    globalThis.__lmFake.commandsRun,
+    ['workbench.action.chat.open', 'github.copilot.chat.triggerPermissiveSignIn'],
+    'Check again opens the Chat view and nudges Copilot before listing',
+  );
+
+  resetFake({ models: [] });
+  globalThis.__lmFake.commands = ['workbench.action.chat.open'];
+  assert.equal(
+    await recheckCopilot({ waitMs: 0 }),
+    'no-models',
+    'and reports the distinct no-models answer when they do not',
+  );
+  assert.deepEqual(
+    globalThis.__lmFake.commandsRun,
+    ['workbench.action.chat.open'],
+    'the Chat view is opened even when the answer is no models',
+  );
+  console.log('copilot provider: session presence and recheck ok');
+}
+
 /* ------------------------------------------------------ signed out and probe */
 
 {
@@ -419,19 +459,7 @@ console.log('copilot provider: error mapping ok');
     new CopilotProvider().completeTurn(baseRequest()),
     /Sign in to GitHub Copilot/,
   );
-  assert.deepEqual(await probeCopilot(), { kind: 'signed-out' });
-
-  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
-  assert.deepEqual(await probeCopilot(), { kind: 'ok' });
-
-  resetFake({
-    models: [{ id: 'fake-model', script: [{ kind: 'error', code: 'Blocked', message: 'quota' }] }],
-  });
-  const refused = await probeCopilot();
-  assert.equal(refused.kind, 'refused');
-  assert.equal(refused.code, 'Blocked');
-  assert.ok(refused.message.includes("plan's limit"));
-  console.log('copilot provider: signed out and probe ok');
+  console.log('copilot provider: signed out ok');
 }
 
 console.log('copilot provider: all checks passed');
