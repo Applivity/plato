@@ -1081,6 +1081,15 @@ export function chatHtml(
   /* 2026-12-11: "signed in, waiting for Copilot" is normal, not a failure. */
   .conn .cstat.warn { color:var(--vscode-editorWarning-foreground,#d9a441);
                       border-color:rgba(217,164,65,.35); }
+  /* 2026-12-11: visible activity while the host waits for Copilot. Motion is
+     optional: a reader who asked for reduced motion gets the still ring. */
+  .conn .spin { display:inline-block; width:11px; height:11px; margin-right:7px;
+    border:2px solid rgba(217,164,65,.35);
+    border-top-color:var(--vscode-editorWarning-foreground,#d9a441);
+    border-radius:50%; vertical-align:-1px;
+    animation:plspin .8s linear infinite; }
+  @keyframes plspin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .conn .spin { animation: none; } }
   .conn .cstat .dot { width:7px; height:7px; border-radius:50%;
                       background:currentColor; }
   .conn .cbase { font-size:11.5px; color:var(--pl-muted);
@@ -4112,8 +4121,27 @@ export function chatHtml(
         // model. While the host is polling, this is a normal wait, not a dead
         // end: one sentence, no buttons, and it heals itself.
         if (cop.waiting) {
-          card.appendChild(el('div', 'note',
+          const wait = el('div', 'note');
+          wait.appendChild(el('span', 'spin'));
+          wait.appendChild(document.createTextNode(
             'Signed in. Waiting for GitHub Copilot to start\u2026'));
+          card.appendChild(wait);
+        } else if (
+          cop.extension && cop.extension.present && !cop.extension.active
+        ) {
+          // 2026-12-11 (Windows): Copilot Chat is installed but has never
+          // started in this window, so its model switchboard is empty. This is
+          // the step, not a reload.
+          card.appendChild(el('div', 'note',
+            'GitHub Copilot is installed but has not started in this window.'));
+          const crow = el('div', 'crow');
+          crow.appendChild(sbtn('Open Copilot Chat', () => {
+            vsapi.postMessage({ type: 'settings-copilot-openchat' });
+          }, 'primary'));
+          crow.appendChild(sbtn('Check again', () => {
+            vsapi.postMessage({ type: 'settings-copilot-recheck' });
+          }, 'secondary'));
+          card.appendChild(crow);
         } else {
           card.appendChild(el('div', 'note',
             'You are signed in to GitHub, but GitHub Copilot has not provided its models in this window yet.'));

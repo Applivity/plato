@@ -10,6 +10,9 @@ import {
   copilotSignIn,
   copilotSessionPresent,
   recheckCopilot,
+  copilotExtensionState,
+  onCopilotModelsChanged,
+  openCopilotChat,
 } from './copilot';
 import {
   runAgentLoop,
@@ -2165,6 +2168,17 @@ class ChatHost {
         }),
       );
     }
+    // 2026-12-11 (Windows): the model switchboard event is the NORMAL path —
+    // the moment Copilot registers its models the card moves, with no poll and
+    // no click. The 30 s poll stays as a brake only.
+    const modelsChanged = onCopilotModelsChanged(() => {
+      this.copilotWaiting = false;
+      void (async () => {
+        await this.syncCopilotConnection();
+        void this.sendSettings();
+      })();
+    });
+    if (modelsChanged !== undefined) ctx.subscriptions.push(modelsChanged);
     this.panel.webview.onDidReceiveMessage(
       async (m: { type?: string; [k: string]: unknown }) => {
         // 2026-12-09: the window's targeting signal. Anything the page posts
@@ -2469,6 +2483,10 @@ class ChatHost {
               true,
             );
           }
+          return;
+        }
+        if (m.type === 'settings-copilot-openchat') {
+          await this.openCopilotChatCard();
           return;
         }
         if (m.type === 'settings-copilot-recheck') {
@@ -6371,6 +6389,7 @@ class ChatHost {
     signedIn: boolean;
     connected: boolean;
     waiting: boolean;
+    extension: { present: boolean; active: boolean };
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
     excluded: string[];
   }> {
@@ -6383,6 +6402,7 @@ class ChatHost {
         signedIn: false,
         connected,
         waiting: false,
+        extension: { present: false, active: false },
         models: [],
         excluded: [],
       };
@@ -6400,6 +6420,7 @@ class ChatHost {
         signedIn: models.length > 0,
         connected,
         waiting: this.copilotWaiting,
+        extension: copilotExtensionState(),
         models: models
           .filter((m) => m.toolCalling !== false)
           .map((m) => ({
@@ -6418,6 +6439,7 @@ class ChatHost {
         signedIn: false,
         connected,
         waiting: this.copilotWaiting,
+        extension: copilotExtensionState(),
         models: [],
         excluded: [],
       };
@@ -6931,6 +6953,33 @@ class ChatHost {
       .getConfiguration('plato')
       .update('connections', user, vscode.ConfigurationTarget.Global);
     return true;
+  }
+
+  /**
+   * The card's "Open Copilot Chat" action (2026-12-11): starts Copilot Chat in
+   * this window, which is what fills its model switchboard the first time.
+   * Then the same 30 s brake runs; the model event usually ends the wait.
+   */
+  private async openCopilotChatCard(): Promise<void> {
+    if (this.copilotWaiting) return;
+    const opened = await openCopilotChat();
+    if (!opened) {
+      void this.sendSettings(
+        'Could not open the Copilot Chat view in this window.',
+        false,
+        true,
+      );
+      return;
+    }
+    this.copilotWaiting = true;
+    void this.sendSettings();
+    try {
+      const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
+      if (outcome === 'ready') await this.syncCopilotConnection();
+    } finally {
+      this.copilotWaiting = false;
+      void this.sendSettings();
+    }
   }
 
   /**

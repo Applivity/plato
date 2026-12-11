@@ -43,6 +43,11 @@ try {
   assert.equal(payload.copilot.hostAvailable, false, 'the shim has no vscode.lm');
   assert.equal(payload.copilot.connected, false);
   assert.equal(payload.copilot.waiting, false, 'no poll is in flight in a quiet host');
+  assert.deepEqual(
+    payload.copilot.extension,
+    { present: false, active: false },
+    'a host without the extension APIs reports no Copilot Chat',
+  );
 
   /* ------------------------- a stored Copilot connection runs and fails plainly */
   await setScript([{ text: 'never reached' }]);
@@ -177,7 +182,7 @@ try {
     'the run detail still says which model served it',
   );
 
-  console.log('copilot host: 16 checks passed');
+  console.log('copilot host: 17 checks passed');
 } finally {
   stub.kill();
 }

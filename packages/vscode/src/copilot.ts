@@ -57,6 +57,74 @@ export interface CopilotModelInfo {
   imageInput: boolean | null;
 }
 
+/** Whether Copilot Chat is installed, and whether it has started in this window. */
+export interface CopilotExtensionState {
+  present: boolean;
+  active: boolean;
+}
+
+/**
+ * 2026-12-11 (Windows): GitHub Copilot Chat ships built in but is not active
+ * until its view has been opened once; until then its model list is empty even
+ * though the GitHub session exists. This is what the card says instead of
+ * calling the person signed out.
+ */
+export function copilotExtensionState(): CopilotExtensionState {
+  const api = (vscode as { extensions?: typeof vscode.extensions }).extensions;
+  if (api === undefined || typeof api.getExtension !== 'function') {
+    return { present: false, active: false };
+  }
+  const ext = api.getExtension('GitHub.copilot-chat');
+  return { present: ext !== undefined, active: ext?.isActive === true };
+}
+
+/**
+ * The language-model switchboard fired: models appeared or changed. This is
+ * the normal path that moves the card to Ready; the 30 s poll is only a brake.
+ */
+export function onCopilotModelsChanged(
+  listener: () => void,
+): { dispose(): void } | undefined {
+  const lm = copilotLm() as
+    | (typeof vscode.lm & {
+        onDidChangeChatModels?: (cb: () => void) => { dispose(): void };
+      })
+    | undefined;
+  if (lm === undefined || typeof lm.onDidChangeChatModels !== 'function') {
+    return undefined;
+  }
+  return lm.onDidChangeChatModels(listener);
+}
+
+/** Open the Copilot Chat view, whichever of the build's commands exists. */
+export async function openCopilotChat(): Promise<boolean> {
+  const commands = (vscode as { commands?: typeof vscode.commands }).commands;
+  if (commands === undefined || typeof commands.getCommands !== 'function') {
+    return false;
+  }
+  let available: readonly string[] = [];
+  try {
+    available = await commands.getCommands(true);
+  } catch {
+    return false;
+  }
+  for (const id of [
+    'workbench.action.chat.open',
+    'workbench.action.openChat',
+    'workbench.action.chat',
+  ]) {
+    if (available.includes(id)) {
+      try {
+        await commands.executeCommand(id);
+        return true;
+      } catch {
+        // Try the next known command.
+      }
+    }
+  }
+  return false;
+}
+
 /** The `vscode.lm` surface, when the host has one (the VS shim does not). */
 export function copilotLm(): typeof vscode.lm | undefined {
   const lm = (vscode as { lm?: typeof vscode.lm }).lm;
@@ -193,9 +261,7 @@ export async function recheckCopilot(
       // list in a window that was signed in while Copilot was idle; every
       // successful capture had that view open. It is also visible feedback
       // that Check again did something.
-      if (available.includes('workbench.action.chat.open')) {
-        await commands.executeCommand('workbench.action.chat.open');
-      }
+      await openCopilotChat();
       if (available.includes('github.copilot.chat.triggerPermissiveSignIn')) {
         await commands.executeCommand(
           'github.copilot.chat.triggerPermissiveSignIn',

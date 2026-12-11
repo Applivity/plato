@@ -42,6 +42,9 @@ await esbuild.build({
 
 const {
   CopilotProvider,
+  copilotExtensionState,
+  onCopilotModelsChanged,
+  openCopilotChat,
   copilotSessionPresent,
   copilotSignIn,
   recheckCopilot,
@@ -410,6 +413,47 @@ console.log('copilot provider: error mapping ok');
   assert.equal(await copilotSignIn(), 'failed', 'a failed sign-in is reported, not thrown');
 
   console.log('copilot provider: sign-in route ok');
+}
+
+/* ------------------------------- extension detection, event and chat open */
+
+{
+  resetFake({ models: [] });
+  assert.deepEqual(
+    copilotExtensionState(),
+    { present: false, active: false },
+    'an absent Copilot Chat extension is reported as absent',
+  );
+  globalThis.__lmFake.extension = { present: true, active: false };
+  assert.deepEqual(
+    copilotExtensionState(),
+    { present: true, active: false },
+    'installed but not started is its own state',
+  );
+  globalThis.__lmFake.extension = { present: true, active: true };
+  assert.deepEqual(copilotExtensionState(), { present: true, active: true });
+
+  // The model switchboard event is subscribed, and firing it calls back.
+  resetFake({ models: [] });
+  let fired = 0;
+  const subscription = onCopilotModelsChanged(() => { fired += 1; });
+  assert.ok(subscription !== undefined, 'the model event is available');
+  for (const listener of globalThis.__lmFake.modelListeners ?? []) listener();
+  assert.equal(fired, 1, 'the listener fires when models change');
+
+  // Opening Copilot Chat probes the commands this build actually has.
+  resetFake({ models: [] });
+  globalThis.__lmFake.commands = ['workbench.action.openChat', 'workbench.action.chat'];
+  assert.equal(await openCopilotChat(), true);
+  assert.deepEqual(
+    globalThis.__lmFake.commandsRun,
+    ['workbench.action.openChat'],
+    'the first available chat-open command is used',
+  );
+  resetFake({ models: [] });
+  globalThis.__lmFake.commands = [];
+  assert.equal(await openCopilotChat(), false, 'no known command means no open');
+  console.log('copilot provider: extension detection, event and chat open ok');
 }
 
 /* ------------------------------------- session presence and Check again */

@@ -85,15 +85,21 @@ assert.match(
   /the browser opened a different VS Code window, sign in there with the Accounts icon/,
   'the dead end names the realistic cause',
 );
+// Each sub-state has one primary; the timeout branch starts at its sentence.
+const timedOut = noModels.slice(
+  noModels.indexOf('You are signed in to GitHub, but GitHub Copilot has not provided'),
+);
 assert.equal(
-  (noModels.match(/, 'primary'\)/g) || []).length,
+  (timedOut.match(/, 'primary'\)/g) || []).length,
   1,
   'the timed-out state has exactly one primary action',
 );
+assert.match(timedOut, /settings-copilot-recheck/, 'Check again is offered on timeout');
+assert.match(timedOut, /settings-copilot-reload/, 'with Reload as the escape');
 
 // While the host is polling, it is a normal wait: one sentence, no buttons.
 const waitingAt = noModels.indexOf('if (cop.waiting) {');
-const waiting = noModels.slice(waitingAt, noModels.indexOf('} else {', waitingAt));
+const waiting = noModels.slice(waitingAt, noModels.indexOf('} else if (', waitingAt));
 assert.match(
   waiting,
   /Signed in\. Waiting for GitHub Copilot to start\u2026/,
@@ -103,6 +109,39 @@ assert.equal(
   /sbtn\(|settings-copilot-/.test(waiting),
   false,
   'and offers no dead-end buttons while the poll runs',
+);
+
+// Copilot installed but not started (Windows, 2026-12-11): the step is named.
+const inactiveAt = noModels.indexOf('cop.extension && cop.extension.present && !cop.extension.active');
+const inactive = noModels.slice(inactiveAt, noModels.indexOf('} else {', inactiveAt));
+assert.match(
+  inactive,
+  /GitHub Copilot is installed but has not started in this window\./,
+  'the state names Copilot Chat as the missing step',
+);
+assert.match(
+  inactive,
+  /type: 'settings-copilot-openchat'/,
+  'and offers the action that starts it',
+);
+assert.match(inactive, /sbtn\('Open Copilot Chat'/, 'named for what it does');
+assert.match(
+  inactive,
+  /type: 'settings-copilot-recheck'/,
+  'with Check again as the secondary way',
+);
+assert.equal(
+  (inactive.match(/, 'primary'\)/g) || []).length,
+  1,
+  'one primary action in the not-started state',
+);
+
+// The waiting state shows activity, and motion is optional.
+assert.match(waiting, /el\('span', 'spin'\)/, 'the wait carries a spinner');
+assert.match(
+  html,
+  /@media \(prefers-reduced-motion: reduce\) \{ \.conn \.spin \{ animation: none; \} \}/,
+  'the spinner respects reduced motion',
 );
 
 // Tones: Signed in is amber (warn); only Signed out is the miss tone.

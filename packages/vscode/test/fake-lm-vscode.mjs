@@ -157,6 +157,15 @@ export const authentication = {
   },
 };
 
+export const extensions = {
+  getExtension(id) {
+    const shared = state();
+    const e = shared.extension;
+    if (e === undefined || e.present !== true) return undefined;
+    return { id, isActive: e.active === true };
+  },
+};
+
 export const commands = {
   async getCommands() {
     const shared = state();
@@ -191,7 +200,9 @@ export const lm = {
         (selector.id === undefined || model.id === selector.id),
     );
   },
-  onDidChangeChatModels() {
+  onDidChangeChatModels(listener) {
+    const shared = state();
+    shared.modelListeners = (shared.modelListeners ?? []).concat(listener);
     return { dispose() {} };
   },
 };
