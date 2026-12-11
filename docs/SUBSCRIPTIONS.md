@@ -310,6 +310,22 @@ service for a model list and one reply before any adapter work is planned.
 **The standing rule is unchanged.** Plato must stay the agent; nothing here
 borrows a vendor login.
 
+### What would change the CLI verdict
+
+- **A completion mode that returns text.** A documented completion or
+  chat-completions mode in `@github/copilot` or `@github/copilot-sdk` that
+  answers a caller-supplied prompt without running the CLI agent.
+- **A GitHub model API for third parties** that accepts a Copilot subscription
+  identity.
+- **A change to ACP or the experimental `session.completions.request`** that
+  exposes model output rather than composer splice-ins.
+- **Where to watch, dates checked 2026-12-11:** the `@github/copilot` changelog
+  and the `@github/copilot-sdk` releases on npm — 1.0.125 was published on
+  2026-12-11, after the 1.0.124 that the research read — and the CLI reference
+  pages in `github/docs`.
+- **Otherwise the CLI stays on API keys.** Do not re-run the research on the
+  same evidence.
+
 ## Sources
 
 Research briefs, kept outside this repository for their working detail:
