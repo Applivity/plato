@@ -11081,3 +11081,47 @@ JSON, and files Plato writes never carry one.**
   `ef bb bf`: `plato auth status` prints "litellm  no key" and exits 0, and
   `--version` prints 0.5.23.
 - **Released.** CLI 0.5.23, on 2026-12-10 at `f174504`.
+
+## GitHub Copilot is an optional provider, through VS Code's model API (2026-12-11)
+
+**D49gy — a Plato chat in VS Code can run on the GitHub Copilot models the
+person already pays for. Plato stays the agent; Copilot supplies inference
+only.**
+
+- **The route.** The VS Code host adds a provider backed by the official
+  Language Model API (`vscode.lm`). It is an optional connection beside the
+  keyed ones: no key, no base URL, no price. The CLI and the Visual Studio
+  pane do not carry it, because only the VS Code host has the API.
+- **The code shape.** `packages/vscode/src/copilot.ts` holds the host adapter.
+  Core's `ChatProvider` id admits `'copilot'` as a host-supplied provider
+  (`a1deeb6`), so the loop, prompt, tools, approvals, protected-file policy and
+  run record are unchanged.
+- **What the API does not give, measured.**
+  - It has no system role, so the system prompt is merged into the first user
+    turn behind markers.
+  - It has no per-request output cap; the field is unhonoured, and Plato does
+    not fake it.
+  - It has no token usage: input tokens are counted by the model, output is
+    estimated, and the total carries a tilde.
+  - Tool calling and image input are per model and read at runtime.
+  - A refusal is mapped to a plain sentence and never retried.
+- **Consent is a gate.** Copilot's models sit behind a per-extension access
+  gate. The card's Connect action runs a tiny request to raise the dialog at
+  the point of use.
+- **The model list.** Models that cannot call tools are excluded. A model
+  reserved for VS Code core passes its own sentence through instead of being
+  hidden.
+- **The price rule.** A Copilot run never displays a cost: the done row, the
+  History summary and the run detail all suppress it. Keyed providers keep
+  theirs.
+- **The label.** The provider is marked experimental.
+- **Versions.** VS Code 0.31.31 builds the provider; 0.31.32 fixes the first
+  run's defect. Source only, not released.
+- **Evidence.** Installed 0.31.31 in a fresh profile; the founder signed in
+  himself and allowed consent; seven models were listed and four answered. One
+  tool round trip read `README.md` and the reply quoted
+  `PLATO-COPILOT-TOKEN-7QZ4`. That run exposed the price defect — the done row
+  showed a cost — and 0.31.32 fixes it, with host tests on both sides. Suite
+  42/42, render suites pass. Artifact `plato-0.31.32.vsix`, 796,911 bytes,
+  SHA-256
+  `94533620bba111df8860311b1b571324517d30bee4488d3da7e8481bfacf1946`.
