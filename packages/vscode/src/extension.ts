@@ -4,11 +4,18 @@
  */
 import * as vscode from 'vscode';
 import {
+  CopilotProvider,
+  listCopilotModels,
+  probeCopilot,
+  copilotLm,
+} from './copilot';
+import {
   runAgentLoop,
   AgentBus,
   TranscriptWriter,
   RunController,
   type RunEndReason,
+  type ChatProvider,
   // What the registry's send reported, for the row this host writes (2026-12-01).
   type SendOutcome,
   createProvider,
@@ -313,7 +320,11 @@ interface ConnectionPoolEntry {
 
 interface ConnectionConfig {
   id: string;
-  kind: 'anthropic' | 'openai';
+  /**
+   * 2026-12-11 (D49gy): 'copilot' borrows model inference from the person's
+   * GitHub Copilot plan through vscode.lm. No key, no base URL, no price.
+   */
+  kind: 'anthropic' | 'openai' | 'copilot';
   baseUrl?: string;
   /** Selected models (the chat dropdown). */
   models?: string[];
@@ -323,6 +334,14 @@ interface ConnectionConfig {
   pool?: ConnectionPoolEntry[];
   /** D49t: when `pool` was fetched (ms epoch), so a stale one can refresh. */
   pooledAt?: number;
+}
+
+/**
+ * D49gy (2026-12-11): a Copilot run's price is Copilot's, not Plato's. The
+ * model ref is the record's own evidence of which connection served it.
+ */
+function isCopilotRunModel(ref: unknown): boolean {
+  return typeof ref === 'string' && ref.startsWith('copilot:');
 }
 
 /** Parses ONLY user-defined entries from plato.connections (no seeds). */
@@ -340,7 +359,9 @@ function rawUserConnections(): ConnectionConfig[] {
           ? ('anthropic' as const)
           : row['kind'] === 'openai'
             ? ('openai' as const)
-            : null;
+            : row['kind'] === 'copilot'
+              ? ('copilot' as const)
+              : null;
       if (!id || !kind) {
         continue;
       }
@@ -827,7 +848,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'plato.setApiKey',
       async (connectionArg?: string) => {
-        const ids = readConnections().map((c) => c.id);
+        // 2026-12-11: a Copilot connection borrows the signed-in account and
+        // has no key of Plato's, so it is not offered here.
+        const ids = readConnections()
+          .filter((c) => c.kind !== 'copilot')
+          .map((c) => c.id);
         // D43: nothing to attach a key to before the first connection.
         if (ids.length === 0) {
           void vscode.window.showInformationMessage(
@@ -865,7 +890,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   ctx.subscriptions.push(
     vscode.commands.registerCommand('plato.manageKeys', async () => {
-      const conns = readConnections();
+      // D49gy: Copilot has no key; the list is the keyed connections only.
+      const conns = readConnections().filter((c) => c.kind !== 'copilot');
       // D43: nothing to manage before the first connection.
       if (conns.length === 0) {
         const open = await vscode.window.showInformationMessage(
@@ -2421,6 +2447,14 @@ class ChatHost {
               true,
             );
           }
+          return;
+        }
+        if (m.type === 'settings-copilot-connect') {
+          await this.connectCopilot();
+          return;
+        }
+        if (m.type === 'settings-copilot-disconnect') {
+          await this.disconnectCopilot();
           return;
         }
         if (m.type === 'settings-key' && typeof m.connId === 'string') {
@@ -5734,6 +5768,21 @@ class ChatHost {
 
   // ---- D44d: cross-message memory fold -----------------------------------
 
+  /**
+   * The provider for a connection (2026-12-11). Copilot borrows inference from
+   * vscode.lm and has no key; the keyed adapters keep their own construction.
+   */
+  private providerFor(
+    conn: ConnectionConfig,
+    apiKey: string | undefined,
+  ): ChatProvider {
+    if (conn.kind === 'copilot') return new CopilotProvider();
+    return createProvider(conn.kind, {
+      apiKey: apiKey ?? '',
+      baseUrl: conn.baseUrl,
+    });
+  }
+
   /** Resolve connection + apiKey + model ref for an idle (fold) call. */
   private async resolveTurnTargets(): Promise<{
     conn: ConnectionConfig;
@@ -5750,6 +5799,7 @@ class ChatHost {
     if (!apiKey && conn.id === 'anthropic') {
       apiKey = await this.ctx.secrets.get(LEGACY_KEY);
     }
+    if (conn.kind === 'copilot') return { conn, apiKey: '', ref };
     return apiKey ? { conn, apiKey, ref } : null;
   }
 
@@ -5835,7 +5885,7 @@ class ChatHost {
    */
   private async foldTail(
     conn: ConnectionConfig,
-    apiKey: string,
+    apiKey: string | undefined,
     ref: string,
     trigger: 'auto' | 'manual' | 'idle',
     focus = '',
@@ -5864,10 +5914,7 @@ class ChatHost {
         : e,
     );
     const prompt = buildFoldPrompt(prior, olderForFold, focus);
-    const provider = createProvider(conn.kind, {
-      apiKey,
-      baseUrl: conn.baseUrl,
-    });
+    const provider = this.providerFor(conn, apiKey);
     const res = await provider.completeTurn({
       model: ref,
       system: COMPACT_SYSTEM_PROMPT,
@@ -5998,7 +6045,7 @@ class ChatHost {
    */
   private scheduleAutoFold(
     conn: ConnectionConfig,
-    apiKey: string,
+    apiKey: string | undefined,
     ref: string,
   ): void {
     setTimeout(() => {
@@ -6287,6 +6334,55 @@ class ChatHost {
    * setting (the founder's 2026-12-10 report — a refused key looked like a
    * plain note).
    */
+  /** What the Settings card needs to say about GitHub Copilot (2026-12-11). */
+  private async copilotSettingsState(): Promise<{
+    experimental: true;
+    hostAvailable: boolean;
+    signedIn: boolean;
+    connected: boolean;
+    models: { id: string; name: string; family: string; maxInputTokens: number }[];
+    excluded: string[];
+  }> {
+    const connected = readConnections().some((c) => c.kind === 'copilot');
+    if (copilotLm() === undefined) {
+      return {
+        experimental: true,
+        hostAvailable: false,
+        signedIn: false,
+        connected,
+        models: [],
+        excluded: [],
+      };
+    }
+    try {
+      const models = await listCopilotModels();
+      return {
+        experimental: true,
+        hostAvailable: true,
+        signedIn: models.length > 0,
+        connected,
+        models: models
+          .filter((m) => m.toolCalling !== false)
+          .map((m) => ({
+            id: m.id,
+            name: m.name,
+            family: m.family,
+            maxInputTokens: m.maxInputTokens,
+          })),
+        excluded: models.filter((m) => m.toolCalling === false).map((m) => m.id),
+      };
+    } catch {
+      return {
+        experimental: true,
+        hostAvailable: true,
+        signedIn: false,
+        connected,
+        models: [],
+        excluded: [],
+      };
+    }
+  }
+
   private async sendSettings(
     flash?: string,
     open = false,
@@ -6295,9 +6391,11 @@ class ChatHost {
     const userRaw = new Set(rawUserConnections().map((u) => u.id));
     const connections = [];
     for (const c of readConnections()) {
+      // Copilot borrows the signed-in account; it has no key of Plato's.
       const keyStatus =
+        c.kind === 'copilot' ||
         (await this.ctx.secrets.get(`plato.providers.${c.id}.apiKey`)) !==
-        undefined
+          undefined
           ? 'set'
           : 'missing';
       // D49t: the per-model context windows, so the Settings list can show them
@@ -6391,6 +6489,9 @@ class ChatHost {
       // `secrets`, deliberately NOT inside `orchestration` — that object is the
       // Duo/Academy block and putting MCP there would say it is staff.
       mcp: this.mcpStatus(),
+      // 2026-12-11 (D49gy): the Copilot card's state. `experimental` is part of
+      // the payload on purpose, so the label cannot drift from the feature.
+      copilot: await this.copilotSettingsState(),
       ...(flash ? { flash, ...(error ? { flashError: true } : {}) } : {}),
     });
     this.postModelState();
@@ -6449,6 +6550,7 @@ class ChatHost {
    */
   private refreshStaleModelWindows(): void {
     for (const conn of readConnections()) {
+      if (conn.kind === 'copilot') continue;
       void (async () => {
         let apiKey = await this.ctx.secrets.get(
           `plato.providers.${conn.id}.apiKey`,
@@ -6726,6 +6828,95 @@ class ChatHost {
     };
   }
 
+  /**
+   * The GitHub Copilot card's Connect action (2026-12-11).
+   *
+   * It does what the card promises: asks the Language Model API for Copilot's
+   * models, makes ONE tiny request so the consent gate appears here rather than
+   * mid-run, and stores the model list. A model that cannot call tools is left
+   * out of the connection, because Plato's runs always call tools and the card
+   * says why instead of a run failing partway. Nothing is retried.
+   */
+  private async connectCopilot(): Promise<void> {
+    if (copilotLm() === undefined) {
+      void this.sendSettings(
+        'GitHub Copilot is available only in VS Code. This host cannot use it.',
+        false,
+        true,
+      );
+      return;
+    }
+    let models: Awaited<ReturnType<typeof listCopilotModels>>;
+    try {
+      models = await listCopilotModels();
+    } catch (e) {
+      void this.sendSettings(
+        'Could not ask GitHub Copilot for its models \u2014 ' +
+          (e instanceof Error ? e.message : 'unknown error'),
+        false,
+        true,
+      );
+      return;
+    }
+    if (models.length === 0) {
+      void this.sendSettings(
+        'GitHub Copilot must be signed in in this window before it can be connected.',
+        false,
+        true,
+      );
+      return;
+    }
+    const probe = await probeCopilot();
+    if (probe.kind === 'refused') {
+      void this.sendSettings(probe.message, false, true);
+      return;
+    }
+    const usable = models.filter((m) => m.toolCalling !== false);
+    if (usable.length === 0) {
+      void this.sendSettings(
+        'GitHub Copilot offers no model that can call tools in this window, so Plato cannot run with it. Choose a provider with an API key.',
+        false,
+        true,
+      );
+      return;
+    }
+    const ids = usable.map((m) => m.id);
+    const user = rawUserConnections();
+    let entry = user.find((u) => u.kind === 'copilot');
+    if (entry === undefined) {
+      entry = { id: 'copilot', kind: 'copilot' };
+      user.push(entry);
+    }
+    entry.kind = 'copilot';
+    entry.models = ids;
+    entry.allModels = ids;
+    entry.pool = usable.map((m) => {
+      const p: ConnectionPoolEntry = { id: m.id };
+      if (m.maxInputTokens > 0) p.maxContext = m.maxInputTokens;
+      return p;
+    });
+    entry.pooledAt = Date.now();
+    await vscode.workspace.getConfiguration('plato').update(
+      'connections',
+      user,
+      vscode.ConfigurationTarget.Global,
+    );
+    void this.sendSettings(
+      `GitHub Copilot connected \u2014 ${ids.length} model${ids.length === 1 ? '' : 's'} available.`,
+    );
+  }
+
+  /** Remove the Copilot connection. The Copilot sign-in itself is untouched. */
+  private async disconnectCopilot(): Promise<void> {
+    const user = rawUserConnections().filter((u) => u.kind !== 'copilot');
+    await vscode.workspace.getConfiguration('plato').update(
+      'connections',
+      user,
+      vscode.ConfigurationTarget.Global,
+    );
+    void this.sendSettings('GitHub Copilot disconnected.');
+  }
+
   private async addConnection(c: ConnectionConfig): Promise<boolean> {
     if (!/^[a-z0-9_-]+$/i.test(c.id)) {
       this.send('error', 'Connection id may use letters, numbers, - and _ only.');
@@ -6750,6 +6941,12 @@ class ChatHost {
     const conn = readConnections().find((c) => c.id === connId);
     if (!conn) {
       this.send('error', `Unknown connection "${connId}".`);
+      return;
+    }
+    if (conn.kind === 'copilot') {
+      // Its model list comes from the signed-in Copilot account, not an HTTP
+      // endpoint; the card's Connect action refreshes it.
+      void this.sendSettings();
       return;
     }
     let apiKey = await this.ctx.secrets.get(
@@ -7590,14 +7787,18 @@ class ChatHost {
           task: String(header['task'] ?? ''),
           startedAt: String(header['startedAt'] ?? ''),
         };
+        let copilot = false;
         for (const l of lines.slice(1)) {
           const e = JSON.parse(l) as Record<string, unknown>;
-          if (e['type'] === 'run-completed') {
+          if (e['type'] === 'run-started') {
+            copilot = isCopilotRunModel(e['model']);
+          } else if (e['type'] === 'run-completed') {
             sum['reason'] = e['reason'];
             sum['turns'] = e['turns'];
             sum['inputTokens'] = e['inputTokens'];
             sum['outputTokens'] = e['outputTokens'];
-            sum['costUsd'] = e['costUsd'];
+            // D49gy: Copilot's price is never shown.
+            sum['costUsd'] = copilot ? 0 : e['costUsd'];
           } else if (e['type'] === 'run-failed') {
             sum['reason'] = 'failed';
           }
@@ -7623,13 +7824,25 @@ class ChatHost {
       const lines = readRunText(dir, file)
         .split('\n')
         .filter((l) => l.trim().length > 0);
-      const events = lines
+      let events = lines
         .map((l) => JSON.parse(l) as Record<string, unknown>)
         .map((e) =>
           e['type'] === 'text'
             ? { ...e, html: renderMarkdown(String(e['text'] ?? '')) }
             : e,
         );
+      // D49gy: a Copilot record still carries the loop's estimate internally,
+      // but the run view must never display a price for it.
+      const copilot = events.some(
+        (e) => e['type'] === 'run-started' && isCopilotRunModel(e['model']),
+      );
+      if (copilot) {
+        events = events.map((e) => {
+          if (!('costUsd' in e)) return e;
+          const { costUsd: _costUsd, ...rest } = e;
+          return rest;
+        });
+      }
       void this.panel.webview.postMessage({ type: 'run', file, events });
     } catch (e) {
       this.send(
@@ -7866,7 +8079,7 @@ class ChatHost {
    */
   private async maybeGenerateTitle(
     conn: ConnectionConfig,
-    apiKey: string,
+    apiKey: string | undefined,
     ref: string,
     task: string,
   ): Promise<void> {
@@ -7883,10 +8096,7 @@ class ChatHost {
     const excerpt =
       lastBot && lastBot.k === 'msg' ? lastBot.text.slice(0, 400) : '';
     try {
-      const provider = createProvider(conn.kind, {
-        apiKey,
-        baseUrl: conn.baseUrl,
-      });
+      const provider = this.providerFor(conn, apiKey);
       const parts = splitModelRef(ref);
       const res = await provider.completeTurn({
         model: ref,
@@ -8041,6 +8251,7 @@ class ChatHost {
     apiKey: string,
     options: { timeoutMs?: number; retries?: number; retryPauseMs?: number } = {},
   ): Promise<'fresh' | 'ok' | 'failed'> {
+    if (conn.kind === 'copilot') return 'fresh';
     // The budget belongs to the CALLER. A run start keeps 5 s with no retry:
     // a slow discovery must never hold up the work, and the fallback is right.
     // A page the user is looking at is different — Settings and the chat open
@@ -8334,7 +8545,7 @@ class ChatHost {
     if (!apiKey && conn.id === 'anthropic') {
       apiKey = await this.ctx.secrets.get(LEGACY_KEY);
     }
-    if (!apiKey) {
+    if (!apiKey && conn.kind !== 'copilot') {
       const set = await vscode.window.showErrorMessage(
         `Plato needs an API key for ${conn.id}.`,
         'Set API Key',
@@ -8355,7 +8566,9 @@ class ChatHost {
     // conversation after a few files. Best-effort and short: a slow or offline
     // endpoint must not hold up a run, so failures are swallowed and the
     // fallback stands.
-    const poolOutcome = await this.ensureModelPool(conn, apiKey);
+    // Copilot models come from vscode.lm; there is no HTTP pool to fetch.
+    const poolOutcome: 'fresh' | 'ok' | 'failed' =
+      conn.kind === 'copilot' ? 'ok' : await this.ensureModelPool(conn, apiKey!);
     // The run-start budget is the default: 5 s, one attempt. A discovery
     // refresh is a nicety, never a reason to hold up the work.
     if (poolOutcome !== 'failed') {
@@ -8579,7 +8792,7 @@ class ChatHost {
             ? await this.ctx.secrets.get(LEGACY_KEY)
             : undefined)
         : undefined;
-      if (!oConn || !oKey) {
+      if (!oConn || (oConn.kind !== 'copilot' && !oKey)) {
         this.send(
           'notice',
           `[${spec.name}] observer unavailable — no model/key for '${spec.ref}'`,
@@ -8587,10 +8800,7 @@ class ChatHost {
         continue;
       }
       const agent = new ObserverAgent(
-        createProvider(oConn.kind, {
-          apiKey: oKey,
-          baseUrl: oConn.baseUrl,
-        }),
+        this.providerFor(oConn, oKey),
         {
           model: spec.ref,
           role: spec.role,
@@ -9039,10 +9249,7 @@ class ChatHost {
           this.push({ k: 'msg', cls: 'sys', who: 'Plato', text: note });
           this.send('notice', note);
         },
-        provider: createProvider(conn.kind, {
-          apiKey,
-          baseUrl: conn.baseUrl,
-        }),
+        provider: this.providerFor(conn, apiKey),
         model: ref,
         // D49t: what the connection reported about this model. Without it the
         // run assumes 8192 and summarises far too early.
@@ -9244,8 +9451,18 @@ class ChatHost {
         note: endNotes.join(' · '),
         secs: Math.max(1, Math.round((Date.now() - started) / 1000)),
         tools: toolsUsed,
-        tok: fmtTokens(result.inputTokens + result.outputTokens),
-        cost: result.costUsd > 0 ? `\u2248$${result.costUsd.toFixed(4)}` : '',
+        // Copilot reports no usage; the provider estimates it, and the tilde
+        // is the same fallback mark the CLI uses. Keyed providers stay exact.
+        tok:
+          (conn.kind === 'copilot' ? '~' : '') +
+          fmtTokens(result.inputTokens + result.outputTokens),
+        // D49gy: Copilot's price is Copilot's, not ours; never shown.
+        cost:
+          conn.kind === 'copilot'
+            ? ''
+            : result.costUsd > 0
+              ? `\u2248$${result.costUsd.toFixed(4)}`
+              : '',
         obs:
           observers.length > 0
             ? `observer ${observers.reduce(

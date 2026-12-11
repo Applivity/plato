@@ -1,0 +1,171 @@
+// A fake `vscode` module for the Copilot provider's unit tests (2026-12-11).
+//
+// The provider is bundled with esbuild with `vscode` aliased to this file, so
+// the parts and errors a scripted model returns are built by the SAME classes
+// the provider tests with `instanceof`. The test configures behaviour through
+// `globalThis.__lmFake`, which both copies share.
+export class LanguageModelTextPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
+
+export class LanguageModelToolCallPart {
+  constructor(callId, name, input) {
+    this.callId = callId;
+    this.name = name;
+    this.input = input;
+  }
+}
+
+export class LanguageModelToolResultPart {
+  constructor(callId, content) {
+    this.callId = callId;
+    this.content = content;
+  }
+}
+
+export class LanguageModelDataPart {
+  constructor(data, mimeType) {
+    this.data = data;
+    this.mimeType = mimeType;
+  }
+  static image(data, mime) {
+    return new LanguageModelDataPart(data, mime);
+  }
+}
+
+export class LanguageModelError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+  static NoPermissions(message) {
+    return new LanguageModelError(message, 'NoPermissions');
+  }
+  static Blocked(message) {
+    return new LanguageModelError(message, 'Blocked');
+  }
+  static NotFound(message) {
+    return new LanguageModelError(message, 'NotFound');
+  }
+}
+
+export class LanguageModelChatMessage {
+  constructor(role, content) {
+    this.role = role;
+    this.content = content;
+  }
+  static User(content) {
+    return new LanguageModelChatMessage(1, content);
+  }
+  static Assistant(content) {
+    return new LanguageModelChatMessage(2, content);
+  }
+}
+
+export const LanguageModelChatToolMode = { Auto: 1, Required: 2 };
+
+export class CancellationTokenSource {
+  constructor() {
+    this.listeners = [];
+    this.token = {
+      isCancellationRequested: false,
+      onCancellationRequested: (listener) => {
+        this.listeners.push(listener);
+        return { dispose() {} };
+      },
+    };
+  }
+  cancel() {
+    this.token.isCancellationRequested = true;
+    for (const listener of this.listeners.splice(0)) listener();
+  }
+  dispose() {}
+}
+
+const state = () => globalThis.__lmFake ?? { models: [], requests: [] };
+
+function partOf(step) {
+  switch (step.kind) {
+    case 'text':
+      return new LanguageModelTextPart(step.text);
+    case 'toolCall':
+      return new LanguageModelToolCallPart(step.callId, step.name, step.input);
+    default:
+      return undefined;
+  }
+}
+
+export function modelFor(spec) {
+  const model = {
+    id: spec.id ?? 'fake-model',
+    name: spec.name ?? spec.id ?? 'Fake Model',
+    vendor: 'copilot',
+    family: spec.family ?? 'fake',
+    version: '1',
+    maxInputTokens: spec.maxInputTokens ?? 100000,
+    ...(spec.capabilities === undefined ? {} : { capabilities: spec.capabilities }),
+    async countTokens(input) {
+      const text = typeof input === 'string' ? input : JSON.stringify(input.content);
+      return Math.ceil(text.length / 4);
+    },
+    async sendRequest(messages, options, token) {
+      const shared = state();
+      shared.requests.push({ model: model.id, messages, options, token });
+      const script = spec.script ?? [{ kind: 'text', text: 'ok' }];
+      const stream = {
+        async *[Symbol.asyncIterator]() {
+          for (const step of script) {
+            if (step.kind === 'plainError') {
+              throw new Error(step.message ?? 'plain provider failure');
+            }
+            if (step.kind === 'error') {
+              throw new LanguageModelError(
+                step.message ?? 'refused',
+                step.code ?? 'Unknown',
+              );
+            }
+            if (step.kind === 'wait') {
+              await new Promise((resolve) => {
+                if (token && token.isCancellationRequested) resolve();
+                else if (token) token.onCancellationRequested(resolve);
+                else setTimeout(resolve, 50);
+              });
+              throw new LanguageModelError('cancelled', 'Unknown');
+            }
+            const part = partOf(step);
+            if (part !== undefined) yield part;
+          }
+        },
+      };
+      return { stream, text: (async function* () {})() };
+    },
+  };
+  return model;
+}
+
+export const lm = {
+  async selectChatModels(selector) {
+    const shared = state();
+    const all = (shared.models ?? []).map((spec) => modelFor(spec));
+    if (selector === undefined) return all;
+    return all.filter(
+      (model) =>
+        (selector.vendor === undefined || model.vendor === selector.vendor) &&
+        (selector.family === undefined || model.family === selector.family) &&
+        (selector.id === undefined || model.id === selector.id),
+    );
+  },
+  onDidChangeChatModels() {
+    return { dispose() {} };
+  },
+};
+
+export function resetFake(spec) {
+  globalThis.__lmFake = {
+    models: spec.models ?? [],
+    requests: [],
+  };
+  return globalThis.__lmFake;
+}

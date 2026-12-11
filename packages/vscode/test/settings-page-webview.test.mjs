@@ -77,8 +77,11 @@ assert.match(
   'a failed add is an error flash',
 );
 const fetchFn = ext.slice(ext.indexOf('async fetchAndStoreModels'));
+// 2026-12-11: the Copilot guard sits at the top of this function, so the
+// failure flash it proves now starts a little further down. The assertion is
+// unchanged.
 assert.match(
-  fetchFn.slice(0, 2_300),
+  fetchFn.slice(0, 3_200),
   /'Fetch failed \\u2014 '[\s\S]{0,200}false,\s*true/,
   'a failed model fetch is an error flash',
 );

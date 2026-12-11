@@ -1,0 +1,458 @@
+/**
+ * GitHub Copilot as a Plato provider (2026-12-11, D49gy).
+ *
+ * Plato stays the agent: its own loop, prompt, tools, approvals and run record.
+ * Only model inference is borrowed, through VS Code's Language Model API
+ * (`vscode.lm`). The request is served by the GitHub Copilot Chat extension
+ * under the person's own Copilot plan, so the plan, its limits and its consent
+ * remain Copilot's; Plato never sees a key and never quotes a price.
+ *
+ * What the API does NOT give us (measured in a 1.142.0 host, 2026-12-11):
+ * - no system role, so the system prompt is merged into the first user turn
+ *   behind an explicit delimiter (`SYSTEM_BLOCK_OPEN/CLOSE`);
+ * - no per-request output cap, so `TurnRequest.maxTokens` is deliberately
+ *   UNHONOURED here rather than faked;
+ * - no token usage and no stop reason, so usage is estimated (input with the
+ *   model's own `countTokens`, output from characters) and the extension marks
+ *   the displayed total with `~`, the same fallback mark the CLI uses.
+ *
+ * These are properties of the API at this version, not of this file. If a later
+ * VS Code API adds them, the mapping below is the one place to change.
+ */
+import * as vscode from 'vscode';
+import type {
+  CanonicalContent,
+  CanonicalMessage,
+  CanonicalTool,
+  ChatProvider,
+  TurnRequest,
+  TurnResponse,
+} from '@applivity/plato-core';
+
+/** Run-time capability fields the 1.142.0 model object carries but its typings omit. */
+declare module 'vscode' {
+  interface LanguageModelChat {
+    readonly capabilities?: {
+      readonly supportsToolCalling?: boolean | number;
+      readonly supportsImageToText?: boolean;
+    };
+  }
+}
+
+/** The system block is marked so a long instruction set cannot be mistaken for the ask. */
+export const SYSTEM_BLOCK_OPEN = '<<<PLATO SYSTEM INSTRUCTIONS>>>';
+export const SYSTEM_BLOCK_CLOSE = '<<<END PLATO SYSTEM INSTRUCTIONS>>>';
+
+/** A model as Settings and the provider need it. Never a price. */
+export interface CopilotModelInfo {
+  id: string;
+  name: string;
+  family: string;
+  maxInputTokens: number;
+  /**
+   * True when tools may be offered; a number is the API's maximum tool count.
+   * `null` means the model object said nothing (older host), not "no".
+   */
+  toolCalling: boolean | number | null;
+  imageInput: boolean | null;
+}
+
+/** The `vscode.lm` surface, when the host has one (the VS shim does not). */
+export function copilotLm(): typeof vscode.lm | undefined {
+  const lm = (vscode as { lm?: typeof vscode.lm }).lm;
+  return lm !== undefined && typeof lm.selectChatModels === 'function'
+    ? lm
+    : undefined;
+}
+
+/** Copilot models that are signed in and offered in this window. */
+export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
+  const lm = copilotLm();
+  if (lm === undefined) return [];
+  const models = await lm.selectChatModels({ vendor: 'copilot' });
+  return models.map((model) => ({
+    id: model.id,
+    name: model.name,
+    family: model.family,
+    maxInputTokens: model.maxInputTokens,
+    toolCalling:
+      model.capabilities?.supportsToolCalling === undefined
+        ? null
+        : model.capabilities.supportsToolCalling,
+    imageInput:
+      model.capabilities?.supportsImageToText === undefined
+        ? null
+        : model.capabilities.supportsImageToText,
+  }));
+}
+
+/**
+ * Ask GitHub Copilot for one tiny reply. This is the CONNECT action's probe:
+ * the first request from an extension is what the Language Model API gates
+ * behind its consent prompt, and a refusal arrives as a LanguageModelError.
+ */
+export async function probeCopilot(): Promise<
+  { kind: 'ok' } | { kind: 'signed-out' } | { kind: 'refused'; code: string; message: string }
+> {
+  const lm = copilotLm();
+  if (lm === undefined) return { kind: 'signed-out' };
+  const models = await lm.selectChatModels({ vendor: 'copilot' });
+  const first = models[0];
+  if (first === undefined) return { kind: 'signed-out' };
+  try {
+    const response = await first.sendRequest(
+      [vscode.LanguageModelChatMessage.User('Reply with OK.')],
+      {
+        justification:
+          'Plato needs your permission to use GitHub Copilot for your chat messages.',
+      },
+    );
+    for await (const _part of response.stream) {
+      // One request is the point; the text does not matter.
+    }
+    return { kind: 'ok' };
+  } catch (error) {
+    return { kind: 'refused', ...copilotRefusal(error) };
+  }
+}
+
+/** The code and a plain sentence for a refused LM request. */
+function copilotRefusal(error: unknown): { code: string; message: string } {
+  const lmError = languageModelError();
+  const isLm = lmError !== undefined && error instanceof lmError;
+  const code = isLm && error.code !== '' ? error.code : 'Unknown';
+  if (!isLm && error instanceof Error && error.message.trim() !== '') {
+    // A provider-thrown sentence, e.g. "Model X is only available to VS Code
+    // core." or the model server's own refusal. It is plainer than anything
+    // this file could guess, so it is passed through unchanged.
+    return { code, message: error.message.trim() };
+  }
+  return { code, message: refusalSentence(code) };
+}
+
+function languageModelError(): typeof vscode.LanguageModelError | undefined {
+  return (vscode as { LanguageModelError?: typeof vscode.LanguageModelError })
+    .LanguageModelError;
+}
+
+/**
+ * LanguageModelDataPart arrived after the 1.103 typings this package compiles
+ * against. It exists in the 1.142 host and is how images and documents are
+ * carried; where it does not exist, the message says so instead of crashing.
+ */
+interface DataPartClass {
+  image(data: Uint8Array, mime: string): unknown;
+  new (data: Uint8Array, mime: string): unknown;
+}
+
+function dataPartClass(): DataPartClass | undefined {
+  return (vscode as { LanguageModelDataPart?: DataPartClass }).LanguageModelDataPart;
+}
+
+function imagePart(data: Uint8Array, mime: string): unknown {
+  const cls = dataPartClass();
+  if (cls === undefined) {
+    throw new Error(
+      'This VS Code version cannot send images through GitHub Copilot. Update VS Code, or attach the image to a provider with an API key.',
+    );
+  }
+  return cls.image(data, mime);
+}
+
+function filePart(data: Uint8Array, mime: string): unknown {
+  const cls = dataPartClass();
+  if (cls === undefined) {
+    throw new Error(
+      'This VS Code version cannot send files through GitHub Copilot. Update VS Code, or attach the file to a provider with an API key.',
+    );
+  }
+  return new cls(data, mime);
+}
+
+/**
+ * The content arrays cross the version gap: these parts are accepted by the
+ * host (LanguageModelDataPart is in 1.142) while the 1.103 typings this
+ * package compiles against predate the class. The cast carries that gap; it
+ * does not change the shape of what is sent.
+ */
+function userMessage(parts: unknown[]): vscode.LanguageModelChatMessage {
+  return vscode.LanguageModelChatMessage.User(
+    parts as Parameters<typeof vscode.LanguageModelChatMessage.User>[0],
+  );
+}
+
+function assistantMessage(parts: unknown[]): vscode.LanguageModelChatMessage {
+  return vscode.LanguageModelChatMessage.Assistant(
+    parts as Parameters<typeof vscode.LanguageModelChatMessage.Assistant>[0],
+  );
+}
+
+/**
+ * One sentence per LanguageModelError code. They say what happened and what to
+ * do next; none promises a model, a price or a reset time, and none retries —
+ * a refused request is not made twice.
+ */
+export function refusalSentence(code: string): string {
+  switch (code) {
+    case 'NoPermissions':
+      return 'GitHub Copilot refused the request. Allow Plato to use Copilot when VS Code asks, or sign in to Copilot in this window, then try again.';
+    case 'Blocked':
+      return "GitHub Copilot refused the request: this Copilot plan's limit for the model was reached. Wait for the limit to reset or choose another model.";
+    case 'NotFound':
+      return 'That Copilot model is no longer available. Choose another model in Settings → Providers.';
+    default:
+      return 'GitHub Copilot could not answer that request. Try again, or choose another model in Settings → Providers.';
+  }
+}
+
+/** The bytes of a base64 payload without its `data:` prefix, when one slipped in. */
+function base64Bytes(data: string): Uint8Array {
+  const comma = data.startsWith('data:') ? data.indexOf(',') : -1;
+  return new Uint8Array(Buffer.from(comma >= 0 ? data.slice(comma + 1) : data, 'base64'));
+}
+
+function toolCallingOf(model: vscode.LanguageModelChat): boolean | number | null {
+  const capability = model.capabilities?.supportsToolCalling;
+  return capability === undefined ? null : capability;
+}
+
+/**
+ * The system prompt has no System message to ride in. It is prefixed to the
+ * FIRST user turn inside a marked block, which keeps the whole instruction set
+ * together and leaves the person's own words last, where the model reads them.
+ */
+export function mergeSystem(first: string, system: string): string {
+  return (
+    SYSTEM_BLOCK_OPEN +
+    '\n' +
+    system +
+    '\n' +
+    SYSTEM_BLOCK_CLOSE +
+    '\n\nThe user message follows.\n\n' +
+    first
+  );
+}
+
+/** Canonical content -> the parts a LanguageModelChatMessage accepts. */
+function messageParts(message: CanonicalMessage): unknown[] {
+  const parts: unknown[] = [];
+  for (const block of message.content) {
+    switch (block.type) {
+      case 'text':
+        parts.push(new vscode.LanguageModelTextPart(block.text));
+        break;
+      case 'tool_use':
+        parts.push(
+          new vscode.LanguageModelToolCallPart(block.id, block.name, block.input),
+        );
+        break;
+      case 'tool_result':
+        // The API keeps an error flag off the part. An error result says so in
+        // the text, which is also what the model reads.
+        parts.push(
+          new vscode.LanguageModelToolResultPart(block.toolUseId, [
+            new vscode.LanguageModelTextPart(
+              block.isError ? 'Tool error: ' + block.content : block.content,
+            ),
+          ]),
+        );
+        break;
+      case 'image':
+        parts.push(imagePart(base64Bytes(block.data), block.mime));
+        break;
+      case 'document':
+        // The API has no document part; a data part is the only route, and
+        // acceptance is the model's. If it refuses, its own error is reported.
+        parts.push(filePart(base64Bytes(block.data), 'application/pdf'));
+        break;
+    }
+  }
+  return parts;
+}
+
+/** Canonical tools -> the API's tool definitions. */
+function toolDefinitions(tools: readonly CanonicalTool[]): vscode.LanguageModelChatTool[] {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.parameters,
+  }));
+}
+
+/** Estimate of tokens in a string, used only when the model cannot count. */
+function roughTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+/**
+ * Copilot behind Plato's ChatProvider contract.
+ *
+ * One instance is stateless beyond the host's `vscode.lm`; the model is chosen
+ * per turn from the composite ref (`copilot:<model id>`), so a model switch in
+ * the composer needs no new instance.
+ */
+export class CopilotProvider implements ChatProvider {
+  readonly id = 'copilot' as const;
+
+  async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+    const lm = copilotLm();
+    if (lm === undefined) {
+      throw new Error(
+        'GitHub Copilot is not available in this host. Use a provider with an API key instead.',
+      );
+    }
+    const ref = req.model.includes(':')
+      ? req.model.slice(req.model.indexOf(':') + 1)
+      : req.model;
+    const models = await lm.selectChatModels({ vendor: 'copilot' });
+    const model =
+      models.find((m) => m.id === ref) ??
+      models.find((m) => m.family === ref) ??
+      models.find((m) => m.name === ref) ??
+      models[0];
+    if (model === undefined) {
+      throw new Error(
+        'No GitHub Copilot models are available. Sign in to GitHub Copilot in this window, then try again.',
+      );
+    }
+
+    const toolCalling = toolCallingOf(model);
+    if (req.tools.length > 0 && toolCalling === false) {
+      throw new Error(
+        'This Copilot model cannot call tools, so Plato cannot use it for a run. Choose another model in Settings → Providers.',
+      );
+    }
+    // 2026-12-11 capture: a model without image input answers a request that
+    // carries one with "image media type not supported". Say it before the
+    // request, and name the fix.
+    const carriesImage = req.messages.some((message) =>
+      message.content.some(
+        (block) => block.type === 'image' || block.type === 'document',
+      ),
+    );
+    if (carriesImage && model.capabilities?.supportsImageToText === false) {
+      throw new Error(
+        'This Copilot model cannot accept images or PDFs. Choose a model that supports them in Settings → Providers, or remove the attachment.',
+      );
+    }
+
+    // The system prompt rides in the first user turn; the API has no system role.
+    const messages: vscode.LanguageModelChatMessage[] = [];
+    let system = req.system;
+    for (const message of req.messages) {
+      if (system !== '' && message.role === 'user') {
+        const first = message.content[0];
+        const content: CanonicalMessage['content'] =
+          first !== undefined && first.type === 'text'
+            ? [
+                { type: 'text', text: mergeSystem(first.text, system) },
+                ...message.content.slice(1),
+              ]
+            : [
+                { type: 'text', text: mergeSystem('', system) },
+                ...message.content,
+              ];
+        messages.push(userMessage(messageParts({ ...message, content })));
+        system = '';
+        continue;
+      }
+      messages.push(
+        message.role === 'assistant'
+          ? assistantMessage(messageParts(message))
+          : userMessage(messageParts(message)),
+      );
+    }
+    if (system !== '') {
+      // A conversation with no user turn is not a real run; keep the
+      // instruction anyway rather than silently dropping it.
+      messages.push(userMessage([new vscode.LanguageModelTextPart(mergeSystem('', system))]));
+    }
+
+    const tools = toolDefinitions(req.tools);
+    const source = new vscode.CancellationTokenSource();
+    const abort = () => source.cancel();
+    if (req.signal !== undefined) {
+      if (req.signal.aborted) source.cancel();
+      else req.signal.addEventListener('abort', abort, { once: true });
+    }
+
+    const content: CanonicalContent[] = [];
+    let text = '';
+    let pending = '';
+    let toolCalls = 0;
+    const flush = () => {
+      if (pending !== '') {
+        content.push({ type: 'text', text: pending });
+        pending = '';
+      }
+    };
+
+    try {
+      const response = await model.sendRequest(
+        messages,
+        {
+          justification:
+            'Plato needs to use GitHub Copilot models to answer your chat messages.',
+          ...(tools.length > 0
+            ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto }
+            : {}),
+        },
+        source.token,
+      );
+      for await (const part of response.stream) {
+        if (part instanceof vscode.LanguageModelTextPart) {
+          pending += part.value;
+          text += part.value;
+          req.onDelta?.(part.value);
+        } else if (part instanceof vscode.LanguageModelToolCallPart) {
+          flush();
+          toolCalls += 1;
+          content.push({
+            type: 'tool_use',
+            id: part.callId,
+            name: part.name,
+            input:
+              typeof part.input === 'object' && part.input !== null
+                ? (part.input as Record<string, unknown>)
+                : {},
+          });
+        }
+        // DataParts and future part types are not part of Plato's content
+        // model (thinking, images back); ignoring them is deliberate.
+      }
+      flush();
+    } catch (error) {
+      if (req.signal?.aborted === true) {
+        const cancelled = new Error('cancelled');
+        cancelled.name = 'AbortError';
+        throw cancelled;
+      }
+      throw new Error(copilotRefusal(error).message);
+    } finally {
+      req.signal?.removeEventListener('abort', abort);
+      source.dispose();
+    }
+
+    // Usage is an ESTIMATE: the API reports none. Input uses the model's own
+    // tokenizer; output has only the text to go on. The extension marks the
+    // displayed total with `~` for this provider.
+    let inputTokens = 0;
+    for (const message of messages) {
+      try {
+        inputTokens += await model.countTokens(message);
+      } catch {
+        inputTokens += roughTokens(JSON.stringify(message.content));
+      }
+    }
+    if (tools.length > 0) inputTokens += roughTokens(JSON.stringify(tools));
+    const outputTokens = roughTokens(
+      text + JSON.stringify(content.filter((b) => b.type === 'tool_use')),
+    );
+
+    return {
+      content,
+      usage: { inputTokens, outputTokens },
+      stopReason: toolCalls > 0 ? 'tool_use' : 'stop',
+    };
+  }
+}

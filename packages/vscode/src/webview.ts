@@ -3802,12 +3802,84 @@ export function chatHtml(
       sec1Body.appendChild(oc);
     }
 
+    // ---- GitHub Copilot (experimental), 2026-12-11 (D49gy) ----
+    // One card for all three states: signed out, ready to connect, connected.
+    // It never shows a key field or a price; the Copilot plan is the person's
+    // and Plato only borrows model inference through VS Code's Language Model
+    // API. A model that cannot call tools is named here, not left to fail
+    // mid-run.
+    const cop = d.copilot;
+    if (cop && cop.hostAvailable) {
+      const card = el('div', 'conn');
+      const r1 = el('div', 'row1');
+      r1.appendChild(el('span', 'cid', 'GitHub Copilot'));
+      r1.appendChild(el('span', 'ckind', 'Experimental'));
+      const statClass = cop.connected ? 'cstat set' : 'cstat miss';
+      const statText = cop.connected
+        ? 'Connected'
+        : cop.signedIn ? 'Ready to connect' : 'Signed out';
+      const stat = el('span', statClass);
+      stat.appendChild(el('span', 'dot'));
+      stat.appendChild(document.createTextNode(statText));
+      r1.appendChild(stat);
+      card.appendChild(r1);
+      if (!cop.signedIn) {
+        card.appendChild(el('div', 'note',
+          'GitHub Copilot must be signed in in this window before Plato can use it. Sign in with the Accounts icon at the bottom-left, then open Settings again.'));
+      } else {
+        card.appendChild(el('div', 'note',
+          'Uses the GitHub Copilot plan signed in to this window. Plato stays the agent; only model inference comes from Copilot. No key is needed, and no price is shown.'));
+        const cmodels = Array.isArray(cop.models) ? cop.models : [];
+        if (cmodels.length > 0) {
+          const det = document.createElement('details');
+          det.className = 'picker';
+          det.appendChild(el('summary', null,
+            'Models \u2014 ' + cmodels.length + ' available'));
+          const box = el('div', 'modellist');
+          for (const m of cmodels) {
+            const row = el('div', 'mopt');
+            const text = el('span', 'mopt-text');
+            text.appendChild(el('span', 'mopt-name', String(m.id)));
+            const cw = fmtCtx(Number(m.maxInputTokens));
+            text.appendChild(el('span', 'mopt-sub',
+              cw ? cw + ' context' : 'context unknown'));
+            row.appendChild(text);
+            box.appendChild(row);
+          }
+          det.appendChild(box);
+          card.appendChild(det);
+        }
+        const excluded = Array.isArray(cop.excluded) ? cop.excluded : [];
+        if (excluded.length > 0) {
+          card.appendChild(el('div', 'note',
+            excluded.length + (excluded.length === 1 ? ' model cannot' : ' models cannot')
+            + ' be used for agent runs because ' + (excluded.length === 1 ? 'it cannot' : 'they cannot')
+            + ' call tools: ' + excluded.join(', ')));
+        }
+        const crow = el('div', 'crow');
+        if (cop.connected) {
+          crow.appendChild(sbtn('Disconnect', () => {
+            vsapi.postMessage({ type: 'settings-copilot-disconnect' });
+          }, 'secondary'));
+        } else {
+          crow.appendChild(sbtn('Connect', () => {
+            vsapi.postMessage({ type: 'settings-copilot-connect' });
+          }, 'primary'));
+        }
+        card.appendChild(crow);
+      }
+      sec1Body.appendChild(card);
+    }
+
     const list = el('div', 'conn-list');
     // D38b: built-in providers (anthropic, openai) are reachable only
     // through the "+ Add a provider" presets, not as cards here. The
     // list shows only connections the user actually manages.
     for (const c of d.connections || []) {
       if (c.builtin) { continue; }
+      // 2026-12-11: the Copilot connection is drawn by its own card above,
+      // because it has no key, no URL and no Refresh — a different shape.
+      if (c.kind === 'copilot') { continue; }
       const card = el('div', 'conn');
       const r1 = el('div', 'row1');
       r1.appendChild(el('span', 'cid', c.id));

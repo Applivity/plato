@@ -1,0 +1,165 @@
+/**
+ * GitHub Copilot in a host without vscode.lm (2026-12-11, D49gy).
+ *
+ * The Visual Studio shim has no Language Model API. The settings payload must
+ * say so, Connect must refuse with a plain sentence instead of doing nothing,
+ * and a hand-written Copilot connection must fail with a sentence, not a crash.
+ * The signed-in path is proved by the provider unit tests and the installed
+ * window capture; this proves the host's guard rails.
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import {
+  posts,
+  requests,
+  RUNS_DIR,
+  setScript,
+  settings,
+  startHost,
+  stub,
+  waitPost,
+} from './host-harness.mjs';
+
+try {
+  /* ------------------------------------ the payload names the host limitation */
+  const host = await startHost();
+
+  const from = posts.length;
+  host.receive({ type: 'openSettings' });
+  const payload = await waitPost(
+    (m) => m.type === 'settings' && m.copilot !== undefined,
+    'the settings payload with copilot state',
+    from,
+  );
+  assert.equal(payload.copilot.experimental, true, 'the payload carries the Experimental label');
+  assert.equal(payload.copilot.hostAvailable, false, 'the shim has no vscode.lm');
+  assert.equal(payload.copilot.connected, false);
+
+  /* ------------------------------------------ Connect refuses, and says why */
+  const connectFrom = posts.length;
+  host.receive({ type: 'settings-copilot-connect' });
+  const refused = await waitPost(
+    (m) => m.type === 'settings' && m.flashError === true,
+    'the refusal flash',
+    connectFrom,
+  );
+  assert.match(String(refused.flash), /available only in VS Code/);
+  assert.equal(
+    posts
+      .slice(connectFrom)
+      .some((m) => m.type === 'settings' && m.copilot && m.copilot.connected),
+    false,
+    'nothing was connected',
+  );
+
+  /* ------------------------- a stored Copilot connection runs and fails plainly */
+  await setScript([{ text: 'never reached' }]);
+  const configured = await startHost({
+    settings: {
+      ...settings,
+      'plato.connections': [{ id: 'copilot', kind: 'copilot', models: ['a-model'] }],
+      'plato.model': 'copilot:a-model',
+    },
+  });
+  assert.ok(configured !== undefined);
+
+  // Its card is Ready without a key: the payload must not say "No key".
+  const cardFrom = posts.length;
+  configured.receive({ type: 'openSettings' });
+  const withConn = await waitPost(
+    (m) =>
+      m.type === 'settings' &&
+      Array.isArray(m.connections) &&
+      m.connections.some((c) => c.kind === 'copilot'),
+    'the settings payload with the Copilot connection',
+    cardFrom,
+  );
+  const entry = withConn.connections.find((c) => c.kind === 'copilot');
+  assert.equal(entry.keyStatus, 'set', 'a Copilot connection needs no key, so it is not "No key"');
+
+  const runFrom = posts.length;
+  configured.receive({ type: 'ask', text: 'Hello from a Copilot connection.' });
+  const end = await waitPost(
+    (m) =>
+      (m.type === 'error' || m.type === 'done') &&
+      String(m.text ?? m.note ?? '').match(/not available in this host/),
+    'a plain sentence for the missing Language Model API',
+    runFrom,
+  );
+  assert.ok(end !== undefined);
+
+  /* ------------------- the key command never offers a Copilot connection a key */
+  const uiFrom = requests.length;
+  await configured.execute('plato.setApiKey');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const ui = requests.slice(uiFrom);
+  assert.equal(
+    ui.some((r) => r.method === 'ui.inputBox'),
+    false,
+    'Copilot is never asked for an API key',
+  );
+  assert.ok(
+    ui.some(
+      (r) => r.method === 'ui.message' &&
+        String(JSON.stringify(r.params)).includes('No providers connected yet'),
+    ),
+    'with only Copilot configured, the key command says there is nothing to key',
+  );
+
+  /* -------------------- a Copilot run never displays a price (D49gy) */
+  mkdirSync(RUNS_DIR, { recursive: true });
+  const copilotFile = '2026-12-11T00-00-00-000Z-copilotrun.jsonl';
+  writeFileSync(
+    join(RUNS_DIR, copilotFile),
+    [
+      JSON.stringify({ kind: 'header', schemaVersion: 1, runId: 'copilotrun', startedAt: '2026-12-11T00:00:00.000Z', task: 'Token task', root: '/tmp', mode: 'edit' }),
+      JSON.stringify({ type: 'run-started', runId: 'copilotrun', task: 'Token task', model: 'copilot:gpt-4o-mini', mode: 'edit' }),
+      JSON.stringify({ type: 'usage', runId: 'copilotrun', turn: 1, inputTokens: 10, outputTokens: 2, costUsd: 0.0008 }),
+      JSON.stringify({ type: 'run-completed', runId: 'copilotrun', reason: 'done', turns: 1, inputTokens: 10, outputTokens: 2, costUsd: 0.0008 }),
+    ].join('\n') + '\n',
+  );
+  const keyedFile = '2026-12-11T00-00-00-001Z-keyedrun.jsonl';
+  writeFileSync(
+    join(RUNS_DIR, keyedFile),
+    [
+      JSON.stringify({ kind: 'header', schemaVersion: 1, runId: 'keyedrun', startedAt: '2026-12-11T00:00:01.000Z', task: 'Keyed task', root: '/tmp', mode: 'edit' }),
+      JSON.stringify({ type: 'run-started', runId: 'keyedrun', task: 'Keyed task', model: 'stub:stub-model', mode: 'edit' }),
+      JSON.stringify({ type: 'run-completed', runId: 'keyedrun', reason: 'done', turns: 1, inputTokens: 10, outputTokens: 2, costUsd: 0.002 }),
+    ].join('\n') + '\n',
+  );
+
+  const histFrom = posts.length;
+  host.receive({ type: 'openHistory' });
+  const history = await waitPost(
+    (m) => m.type === 'history' && Array.isArray(m.runs),
+    'the history payload',
+    histFrom,
+  );
+  const copilotRun = history.runs.find((r) => r.file === copilotFile);
+  const keyedRun = history.runs.find((r) => r.file === keyedFile);
+  assert.equal(copilotRun.costUsd, 0, 'a Copilot run shows no price in History');
+  assert.equal(keyedRun.costUsd, 0.002, 'a keyed run keeps its price');
+
+  const detailFrom = posts.length;
+  host.receive({ type: 'openRun', file: copilotFile });
+  const detail = await waitPost(
+    (m) => m.type === 'run' && m.file === copilotFile,
+    'the run detail',
+    detailFrom,
+  );
+  assert.equal(
+    detail.events.some((e) => 'costUsd' in e),
+    false,
+    'a Copilot run detail carries no price field at all',
+  );
+  assert.ok(
+    detail.events.some((e) => e.type === 'run-started' && e.model === 'copilot:gpt-4o-mini'),
+    'the run detail still says which model served it',
+  );
+
+  console.log('copilot host: 13 checks passed');
+} finally {
+  stub.kill();
+}

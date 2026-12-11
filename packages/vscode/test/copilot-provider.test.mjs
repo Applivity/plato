@@ -1,0 +1,385 @@
+/**
+ * The Copilot provider against a fake `vscode.lm` (2026-12-11).
+ *
+ * The spike proved the API shape in a real 1.142.0 host; these tests hold the
+ * mapping still: the system prompt merge, tool-call and tool-result round
+ * trips, images and documents, cancellation, and the plain sentences for
+ * LanguageModelError codes. Nothing here needs a signed-in account.
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import esbuild from 'esbuild';
+
+import { resetFake } from './fake-lm-vscode.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SRC = join(HERE, '..', 'src', 'copilot.ts');
+const FAKE = join(HERE, 'fake-lm-vscode.mjs');
+const OUT = join(mkdtempSync(join(tmpdir(), 'plato-copilot-test-')), 'copilot.cjs');
+
+await esbuild.build({
+  entryPoints: [SRC],
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  outfile: OUT,
+  logLevel: 'silent',
+  plugins: [
+    {
+      name: 'vscode-fake',
+      setup(build) {
+        build.onResolve({ filter: /^vscode$/ }, () => ({ path: FAKE }));
+      },
+    },
+  ],
+});
+
+const {
+  CopilotProvider,
+  listCopilotModels,
+  probeCopilot,
+  mergeSystem,
+  refusalSentence,
+  SYSTEM_BLOCK_OPEN,
+} = createRequire(import.meta.url)(OUT);
+
+const baseRequest = (over = {}) => ({
+  model: 'copilot:fake-model',
+  system: 'You are Plato.',
+  messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello.' }] }],
+  tools: [],
+  maxTokens: 4096,
+  ...over,
+});
+
+/* ----------------------------------------------------------- discovery */
+
+{
+  resetFake({
+    models: [
+      {
+        id: 'model-a',
+        name: 'Model A',
+        family: 'gpt-a',
+        maxInputTokens: 64000,
+        capabilities: { supportsToolCalling: true, supportsImageToText: true },
+      },
+      {
+        id: 'model-b',
+        name: 'Model B',
+        family: 'gpt-b',
+        maxInputTokens: 8000,
+        capabilities: { supportsToolCalling: false, supportsImageToText: false },
+      },
+    ],
+  });
+  const models = await listCopilotModels();
+  assert.equal(models.length, 2, 'both Copilot models are listed');
+  assert.deepEqual(
+    models[0],
+    {
+      id: 'model-a',
+      name: 'Model A',
+      family: 'gpt-a',
+      maxInputTokens: 64000,
+      toolCalling: true,
+      imageInput: true,
+    },
+    'the capabilities ride along, so the card can refuse a model without tools',
+  );
+  assert.equal(models[1].toolCalling, false);
+
+  resetFake({ models: [] });
+  assert.deepEqual(await listCopilotModels(), [], 'signed out is an empty list, not an error');
+  console.log('copilot provider: discovery ok');
+}
+
+/* ------------------------------------------------ streaming and usage */
+
+{
+  const shared = resetFake({
+    models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'Hel' }, { kind: 'text', text: 'lo' }] }],
+  });
+  const deltas = [];
+  const response = await new CopilotProvider().completeTurn(
+    baseRequest({ onDelta: (text) => deltas.push(text) }),
+  );
+  assert.deepEqual(deltas, ['Hel', 'lo'], 'deltas arrive per part, as the adapters do');
+  assert.deepEqual(response.content, [{ type: 'text', text: 'Hello' }]);
+  assert.equal(response.stopReason, 'stop');
+  assert.ok(response.usage.inputTokens > 0, 'input tokens are counted with countTokens');
+  assert.equal(response.usage.outputTokens, 2, 'output is estimated from the text');
+  assert.equal(shared.requests.length, 1);
+  assert.ok(
+    typeof shared.requests[0].options.justification === 'string',
+    'the consent UI gets a justification',
+  );
+  assert.equal(
+    'maxTokens' in shared.requests[0].options,
+    false,
+    'maxTokens is deliberately not sent: the API cannot honour it',
+  );
+  console.log('copilot provider: stream and usage ok');
+}
+
+/* ------------------------------------------------------- system merge */
+
+{
+  const system = 'S'.repeat(40000);
+  const shared = resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'ok' }] }] });
+  await new CopilotProvider().completeTurn(baseRequest({ system }));
+  const parts = shared.requests[0].messages[0].content;
+  assert.equal(parts[0].constructor.name, 'LanguageModelTextPart');
+  const text = parts[0].value;
+  assert.ok(text.startsWith(SYSTEM_BLOCK_OPEN), 'the block opens with its marker');
+  assert.ok(text.includes(system), 'a long system prompt survives whole');
+  assert.ok(text.trimEnd().endsWith('Hello.'), 'the person’s words are last');
+  assert.equal(
+    shared.requests[0].messages.filter((m) => m.role === 1).length,
+    1,
+    'the merge adds no extra message',
+  );
+  console.log('copilot provider: system merge ok');
+}
+
+/* ------------------------------------------------- tools and round trip */
+
+{
+  const parameters = {
+    type: 'object',
+    properties: { path: { type: 'string' } },
+    required: ['path'],
+  };
+  const tools = [{ name: 'read_file', description: 'Read a file.', parameters }];
+  const shared = resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        capabilities: { supportsToolCalling: true },
+        script: [
+          { kind: 'text', text: 'I will look.' },
+          { kind: 'toolCall', callId: 'call-9', name: 'read_file', input: { path: 'README.md' } },
+        ],
+      },
+    ],
+  });
+  const response = await new CopilotProvider().completeTurn(baseRequest({ tools }));
+  assert.deepEqual(response.content, [
+    { type: 'text', text: 'I will look.' },
+    { type: 'tool_use', id: 'call-9', name: 'read_file', input: { path: 'README.md' } },
+  ]);
+  assert.equal(response.stopReason, 'tool_use');
+  const sent = shared.requests[0].options;
+  assert.equal(sent.tools[0].name, 'read_file');
+  assert.deepEqual(sent.tools[0].inputSchema, parameters);
+  assert.equal(sent.toolMode, 1, 'Auto, never Required');
+
+  // The loop's next turn: the tool call and its result go back as parts.
+  const round = resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'Done.' }] }] });
+  await new CopilotProvider().completeTurn(
+    baseRequest({
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Read the readme.' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call-9', name: 'read_file', input: { path: 'README.md' } }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', toolUseId: 'call-9', content: '# Demo', isError: false }],
+        },
+      ],
+      tools,
+    }),
+  );
+  const messages = round.requests[0].messages;
+  assert.equal(messages.length, 3);
+  assert.equal(messages[1].role, 2, 'the tool call rides in an assistant message');
+  assert.equal(messages[1].content[0].constructor.name, 'LanguageModelToolCallPart');
+  assert.equal(messages[1].content[0].callId, 'call-9');
+  assert.equal(messages[2].role, 1);
+  assert.equal(messages[2].content[0].constructor.name, 'LanguageModelToolResultPart');
+  assert.equal(messages[2].content[0].callId, 'call-9');
+  assert.equal(messages[2].content[0].content[0].value, '# Demo');
+  console.log('copilot provider: tools and round trip ok');
+}
+
+/* ------------------------------------------------- images and documents */
+
+{
+  const shared = resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'ok' }] }] });
+  await new CopilotProvider().completeTurn(
+    baseRequest({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Look.' },
+            { type: 'image', mime: 'image/png', data: Buffer.from('img').toString('base64') },
+            {
+              type: 'document',
+              mime: 'application/pdf',
+              data: Buffer.from('pdf').toString('base64'),
+              name: 'a.pdf',
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const parts = shared.requests[0].messages[0].content;
+  // esbuild renames the fake's class in the bundle, so the shape is the test:
+  // a data part carries bytes and a mime type.
+  const data = parts.filter((p) => typeof p.mimeType === 'string');
+  assert.equal(data.length, 2, 'the image and the document are data parts');
+  assert.deepEqual(data.map((p) => p.mimeType), ['image/png', 'application/pdf']);
+  assert.equal(Buffer.from(data[0].data).toString(), 'img');
+  console.log('copilot provider: images and documents ok');
+}
+
+/* ---------------------------------------------------------- cancellation */
+
+{
+  const shared = resetFake({
+    models: [{ id: 'fake-model', script: [{ kind: 'wait' }, { kind: 'text', text: 'late' }] }],
+  });
+  const controller = new AbortController();
+  const pending = new CopilotProvider().completeTurn(
+    baseRequest({ signal: controller.signal }),
+  );
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.name, 'AbortError', 'a cancelled turn reports an AbortError');
+    return true;
+  });
+  assert.equal(shared.requests[0].token.isCancellationRequested, true, 'the LM token was cancelled');
+  console.log('copilot provider: cancellation ok');
+}
+
+/* --------------------------------------------------------- error mapping */
+
+for (const [code, needle] of [
+  ['Blocked', "plan's limit"],
+  ['NoPermissions', 'Allow Plato'],
+  ['NotFound', 'no longer available'],
+]) {
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [{ kind: 'error', code, message: 'server said no' }],
+      },
+    ],
+  });
+  const shared = globalThis.__lmFake;
+  await assert.rejects(
+    new CopilotProvider().completeTurn(baseRequest()),
+    (error) => {
+      assert.ok(
+        String(error.message).includes(needle),
+        `${code} maps to a plain sentence that says what to do`,
+      );
+      return true;
+    },
+  );
+  assert.equal(shared.requests.length, 1, `${code} is never retried`);
+}
+assert.match(refusalSentence('NoPermissions'), /sign in to Copilot/i);
+console.log('copilot provider: error mapping ok');
+
+/* ------------------------------- a provider's own sentence is passed through */
+
+{
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [
+          {
+            kind: 'plainError',
+            message: 'Model fake-model is only available to VS Code core.',
+          },
+        ],
+      },
+    ],
+  });
+  await assert.rejects(
+    new CopilotProvider().completeTurn(baseRequest()),
+    /only available to VS Code core/,
+    'a plain provider error keeps its own sentence',
+  );
+  console.log('copilot provider: plain error passthrough ok');
+}
+
+/* ------------------------------------------------ model without tools */
+
+{
+  const shared = resetFake({
+    models: [{ id: 'fake-model', capabilities: { supportsToolCalling: false } }],
+  });
+  await assert.rejects(
+    new CopilotProvider().completeTurn(
+      baseRequest({ tools: [{ name: 'read_file', description: 'x', parameters: {} }] }),
+    ),
+    /cannot call tools.*Settings/,
+  );
+  assert.equal(shared.requests.length, 0, 'no request is made to a model without tool calling');
+  console.log('copilot provider: no-tool model refused before a request');
+}
+
+/* ------------------------------------------- model without image input */
+
+{
+  const shared = resetFake({
+    models: [{ id: 'fake-model', capabilities: { supportsImageToText: false } }],
+  });
+  await assert.rejects(
+    new CopilotProvider().completeTurn(
+      baseRequest({
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Look.' },
+              { type: 'image', mime: 'image/png', data: Buffer.from('img').toString('base64') },
+            ],
+          },
+        ],
+      }),
+    ),
+    /cannot accept images or PDFs.*Settings/,
+  );
+  assert.equal(shared.requests.length, 0, 'no request is made to a model without image input');
+  console.log('copilot provider: image-less model refused before a request');
+}
+
+/* ------------------------------------------------------ signed out and probe */
+
+{
+  resetFake({ models: [] });
+  await assert.rejects(
+    new CopilotProvider().completeTurn(baseRequest()),
+    /Sign in to GitHub Copilot/,
+  );
+  assert.deepEqual(await probeCopilot(), { kind: 'signed-out' });
+
+  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  assert.deepEqual(await probeCopilot(), { kind: 'ok' });
+
+  resetFake({
+    models: [{ id: 'fake-model', script: [{ kind: 'error', code: 'Blocked', message: 'quota' }] }],
+  });
+  const refused = await probeCopilot();
+  assert.equal(refused.kind, 'refused');
+  assert.equal(refused.code, 'Blocked');
+  assert.ok(refused.message.includes("plan's limit"));
+  console.log('copilot provider: signed out and probe ok');
+}
+
+console.log('copilot provider: all checks passed');
