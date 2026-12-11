@@ -51,6 +51,8 @@ const {
   onCopilotModelsChanged,
   openCopilotChat,
   copilotSessionPresent,
+  copilotGithubSession,
+  copilotSelectionReset,
   copilotSignIn,
   recheckCopilot,
   listCopilotModels,
@@ -374,22 +376,44 @@ console.log('copilot provider: error mapping ok');
 /* ------------------------------------------------------ the sign-in button */
 
 {
+  // 2026-12-11: Copilot's own command is the ONLY sign-in path. The generic
+  // GitHub session request is gone — the session never carries a `copilot`
+  // scope, so asking for it could only re-prompt (the founder's sign-in loop).
   resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
-  const shared = globalThis.__lmFake;
-  const before = shared.selects ?? 0;
-  assert.equal(await copilotSignIn(), 'signed-in', 'a session means signed in');
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
+  const before = globalThis.__lmFake.selects ?? 0;
+  assert.equal(await copilotSignIn(), 'signed-in', 'a model list after the command means signed in');
   assert.deepEqual(
-    shared.authCalls[0],
-    { provider: 'github', scopes: ['copilot'], options: { createIfNone: true } },
-    'it asks GitHub for the Copilot scope and nothing else',
+    globalThis.__lmFake.commandsRun,
+    ['github.copilot.chat.triggerPermissiveSignIn'],
+    'the Copilot sign-in command runs once, and it is the only sign-in action',
+  );
+  assert.equal(
+    globalThis.__lmFake.authCalls,
+    undefined,
+    'a successful sign-in never asks for a session, so no scope can re-prompt',
   );
   assert.ok(
-    (shared.selects ?? 0) > before,
+    (globalThis.__lmFake.selects ?? 0) > before,
     'it re-lists the models after the sign-in',
+  );
+
+  // No Copilot command: say so; never fall back to an auth prompt.
+  resetFake({ models: [{ id: 'fake-model' }] });
+  assert.equal(
+    await copilotSignIn({ waitMs: 0 }),
+    'unavailable',
+    'without the Copilot command, sign-in reports unavailable',
+  );
+  assert.equal(
+    globalThis.__lmFake.authCalls,
+    undefined,
+    'and raises no prompt of its own',
   );
 
   // Activation is part of signing in: one click must be enough.
   resetFake({ models: [{ id: 'fake-model' }] });
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
   globalThis.__lmFake.extension = { present: true, active: false };
   globalThis.__lmFake.appearAfter = 2;
   assert.equal(await copilotSignIn({ waitMs: 5_000 }), 'signed-in');
@@ -399,35 +423,29 @@ console.log('copilot provider: error mapping ok');
     'sign-in activates Copilot Chat before waiting on its models',
   );
 
-  // Copilot's own sign-in command is preferred when the extension is present.
-  resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
-  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
-  assert.equal(await copilotSignIn({ waitMs: 0 }), 'signed-in');
-  assert.deepEqual(
-    globalThis.__lmFake.commandsRun,
-    ['github.copilot.chat.triggerPermissiveSignIn'],
-    'the Copilot sign-in command runs once, and it is the only sign-in action',
-  );
-  assert.equal(
-    globalThis.__lmFake.authCalls,
-    undefined,
-    'the generic GitHub session is not asked when Copilot has its own flow',
-  );
-
   // A session with no models is not "ready": say so.
   resetFake({ models: [] });
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
   assert.equal(
     await copilotSignIn({ waitMs: 0 }),
     'no-models',
     'signed in but no models is reported distinctly',
   );
 
+  // The browser flow dismissed: the command returned, and no session exists.
   resetFake({ models: [] });
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
   globalThis.__lmFake.authMode = 'cancel';
-  assert.equal(await copilotSignIn(), 'cancelled', 'a dismissed sign-in is reported as cancelled');
+  assert.equal(await copilotSignIn({ waitMs: 0 }), 'cancelled', 'a dismissed sign-in is reported as cancelled');
+  assert.deepEqual(
+    globalThis.__lmFake.authCalls[0],
+    { provider: 'github', scopes: [], options: { createIfNone: false, silent: true } },
+    'the session is read silently and with no scope, never requested',
+  );
 
   resetFake({ models: [] });
-  globalThis.__lmFake.authMode = 'throw';
+  globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
+  globalThis.__lmFake.commandFails = ['github.copilot.chat.triggerPermissiveSignIn'];
   assert.equal(await copilotSignIn(), 'failed', 'a failed sign-in is reported, not thrown');
 
   console.log('copilot provider: sign-in route ok');
@@ -558,6 +576,17 @@ console.log('copilot provider: error mapping ok');
 
 {
   resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
+  globalThis.__lmFake.sessionScopes = ['read:user', 'user:email'];
+  assert.deepEqual(
+    await copilotGithubSession(),
+    { present: true, scopes: ['read:user', 'user:email'] },
+    'the session is found with no scope request, and its real scopes are read',
+  );
+  assert.deepEqual(
+    globalThis.__lmFake.authCalls[0],
+    { provider: 'github', scopes: [], options: { createIfNone: false, silent: true } },
+    'no copilot scope is ever requested — the session does not carry one',
+  );
   assert.equal(await copilotSessionPresent(), true, 'a session is seen');
   globalThis.__lmFake.authMode = 'cancel';
   assert.equal(await copilotSessionPresent(), false, 'no session is reported as absent');
@@ -624,6 +653,32 @@ console.log('copilot provider: error mapping ok');
   globalThis.__lmFake.appearAfter = 10_000;
   assert.equal(await waitForCopilotModels({ waitMs: 30, intervalMs: 5 }), 'no-models');
   console.log('copilot provider: session presence and recheck ok');
+}
+
+/* --------------------------------------- a stale Copilot selection moves */
+
+{
+  assert.equal(
+    copilotSelectionReset('copilot:auto', ['gpt-4o-mini', 'luna']),
+    'copilot:gpt-4o-mini',
+    'a Copilot model the live list no longer offers moves to the first offered one',
+  );
+  assert.equal(
+    copilotSelectionReset('copilot:gpt-4o-mini', ['gpt-4o-mini', 'luna']),
+    null,
+    'an offered Copilot model stays selected',
+  );
+  assert.equal(
+    copilotSelectionReset('anthropic:claude-sonnet-4-5', ['gpt-4o-mini']),
+    null,
+    'another provider’s selection is never moved by the Copilot list',
+  );
+  assert.equal(
+    copilotSelectionReset('copilot:auto', []),
+    null,
+    'no offered model means nothing to move to',
+  );
+  console.log('copilot provider: stale selection reset ok');
 }
 
 /* ------------------------------------------------------ signed out and probe */

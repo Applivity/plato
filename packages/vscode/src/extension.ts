@@ -9,6 +9,7 @@ import {
   copilotLm,
   copilotSignIn,
   copilotSessionPresent,
+  copilotSelectionReset,
   recheckCopilot,
   waitForCopilotModels,
   copilotExtensionState,
@@ -2401,6 +2402,10 @@ class ChatHost {
         if (m.type === 'openSettings') {
           this.ensureHomeWatch();
           void (async () => {
+            // 2026-12-11: learn what the platform says about the model Plato
+            // would use before the card is drawn, then sync. This is what
+            // replaces a stale `auto` with an offered model on a fresh reload.
+            await this.validateCopilotModels();
             await this.syncCopilotConnection();
             void this.sendSettings(undefined, true);
           })();
@@ -6409,7 +6414,9 @@ class ChatHost {
         hostAvailable: false,
         githubSignedIn: false,
         signedIn: false,
-        connected,
+        // A stored connection alone is never "connected" (2026-12-11): this
+        // host cannot confirm a single model.
+        connected: false,
         waiting: false,
         extension: { present: false, active: false },
         models: [],
@@ -6418,7 +6425,8 @@ class ChatHost {
     }
     // 2026-12-11: "signed in" and "models exist" are different facts. The
     // browser sign-in can land while Copilot has not listed a model yet, and
-    // calling that "not signed in" was a lie the founder hit.
+    // calling that "not signed in" was a lie the founder hit. The session is
+    // asked with NO scope request: the GitHub session never carries `copilot`.
     const githubSignedIn = await copilotSessionPresent();
     try {
       const models = await listCopilotModels();
@@ -6428,7 +6436,9 @@ class ChatHost {
         hostAvailable: true,
         githubSignedIn,
         signedIn: models.length > 0,
-        connected,
+        // Models are the primary truth: a stored connection counts as
+        // connected only while Copilot actually offers a model in this window.
+        connected: connected && models.length > 0,
         waiting: this.copilotWaiting,
         extension: copilotExtensionState(),
         models: evidence.offered.map((m) => ({
@@ -6445,7 +6455,7 @@ class ChatHost {
         hostAvailable: true,
         githubSignedIn,
         signedIn: false,
-        connected,
+        connected: false,
         waiting: this.copilotWaiting,
         extension: copilotExtensionState(),
         models: [],
@@ -7037,19 +7047,31 @@ class ChatHost {
       }
       await this.saveCopilotKnown(next);
     }
-    // A stored Copilot choice proven unusable must not stay selected.
-    if (persistedId !== null && result.chosen !== null && result.chosen !== persistedId) {
-      const persisted = models.find((m) => m.id === persistedId);
-      const record =
-        persisted === undefined
-          ? undefined
-          : this.copilotKnown()[copilotValidationKey(persisted.id, persisted.version)];
-      if (record !== undefined && record.ok === false) {
-        await vscode.workspace
-          .getConfiguration('plato')
-          .update('model', 'copilot:' + result.chosen, vscode.ConfigurationTarget.Global);
-      }
-    }
+    // Models are the primary truth (2026-12-11): a stored Copilot choice the
+    // live list no longer offers moves to the first offered model, so neither
+    // the composer nor a run keeps naming a model that is gone.
+    await this.resetCopilotSelection(this.copilotEvidence(models).offered);
+  }
+
+  /**
+   * Move a stale Copilot selection to the first offered model (2026-12-11).
+   * The setting and this tab's snapshot both move, so the composer and the
+   * next run agree at once.
+   */
+  private async resetCopilotSelection(
+    offered: Awaited<ReturnType<typeof listCopilotModels>>,
+  ): Promise<boolean> {
+    if (offered.length === 0) return false;
+    const next = copilotSelectionReset(
+      this.preferredModel(),
+      offered.map((m) => m.id),
+    );
+    if (next === null) return false;
+    this.modelOverride = next;
+    await vscode.workspace
+      .getConfiguration('plato')
+      .update('model', next, vscode.ConfigurationTarget.Global);
+    return true;
   }
 
   private async syncCopilotConnection(): Promise<boolean> {
@@ -7061,6 +7083,9 @@ class ChatHost {
       return false;
     }
     const usable = this.copilotEvidence(models).offered;
+    // A stored selection that this list no longer offers moves here too, so a
+    // Settings open heals the composer even with no model-list event.
+    await this.resetCopilotSelection(usable);
     if (usable.length === 0) return false;
     const ids = usable.map((m) => m.id);
     const user = rawUserConnections();
@@ -7169,8 +7194,10 @@ class ChatHost {
     );
     const outcome = await copilotSignIn();
     if (outcome === 'unavailable') {
+      // 2026-12-11: the only unavailable answer left is "Copilot offers no
+      // sign-in command". Name the route that does exist instead of a dead end.
       void this.sendSettings(
-        'GitHub sign-in is not available in this host.',
+        'GitHub Copilot did not offer its sign-in step in this window. Open Copilot Chat and use the Accounts icon, then choose Check again.',
         false,
         true,
       );

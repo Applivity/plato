@@ -178,56 +178,80 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
 }
 
 /**
- * Start GitHub's own sign-in for the Copilot scope (2026-12-11).
+ * The GitHub session this window holds, asked with NO scope request
+ * (2026-12-11). The auth log showed the session carries `read:user,user:email`
+ * and never `copilot`: asking for `['copilot']` matched nothing, so a
+ * signed-in window read as signed out while the stored connection said
+ * connected. The real scopes are logged once for the record.
+ */
+let scopesLogged = false;
+export async function copilotGithubSession(): Promise<{
+  present: boolean;
+  scopes: readonly string[];
+}> {
+  const auth = (vscode as { authentication?: typeof vscode.authentication })
+    .authentication;
+  if (auth === undefined || typeof auth.getSession !== 'function') {
+    return { present: false, scopes: [] };
+  }
+  try {
+    const session = await auth.getSession('github', [], {
+      createIfNone: false,
+      silent: true,
+    });
+    if (session === undefined) return { present: false, scopes: [] };
+    const scopes = Array.isArray(session.scopes) ? session.scopes : [];
+    if (!scopesLogged) {
+      scopesLogged = true;
+      console.warn(
+        '[plato] GitHub session scopes: ' + (scopes.join(' ') || '(none)'),
+      );
+    }
+    return { present: true, scopes };
+  } catch {
+    return { present: false, scopes: [] };
+  }
+}
+
+/**
+ * Is there a GitHub session in this window, silently? This is the card's
+ * distinction between "not signed in" and "signed in but Copilot has not
+ * listed its models yet" (2026-12-11). It never prompts.
+ */
+export async function copilotSessionPresent(): Promise<boolean> {
+  return (await copilotGithubSession()).present;
+}
+
+/**
+ * Start Copilot's own sign-in (2026-12-11).
  *
- * This is the supported route: the same `github` provider and the same
- * `copilot` scope Copilot's own sign-in uses, with `createIfNone` so the user
- * sees the browser flow. It never touches a token; the session stays in VS
- * Code's credential store.
+ * ONLY Copilot's command runs. A `getSession('github', ['copilot'],
+ * {createIfNone: true})` fallback was removed: the GitHub session never grants
+ * that scope, so the request could only re-prompt — the "sign in again" loop
+ * the founder hit. When the command is absent the card offers the Copilot Chat
+ * view instead. The session is then read silently, with no scope request, to
+ * tell "signed in, no models yet" from "the browser flow was cancelled".
  */
 export async function copilotSignIn(
   options: { waitMs?: number } = {},
 ): Promise<'signed-in' | 'no-models' | 'cancelled' | 'unavailable' | 'failed'> {
-  const meta = vscode as {
-    authentication?: typeof vscode.authentication;
-    commands?: typeof vscode.commands;
-  };
-  const auth = meta.authentication;
-  const commands = meta.commands;
+  const commands = (vscode as { commands?: typeof vscode.commands }).commands;
   const copilotCommand = 'github.copilot.chat.triggerPermissiveSignIn';
-
-  // Copilot's own sign-in first (2026-12-11, measured): a plain GitHub session
-  // can already exist from the system credential store while Copilot still
-  // exposes no models. Its command refreshes Copilot's own auth state.
-  let started = false;
+  let available: readonly string[] = [];
   if (commands !== undefined && typeof commands.getCommands === 'function') {
-    let available: readonly string[] = [];
     try {
       available = await commands.getCommands(true);
     } catch {
       available = [];
     }
-    if (available.includes(copilotCommand)) {
-      try {
-        await commands.executeCommand(copilotCommand);
-        started = true;
-      } catch {
-        return 'failed';
-      }
-    }
   }
-  if (!started) {
-    if (auth === undefined || typeof auth.getSession !== 'function') {
-      return 'unavailable';
-    }
-    try {
-      const session = await auth.getSession('github', ['copilot'], {
-        createIfNone: true,
-      });
-      if (session === undefined) return 'cancelled';
-    } catch {
-      return 'failed';
-    }
+  if (commands === undefined || !available.includes(copilotCommand)) {
+    return 'unavailable';
+  }
+  try {
+    await commands.executeCommand(copilotCommand);
+  } catch {
+    return 'failed';
   }
 
   // The models register a moment after the account lands (and the person may
@@ -237,27 +261,24 @@ export async function copilotSignIn(
   const ready = await waitForCopilotModels({ waitMs: options.waitMs ?? 60_000 });
   if (ready === 'ready') return 'signed-in';
   if (ready === 'unavailable') return 'unavailable';
+  // No session after the flow: the person dismissed the browser page.
+  if (!(await copilotSessionPresent())) return 'cancelled';
   return 'no-models';
 }
 
 /**
- * Is there a GitHub session for the Copilot scope, silently? This is the
- * CARD's distinction between "not signed in" and "signed in but Copilot has
- * not listed its models yet" (2026-12-11). It never prompts.
+ * The ref to move a stale Copilot selection to, or null (2026-12-11). Models
+ * are the primary truth: when the stored choice is a Copilot model the live
+ * list no longer offers, the composer must move to the first offered model.
  */
-export async function copilotSessionPresent(): Promise<boolean> {
-  const auth = (vscode as { authentication?: typeof vscode.authentication })
-    .authentication;
-  if (auth === undefined || typeof auth.getSession !== 'function') return false;
-  try {
-    const session = await auth.getSession('github', ['copilot'], {
-      createIfNone: false,
-      silent: true,
-    });
-    return session !== undefined;
-  } catch {
-    return false;
-  }
+export function copilotSelectionReset(
+  preferred: string,
+  offeredIds: readonly string[],
+): string | null {
+  const colon = preferred.indexOf(':');
+  if (colon <= 0 || preferred.slice(0, colon) !== 'copilot') return null;
+  if (offeredIds.includes(preferred.slice(colon + 1))) return null;
+  return offeredIds.length > 0 ? 'copilot:' + offeredIds[0] : null;
 }
 
 /**

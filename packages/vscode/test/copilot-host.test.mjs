@@ -78,6 +78,18 @@ try {
     false,
     'an unusable Copilot connection is not listed, so the count stays honest',
   );
+  // 2026-12-11: a stored connection ALONE is never "connected". Models are the
+  // primary truth, so this host — which can list none — reports the truth.
+  assert.equal(
+    withConn.copilot.connected,
+    false,
+    'a stored Copilot connection without models does not render connected',
+  );
+  assert.equal(
+    withConn.copilot.githubSignedIn,
+    false,
+    'a host with no authentication API reports no GitHub session',
+  );
 
   const runFrom = posts.length;
   configured.receive({ type: 'ask', text: 'Hello from a Copilot connection.' });
@@ -187,7 +199,7 @@ try {
     'the run detail still says which model served it',
   );
 
-  console.log('copilot host: 17 checks passed');
+  console.log('copilot host: 19 checks passed');
 } finally {
   stub.kill();
 }

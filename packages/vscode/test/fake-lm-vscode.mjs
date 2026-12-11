@@ -153,7 +153,9 @@ export const authentication = {
     const mode = shared.authMode ?? 'ok';
     if (mode === 'throw') throw new Error('auth failed');
     if (mode === 'cancel') return undefined;
-    return { id: 'session' };
+    // A real VS Code GitHub session carries read:user / user:email, never a
+    // `copilot` scope; the tests set sessionScopes to model that.
+    return { id: 'session', scopes: shared.sessionScopes ?? [] };
   },
 };
 
