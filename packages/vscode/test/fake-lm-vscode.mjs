@@ -162,7 +162,15 @@ export const extensions = {
     const shared = state();
     const e = shared.extension;
     if (e === undefined || e.present !== true) return undefined;
-    return { id, isActive: e.active === true };
+    return {
+      id,
+      isActive: e.active === true,
+      async activate() {
+        shared.activateCalls = (shared.activateCalls ?? 0) + 1;
+        e.active = true;
+        return {};
+      },
+    };
   },
 };
 

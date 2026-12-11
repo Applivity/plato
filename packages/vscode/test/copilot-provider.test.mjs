@@ -42,6 +42,10 @@ await esbuild.build({
 
 const {
   CopilotProvider,
+  activateCopilotChat,
+  probeCopilotModel,
+  validateCopilotCandidates,
+  copilotValidationKey,
   copilotExtensionState,
   onCopilotModelsChanged,
   openCopilotChat,
@@ -92,17 +96,14 @@ const baseRequest = (over = {}) => ({
       id: 'model-a',
       name: 'Model A',
       family: 'gpt-a',
+      version: '1',
       maxInputTokens: 64000,
       toolCalling: true,
       imageInput: true,
-      usable: true,
-      unusableReason: null,
     },
-    'the capabilities ride along, so the card can refuse a model without tools',
+    'the facts ride along; no heuristic usability flag exists',
   );
   assert.equal(models[1].toolCalling, false);
-  assert.equal(models[1].usable, false);
-  assert.equal(models[1].unusableReason, 'cannot call tools');
 
   resetFake({ models: [] });
   assert.deepEqual(await listCopilotModels(), [], 'signed out is an empty list, not an error');
@@ -313,7 +314,7 @@ console.log('copilot provider: error mapping ok');
         script: [
           {
             kind: 'plainError',
-            message: 'Model fake-model is only available to VS Code core.',
+            message: 'a plain provider failure from the server.',
           },
         ],
       },
@@ -321,7 +322,7 @@ console.log('copilot provider: error mapping ok');
   });
   await assert.rejects(
     new CopilotProvider().completeTurn(baseRequest()),
-    /only available to VS Code core/,
+    /a plain provider failure from the server/,
     'a plain provider error keeps its own sentence',
   );
   console.log('copilot provider: plain error passthrough ok');
@@ -386,6 +387,17 @@ console.log('copilot provider: error mapping ok');
     'it re-lists the models after the sign-in',
   );
 
+  // Activation is part of signing in: one click must be enough.
+  resetFake({ models: [{ id: 'fake-model' }] });
+  globalThis.__lmFake.extension = { present: true, active: false };
+  globalThis.__lmFake.appearAfter = 2;
+  assert.equal(await copilotSignIn({ waitMs: 2_000 }), 'signed-in');
+  assert.equal(
+    globalThis.__lmFake.activateCalls,
+    1,
+    'sign-in activates Copilot Chat before waiting on its models',
+  );
+
   // Copilot's own sign-in command is preferred when the extension is present.
   resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
   globalThis.__lmFake.commands = ['github.copilot.chat.triggerPermissiveSignIn'];
@@ -420,41 +432,84 @@ console.log('copilot provider: error mapping ok');
   console.log('copilot provider: sign-in route ok');
 }
 
-/* ------------------------------------- the auto router is not offered */
+/* ------------------- validation by the platform's own answer */
 
 {
-  resetFake({
-    models: [
-      { id: 'auto', family: 'albatross', capabilities: { supportsToolCalling: true } },
-      { id: 'copilot-utility', capabilities: { supportsToolCalling: true } },
-    ],
-  });
-  const models = await listCopilotModels();
-  assert.equal(models[0].usable, false, 'Copilot auto is not offered for agent runs');
-  assert.equal(models[0].unusableReason, 'cannot continue after a tool result');
-  assert.equal(models[1].usable, true, 'a concrete model is offered');
+  const base = [{ id: 'gpt-4o-mini', version: 'v1', toolCalling: true }];
+  const noProbe = async () => { throw new Error('must not probe'); };
 
-  // If a stored connection still names auto, the refusal is plain and names
-  // the next step — and never a vendor host.
-  resetFake({
-    models: [
-      {
-        id: 'auto',
-        capabilities: { supportsToolCalling: true },
-        script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }],
-      },
-    ],
-  });
-  await assert.rejects(
-    new CopilotProvider().completeTurn(baseRequest({ model: 'copilot:auto' })),
-    (error) => {
-      assert.match(String(error.message), /Auto routing cannot answer a follow-up/);
-      assert.match(String(error.message), /Settings → Providers/);
-      assert.equal(/api\.anthropic\.com/.test(String(error.message)), false);
-      return true;
-    },
+  // A known-good model costs no request.
+  assert.deepEqual(
+    await validateCopilotCandidates({
+      models: base,
+      persistedId: 'gpt-4o-mini',
+      known: { [copilotValidationKey('gpt-4o-mini', 'v1')]: { ok: true } },
+      probe: noProbe,
+    }),
+    { chosen: 'gpt-4o-mini', outcomes: [] },
+    'a model already proven usable is chosen without a request',
   );
-  console.log('copilot provider: auto router excluded and refused plainly');
+
+  // The persisted choice is tried first; a core-only answer advances.
+  const models = [
+    { id: 'luna', version: 'v9', toolCalling: true },
+    { id: 'gpt-4o-mini', version: 'v1', toolCalling: true },
+    { id: 'auto', version: 'a', toolCalling: true },
+  ];
+  const probed = [];
+  const result = await validateCopilotCandidates({
+    models,
+    persistedId: 'luna',
+    known: {},
+    probe: async (id) => {
+      probed.push(id);
+      if (id === 'luna') return { kind: 'not-usable', reason: 'only available to VS Code core' };
+      return { kind: 'ok' };
+    },
+  });
+  assert.deepEqual(probed, ['luna', 'gpt-4o-mini'], 'persisted first, then the next candidate');
+  assert.equal(result.chosen, 'gpt-4o-mini');
+  assert.equal(result.outcomes[0].outcome.reason, 'only available to VS Code core');
+
+  // At most three probes, whatever the list length.
+  const many = Array.from({ length: 6 }, (_, i) => ({ id: 'm' + i, version: 'v', toolCalling: true }));
+  let probes = 0;
+  await validateCopilotCandidates({
+    models: many,
+    persistedId: null,
+    known: {},
+    probe: async () => { probes += 1; return { kind: 'not-usable', reason: 'only available to VS Code core' }; },
+  });
+  assert.equal(probes, 3, 'validation is bounded to three requests');
+
+  // A quota/permission answer brands nothing and stops the probing.
+  let afterQuota = 0;
+  const quota = await validateCopilotCandidates({
+    models: many,
+    persistedId: null,
+    known: {},
+    probe: async () => { afterQuota += 1; return { kind: 'inconclusive', reason: 'Blocked' }; },
+  });
+  assert.equal(afterQuota, 1, 'an inconclusive answer stops, it does not advance');
+  assert.equal(quota.chosen, null);
+  assert.equal(quota.outcomes[0].outcome.kind, 'inconclusive');
+  console.log('copilot provider: bounded, evidence-based validation');
+
+  // The probe maps the platform's answers exactly.
+  resetFake({ models: [{ id: 'luna', version: 'v9', script: [{ kind: 'error', code: 'Unknown', message: 'Model luna is only available to VS Code core.' }] }] });
+  assert.deepEqual(await probeCopilotModel('luna'), {
+    kind: 'not-usable',
+    reason: 'only available to VS Code core',
+  });
+  resetFake({ models: [{ id: 'auto', version: 'a', script: [{ kind: 'plainError', message: 'Auto mode needs a prompt or a command to route a request.' }] }] });
+  assert.deepEqual(await probeCopilotModel('auto'), {
+    kind: 'not-usable',
+    reason: 'cannot continue after a tool result',
+  });
+  resetFake({ models: [{ id: 'x', version: 'v', script: [{ kind: 'error', code: 'Blocked', message: 'quota' }] }] });
+  const quotaOutcome = await probeCopilotModel('x');
+  assert.equal(quotaOutcome.kind, 'inconclusive', 'quota does not brand a model');
+  console.log('copilot provider: probe outcomes');
 }
 
 /* ------------------------------- extension detection, event and chat open */

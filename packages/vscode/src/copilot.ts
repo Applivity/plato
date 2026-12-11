@@ -48,6 +48,8 @@ export interface CopilotModelInfo {
   id: string;
   name: string;
   family: string;
+  /** The model's opaque version; the validation store is keyed with it. */
+  version: string;
   maxInputTokens: number;
   /**
    * True when tools may be offered; a number is the API's maximum tool count.
@@ -55,19 +57,6 @@ export interface CopilotModelInfo {
    */
   toolCalling: boolean | number | null;
   imageInput: boolean | null;
-  /**
-   * 2026-12-11 (Windows): whether Plato can run on this model at all. A model
-   * that cannot call tools, or the Copilot "auto" router (which refuses a
-   * follow-up that carries only a tool result), is not offered.
-   */
-  usable: boolean;
-  /** Why not, in the card's own words; null when usable. */
-  unusableReason: string | null;
-}
-
-/** The Copilot router cannot answer a tool-result-only follow-up. */
-function isAutoRouter(id: string): boolean {
-  return id.toLowerCase() === 'auto';
 }
 
 /** Whether Copilot Chat is installed, and whether it has started in this window. */
@@ -107,6 +96,26 @@ export function onCopilotModelsChanged(
     return undefined;
   }
   return lm.onDidChangeChatModels(listener);
+}
+
+/**
+ * 2026-12-11 (founder, decisive): one sign-in, not two. After the GitHub
+ * session appears, activate the Copilot Chat extension itself — on some builds
+ * the sign-in command does not exist, and a bare GitHub session leaves its
+ * model switchboard empty until its view is opened. This is the supported way
+ * to start an extension; the chat view is only the fallback below.
+ */
+export async function activateCopilotChat(): Promise<boolean> {
+  const api = (vscode as { extensions?: typeof vscode.extensions }).extensions;
+  if (api === undefined || typeof api.getExtension !== 'function') return false;
+  const ext = api.getExtension('GitHub.copilot-chat');
+  if (ext === undefined || typeof ext.activate !== 'function') return false;
+  try {
+    await ext.activate();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Open the Copilot Chat view, whichever of the build's commands exists. */
@@ -151,31 +160,21 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
   const lm = copilotLm();
   if (lm === undefined) return [];
   const models = await lm.selectChatModels({ vendor: 'copilot' });
-  return models.map((model) => {
-    const toolCalling =
+  return models.map((model) => ({
+    id: model.id,
+    name: model.name,
+    family: model.family,
+    version: model.version,
+    maxInputTokens: model.maxInputTokens,
+    toolCalling:
       model.capabilities?.supportsToolCalling === undefined
         ? null
-        : model.capabilities.supportsToolCalling;
-    const imageInput =
+        : model.capabilities.supportsToolCalling,
+    imageInput:
       model.capabilities?.supportsImageToText === undefined
         ? null
-        : model.capabilities.supportsImageToText;
-    const usable = toolCalling !== false && !isAutoRouter(model.id);
-    return {
-      id: model.id,
-      name: model.name,
-      family: model.family,
-      maxInputTokens: model.maxInputTokens,
-      toolCalling,
-      imageInput,
-      usable,
-      unusableReason: usable
-        ? null
-        : toolCalling === false
-          ? 'cannot call tools'
-          : 'cannot continue after a tool result',
-    };
-  });
+        : model.capabilities.supportsImageToText,
+  }));
 }
 
 /**
@@ -234,8 +233,10 @@ export async function copilotSignIn(
   // The models register a moment after the account lands (and the person may
   // be in the browser). Saying "signed in" while the card still reads signed
   // out was the wrong answer; the wait ends in an honest result either way.
+  await activateCopilotChat();
   const waitMs = options.waitMs ?? 60_000;
   const until = Date.now() + waitMs;
+  let openedChat = false;
   for (;;) {
     try {
       if ((await listCopilotModels()).length > 0) return 'signed-in';
@@ -243,6 +244,12 @@ export async function copilotSignIn(
       // Ask again on the next tick.
     }
     if (Date.now() >= until) return 'no-models';
+    // Fallback only: if activation alone did not wake Copilot within ~10 s,
+    // open its view once. The normal path never needs this.
+    if (!openedChat && Date.now() > until - waitMs + 10_000) {
+      openedChat = true;
+      await openCopilotChat();
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
@@ -307,6 +314,136 @@ export async function recheckCopilot(
     if (Date.now() >= until) return 'no-models';
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
+}
+
+/** What one validation request proved about a model (2026-12-11). */
+export type CopilotProbeOutcome =
+  | { kind: 'ok' }
+  | { kind: 'not-usable'; reason: string }
+  | { kind: 'inconclusive'; reason: string };
+
+/** The platform's own sentences that mean "this model cannot serve a run". */
+const NOT_USABLE_PATTERNS: { match: RegExp; reason: string }[] = [
+  {
+    match: /only available to VS Code core/i,
+    reason: 'only available to VS Code core',
+  },
+  {
+    match: /Auto mode needs a prompt or a command/i,
+    reason: 'cannot continue after a tool result',
+  },
+];
+
+/** The platform sentence a refusal matched, or null (2026-12-11). */
+export function copilotRefusalReason(message: string): string | null {
+  for (const pattern of NOT_USABLE_PATTERNS) {
+    if (pattern.match.test(message)) return pattern.reason;
+  }
+  return null;
+}
+
+/** The store is per model id AND version: Copilot changes both between builds. */
+export function copilotValidationKey(id: string, version: string): string {
+  return id + '@' + version;
+}
+
+export interface CopilotValidationRecord {
+  ok: boolean;
+  reason?: string;
+}
+
+/** One tiny request to the model Plato would actually use. No list-wide probes. */
+export async function probeCopilotModel(id: string): Promise<CopilotProbeOutcome> {
+  const lm = copilotLm();
+  if (lm === undefined) return { kind: 'inconclusive', reason: 'no Language Model API' };
+  let models: readonly vscode.LanguageModelChat[] = [];
+  try {
+    models = await lm.selectChatModels({ vendor: 'copilot' });
+  } catch {
+    return { kind: 'inconclusive', reason: 'model list unavailable' };
+  }
+  const model = models.find((m) => m.id === id);
+  if (model === undefined) return { kind: 'inconclusive', reason: 'model not found' };
+  try {
+    const response = await model.sendRequest(
+      [vscode.LanguageModelChatMessage.User('Reply with OK.')],
+      {
+        justification:
+          "Plato sends this chat's messages to the GitHub Copilot models you select. Your Copilot plan and its limits apply.",
+      },
+    );
+    for await (const _part of response.stream) {
+      // One request is the point; the text does not matter.
+    }
+    return { kind: 'ok' };
+  } catch (error) {
+    const code =
+      typeof (error as { code?: unknown }).code === 'string'
+        ? String((error as { code?: unknown }).code)
+        : '';
+    // Quota/permission say something about the account or the moment, never
+    // about the model; those must not brand it.
+    if (code === 'Blocked' || code === 'NoPermissions') {
+      return { kind: 'inconclusive', reason: code };
+    }
+    const raw = error instanceof Error ? error.message : '';
+    for (const pattern of NOT_USABLE_PATTERNS) {
+      if (pattern.match.test(raw)) {
+        return { kind: 'not-usable', reason: pattern.reason };
+      }
+    }
+    return { kind: 'inconclusive', reason: raw || 'unknown error' };
+  }
+}
+
+/**
+ * Validate the model Plato would use, in order: the persisted choice first,
+ * then the rest, bounded by maxProbes (3). Already-proven models cost nothing.
+ * A model we have not tried stays selectable; only the platform's own answer
+ * marks one not usable.
+ */
+export async function validateCopilotCandidates(options: {
+  models: CopilotModelInfo[];
+  persistedId: string | null;
+  known: Record<string, CopilotValidationRecord | undefined>;
+  probe: (id: string) => Promise<CopilotProbeOutcome>;
+  maxProbes?: number;
+}): Promise<{
+  chosen: string | null;
+  outcomes: { id: string; version: string; outcome: CopilotProbeOutcome }[];
+}> {
+  const maxProbes = options.maxProbes ?? 3;
+  const candidates: CopilotModelInfo[] = [];
+  if (options.persistedId !== null) {
+    const persisted = options.models.find((m) => m.id === options.persistedId);
+    if (persisted !== undefined) candidates.push(persisted);
+  }
+  for (const model of options.models) {
+    if (!candidates.some((c) => c.id === model.id)) candidates.push(model);
+  }
+  const outcomes: { id: string; version: string; outcome: CopilotProbeOutcome }[] = [];
+  let probes = 0;
+  let chosen: string | null = null;
+  for (const model of candidates) {
+    const key = copilotValidationKey(model.id, model.version);
+    const known = options.known[key];
+    if (known !== undefined && known.ok === false) continue;
+    if (known !== undefined && known.ok) {
+      chosen = model.id;
+      break;
+    }
+    if (probes >= maxProbes) break;
+    probes += 1;
+    const outcome = await options.probe(model.id);
+    outcomes.push({ id: model.id, version: model.version, outcome });
+    if (outcome.kind === 'ok') {
+      chosen = model.id;
+      break;
+    }
+    if (outcome.kind === 'inconclusive') break;
+    // not-usable: advance to the next candidate.
+  }
+  return { chosen, outcomes };
 }
 
 /** The code and a plain sentence for a refused LM request. */
@@ -621,6 +758,11 @@ export class CopilotProvider implements ChatProvider {
         throw cancelled;
       }
       const raw = error instanceof Error ? error.message : '';
+      if (/only available to VS Code core/i.test(raw)) {
+        throw new Error(
+          'GitHub Copilot reserves this model for VS Code itself, so Plato cannot run on it. Choose a different Copilot model in Settings → Providers.',
+        );
+      }
       if (/Auto mode needs a prompt or a command/i.test(raw)) {
         // 2026-12-11 (Windows): measured. "auto" routes only a prompt or a
         // command; Plato's second turn carries only the tool result.

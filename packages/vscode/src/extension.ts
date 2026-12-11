@@ -13,6 +13,11 @@ import {
   copilotExtensionState,
   onCopilotModelsChanged,
   openCopilotChat,
+  probeCopilotModel,
+  validateCopilotCandidates,
+  copilotValidationKey,
+  copilotRefusalReason,
+  type CopilotValidationRecord,
 } from './copilot';
 import {
   runAgentLoop,
@@ -2174,6 +2179,9 @@ class ChatHost {
     const modelsChanged = onCopilotModelsChanged(() => {
       this.copilotWaiting = false;
       void (async () => {
+        // Step 5 (2026-12-11): a model that becomes internal after an update
+        // is caught here, once and cheaply, for the choice Plato would use.
+        await this.validateCopilotModels();
         await this.syncCopilotConnection();
         void this.sendSettings();
       })();
@@ -6413,6 +6421,7 @@ class ChatHost {
     const githubSignedIn = await copilotSessionPresent();
     try {
       const models = await listCopilotModels();
+      const evidence = this.copilotEvidence(models);
       return {
         experimental: true,
         hostAvailable: true,
@@ -6421,20 +6430,13 @@ class ChatHost {
         connected,
         waiting: this.copilotWaiting,
         extension: copilotExtensionState(),
-        models: models
-          .filter((m) => m.usable)
-          .map((m) => ({
-            id: m.id,
-            name: m.name,
-            family: m.family,
-            maxInputTokens: m.maxInputTokens,
-          })),
-        excluded: models
-          .filter((m) => !m.usable)
-          .map((m) => ({
-            id: m.id,
-            reason: m.unusableReason ?? 'not usable for agent runs',
-          })),
+        models: evidence.offered.map((m) => ({
+          id: m.id,
+          name: m.name,
+          family: m.family,
+          maxInputTokens: m.maxInputTokens,
+        })),
+        excluded: evidence.excluded,
       };
     } catch {
       return {
@@ -6922,6 +6924,104 @@ class ChatHost {
     }
   }
 
+  /**
+   * What the platform itself proved about Copilot models, keyed id@version
+   * (2026-12-11, founder's rule: no name heuristics, no list-wide probes).
+   */
+  private copilotKnown(): Record<string, CopilotValidationRecord> {
+    return this.ctx.globalState.get<Record<string, CopilotValidationRecord>>(
+      'plato.copilot.validation',
+      {},
+    );
+  }
+
+  private async saveCopilotKnown(
+    next: Record<string, CopilotValidationRecord>,
+  ): Promise<void> {
+    await this.ctx.globalState.update('plato.copilot.validation', next);
+  }
+
+  /**
+   * Split the list into offered and not-offered models using EVIDENCE only:
+   * a capability the API advertises (tool calling) or a refusal the platform
+   * returned for this exact id@version. Everything else stays offered.
+   */
+  private copilotEvidence(models: Awaited<ReturnType<typeof listCopilotModels>>): {
+    offered: typeof models;
+    excluded: { id: string; reason: string }[];
+  } {
+    const known = this.copilotKnown();
+    const offered: typeof models = [];
+    const excluded: { id: string; reason: string }[] = [];
+    for (const model of models) {
+      if (model.toolCalling === false) {
+        excluded.push({ id: model.id, reason: 'cannot call tools' });
+        continue;
+      }
+      const record = known[copilotValidationKey(model.id, model.version)];
+      if (record !== undefined && record.ok === false) {
+        excluded.push({ id: model.id, reason: record.reason ?? 'not usable' });
+        continue;
+      }
+      offered.push(model);
+    }
+    return { offered, excluded };
+  }
+
+  /**
+   * Validate the model Plato would actually use (persisted choice first), at
+   * most three tiny requests per run of this, and remember what the platform
+   * said per id@version. Quota/permission answers brand nothing. If the stored
+   * choice is proven unusable, the default moves to the first model that
+   * worked so a broken model is never what a new run picks.
+   */
+  private async validateCopilotModels(): Promise<void> {
+    if (copilotLm() === undefined) return;
+    let models: Awaited<ReturnType<typeof listCopilotModels>>;
+    try {
+      models = await listCopilotModels();
+    } catch {
+      return;
+    }
+    models = models.filter((m) => m.toolCalling !== false);
+    if (models.length === 0) return;
+    const parts = splitModelRef(this.effectiveModel());
+    const persistedId =
+      parts !== null && parts.connectionId === 'copilot' ? parts.model : null;
+    const known = this.copilotKnown();
+    const result = await validateCopilotCandidates({
+      models,
+      persistedId,
+      known,
+      probe: (id) => probeCopilotModel(id),
+    });
+    if (result.outcomes.length > 0) {
+      const next = { ...known };
+      for (const o of result.outcomes) {
+        const key = copilotValidationKey(o.id, o.version);
+        if (o.outcome.kind === 'ok') next[key] = { ok: true };
+        else if (o.outcome.kind === 'not-usable') {
+          next[key] = { ok: false, reason: o.outcome.reason };
+        }
+        // inconclusive leaves no record: the model is not proven bad.
+      }
+      await this.saveCopilotKnown(next);
+    }
+    // A stored Copilot choice proven unusable must not stay selected.
+    if (persistedId !== null && result.chosen !== null && result.chosen !== persistedId) {
+      const persisted = models.find((m) => m.id === persistedId);
+      const record =
+        persisted === undefined
+          ? undefined
+          : this.copilotKnown()[copilotValidationKey(persisted.id, persisted.version)];
+      if (record !== undefined && record.ok === false) {
+        await vscode.workspace
+          .getConfiguration('plato')
+          .update('model', 'copilot:' + result.chosen, vscode.ConfigurationTarget.Global);
+      }
+    }
+  }
+
   private async syncCopilotConnection(): Promise<boolean> {
     if (copilotLm() === undefined) return false;
     let models: Awaited<ReturnType<typeof listCopilotModels>>;
@@ -6930,7 +7030,7 @@ class ChatHost {
     } catch {
       return false;
     }
-    const usable = models.filter((m) => m.usable);
+    const usable = this.copilotEvidence(models).offered;
     if (usable.length === 0) return false;
     const ids = usable.map((m) => m.id);
     const user = rawUserConnections();
@@ -6980,7 +7080,10 @@ class ChatHost {
     void this.sendSettings();
     try {
       const outcome = await recheckCopilot({ waitMs: 30_000, intervalMs: 2_000 });
-      if (outcome === 'ready') await this.syncCopilotConnection();
+      if (outcome === 'ready') {
+        await this.validateCopilotModels();
+        await this.syncCopilotConnection();
+      }
     } finally {
       this.copilotWaiting = false;
       void this.sendSettings();
@@ -7008,6 +7111,7 @@ class ChatHost {
       );
       return;
     }
+    await this.validateCopilotModels();
     await this.syncCopilotConnection();
     void this.sendSettings('GitHub Copilot is ready.');
   }
@@ -7060,6 +7164,7 @@ class ChatHost {
       );
       return;
     }
+    await this.validateCopilotModels();
     await this.syncCopilotConnection();
     void this.sendSettings('Signed in to GitHub \u2014 GitHub Copilot is ready.');
   }
@@ -9664,6 +9769,26 @@ class ChatHost {
           ? describeError(e)
           : `Sent to ${wentTo} for model "${parts?.model ?? ref}".\n` +
             describeError(e);
+      // 2026-12-11: the platform just told us this model cannot serve a run.
+      // Record it per id@version so it is not offered again, and re-post.
+      if (conn.kind === 'copilot') {
+        const reason = copilotRefusalReason(describeError(e));
+        const modelId = parts?.model;
+        if (reason !== null && modelId !== undefined) {
+          void (async () => {
+            const models = await listCopilotModels().catch(() => []);
+            const model = models.find((m) => m.id === modelId);
+            if (model === undefined) return;
+            const known = this.copilotKnown();
+            known[copilotValidationKey(model.id, model.version)] = {
+              ok: false,
+              reason,
+            };
+            await this.saveCopilotKnown(known);
+            void this.sendSettings();
+          })();
+        }
+      }
       this.send('error', text);
       this.push({ k: 'msg', cls: 'bot', who: 'Error', text });
     } finally {
