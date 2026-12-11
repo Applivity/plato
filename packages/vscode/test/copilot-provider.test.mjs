@@ -579,7 +579,7 @@ console.log('copilot provider: error mapping ok');
   globalThis.__lmFake.sessionScopes = ['read:user', 'user:email'];
   assert.deepEqual(
     await copilotGithubSession(),
-    { present: true, scopes: ['read:user', 'user:email'] },
+    { state: 'present', scopes: ['read:user', 'user:email'] },
     'the session is found with no scope request, and its real scopes are read',
   );
   assert.deepEqual(
@@ -590,6 +590,21 @@ console.log('copilot provider: error mapping ok');
   assert.equal(await copilotSessionPresent(), true, 'a session is seen');
   globalThis.__lmFake.authMode = 'cancel';
   assert.equal(await copilotSessionPresent(), false, 'no session is reported as absent');
+  assert.equal(
+    (await copilotGithubSession()).state,
+    'absent',
+    'a missing session is ABSENT, which the card may call signed out',
+  );
+  // 2026-12-11 (second round): a failed lookup is UNKNOWN. It must never make
+  // the card say "signed out" over a Copilot that serves models.
+  resetFake({ models: [{ id: 'fake-model' }] });
+  globalThis.__lmFake.authMode = 'throw';
+  assert.equal(
+    (await copilotGithubSession()).state,
+    'unknown',
+    'a failed lookup is unknown, not absent',
+  );
+  assert.equal(await copilotSessionPresent(), false, 'and is not "present" either');
 
   resetFake({ models: [{ id: 'fake-model', script: [{ kind: 'text', text: 'OK' }] }] });
   globalThis.__lmFake.commands = [

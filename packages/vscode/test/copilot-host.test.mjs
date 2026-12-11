@@ -41,6 +41,11 @@ try {
   );
   assert.equal(payload.copilot.experimental, true, 'the payload carries the Experimental label');
   assert.equal(payload.copilot.hostAvailable, false, 'the shim has no vscode.lm');
+  assert.equal(
+    payload.copilot.status,
+    'signed-out',
+    'the derived status is the only state the page renders',
+  );
   assert.equal(payload.copilot.connected, false);
   assert.equal(payload.copilot.waiting, false, 'no poll is in flight in a quiet host');
   assert.deepEqual(
@@ -84,6 +89,11 @@ try {
     withConn.copilot.connected,
     false,
     'a stored Copilot connection without models does not render connected',
+  );
+  assert.equal(
+    withConn.copilot.status,
+    'signed-out',
+    'the derived status says signed out, not a contradictory pair',
   );
   assert.equal(
     withConn.copilot.githubSignedIn,
@@ -199,7 +209,7 @@ try {
     'the run detail still says which model served it',
   );
 
-  console.log('copilot host: 19 checks passed');
+  console.log('copilot host: 21 checks passed');
 } finally {
   stub.kill();
 }

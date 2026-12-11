@@ -47,9 +47,19 @@ assert.ok(
 
 const card = script.slice(cardAt, script.indexOf('sec1Body.appendChild(card);', cardAt) + 40);
 assert.match(card, /cop\.hostAvailable/, 'the block appears only where the host has vscode.lm');
+// 2026-12-11 (second round): the host derives ONE status and the page renders
+// only that. The page must never combine the session boolean with the model
+// booleans itself — that combination drew a Connected chip over a "not signed
+// in" sentence.
+assert.match(card, /const status = cop\.status;/, 'the card renders the host-derived status');
+assert.equal(
+  /cop\.githubSignedIn|\bcop\.signedIn\b/.test(card),
+  false,
+  'no boolean re-derivation in the page: one status, one truth',
+);
 
 // Signed out on GitHub: the state, plainly, and one real action.
-const signedOutAt = card.indexOf('if (!cop.githubSignedIn) {');
+const signedOutAt = card.indexOf("if (status === 'signed-out') {");
 const signedOut = card.slice(signedOutAt, card.indexOf('} else if', signedOutAt));
 assert.match(
   signedOut,
@@ -69,7 +79,7 @@ assert.equal(
 );
 
 // Signed in to GitHub, no Copilot models YET (2026-12-11): not "signed out".
-const noModelsAt = card.indexOf('} else if (!cop.signedIn) {');
+const noModelsAt = card.indexOf("} else if (status === 'not-started') {");
 // The branch contains its own if/else, so the next "} else {" belongs to the
 // inner wait; the ready sentence is the reliable end of the timed-out branch.
 const noModels = card.slice(noModelsAt, card.indexOf("'Ready — using", noModelsAt));
@@ -175,11 +185,11 @@ assert.match(
   'it says plainly that the signed-in plan is in use',
 );
 
-// The chip may never say Connected over a missing sign-in.
+// The chip follows the derived status; Connected needs a stored connection.
 assert.match(
   card,
-  /cop\.signedIn && cop\.connected\s*\? 'Connected'/,
-  'Connected is claimed only when models and a connection both exist',
+  /status === 'ready'\s*\?\s*\(cop\.connected \? 'Connected' : 'Ready'\)/,
+  'Connected is claimed only in the ready state, and only with a connection',
 );
 assert.match(card, /'Signed out';/, 'and the last word is the truth about the sign-in');
 assert.equal(

@@ -4085,15 +4085,15 @@ export function chatHtml(
       const r1 = el('div', 'row1');
       r1.appendChild(el('span', 'cid', 'GitHub Copilot'));
       r1.appendChild(el('span', 'ckind', 'Experimental'));
-      // The chip follows the strongest TRUE fact, and "not signed in" wins
-      // over a stored connection: the founder saw "Connected" above "You are
-      // not signed in", which cannot both be the state (2026-12-11).
+      // The host derives ONE status and the card renders only that
+      // (2026-12-11, second round). Combining three booleans here drew a
+      // Connected chip over a "not signed in" sentence when Copilot served
+      // models but the silent session lookup said otherwise.
+      const status = cop.status;
       const chipState =
-        cop.signedIn && cop.connected
-          ? 'Connected'
-          : cop.signedIn
-            ? 'Ready'
-            : cop.githubSignedIn ? 'Signed in' : 'Signed out';
+        status === 'ready'
+          ? (cop.connected ? 'Connected' : 'Ready')
+          : status === 'not-started' ? 'Signed in' : 'Signed out';
       // Connected/Ready are good (green); Signed in is a normal wait (amber);
       // only Signed out is the miss tone (red).
       const statClass =
@@ -4107,7 +4107,7 @@ export function chatHtml(
       r1.appendChild(stat);
       card.appendChild(r1);
 
-      if (!cop.githubSignedIn) {
+      if (status === 'signed-out') {
         // The state, plainly, and the action that changes it.
         card.appendChild(el('div', 'note',
           'You are not signed in to GitHub Copilot in this window.'));
@@ -4116,7 +4116,7 @@ export function chatHtml(
           vsapi.postMessage({ type: 'settings-copilot-signin' });
         }, 'primary'));
         card.appendChild(crow);
-      } else if (!cop.signedIn) {
+      } else if (status === 'not-started') {
         // 2026-12-11: the browser sign-in can land before Copilot lists a
         // model. While the host is polling, this is a normal wait, not a dead
         // end: one sentence, no buttons, and it heals itself.

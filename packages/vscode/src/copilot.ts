@@ -183,23 +183,29 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
  * and never `copilot`: asking for `['copilot']` matched nothing, so a
  * signed-in window read as signed out while the stored connection said
  * connected. The real scopes are logged once for the record.
+ *
+ * `state` separates "no session" from "the lookup itself failed": a failed
+ * lookup must never be reported as signed out (2026-12-11, second round).
  */
-let scopesLogged = false;
-export async function copilotGithubSession(): Promise<{
-  present: boolean;
+export type CopilotSessionLookup = {
+  state: 'present' | 'absent' | 'unknown';
   scopes: readonly string[];
-}> {
+};
+
+let scopesLogged = false;
+export async function copilotGithubSession(): Promise<CopilotSessionLookup> {
   const auth = (vscode as { authentication?: typeof vscode.authentication })
     .authentication;
   if (auth === undefined || typeof auth.getSession !== 'function') {
-    return { present: false, scopes: [] };
+    // No authentication API at all: nothing can sign in here.
+    return { state: 'absent', scopes: [] };
   }
   try {
     const session = await auth.getSession('github', [], {
       createIfNone: false,
       silent: true,
     });
-    if (session === undefined) return { present: false, scopes: [] };
+    if (session === undefined) return { state: 'absent', scopes: [] };
     const scopes = Array.isArray(session.scopes) ? session.scopes : [];
     if (!scopesLogged) {
       scopesLogged = true;
@@ -207,19 +213,19 @@ export async function copilotGithubSession(): Promise<{
         '[plato] GitHub session scopes: ' + (scopes.join(' ') || '(none)'),
       );
     }
-    return { present: true, scopes };
+    return { state: 'present', scopes };
   } catch {
-    return { present: false, scopes: [] };
+    return { state: 'unknown', scopes: [] };
   }
 }
 
 /**
- * Is there a GitHub session in this window, silently? This is the card's
- * distinction between "not signed in" and "signed in but Copilot has not
- * listed its models yet" (2026-12-11). It never prompts.
+ * Is there a GitHub session in this window, silently? It never prompts. A
+ * failed lookup is NOT "no session" — callers that need that distinction use
+ * `copilotGithubSession` directly.
  */
 export async function copilotSessionPresent(): Promise<boolean> {
-  return (await copilotGithubSession()).present;
+  return (await copilotGithubSession()).state === 'present';
 }
 
 /**
@@ -261,8 +267,9 @@ export async function copilotSignIn(
   const ready = await waitForCopilotModels({ waitMs: options.waitMs ?? 60_000 });
   if (ready === 'ready') return 'signed-in';
   if (ready === 'unavailable') return 'unavailable';
-  // No session after the flow: the person dismissed the browser page.
-  if (!(await copilotSessionPresent())) return 'cancelled';
+  // No session after the flow: the person dismissed the browser page. An
+  // unknown lookup claims nothing either way.
+  if ((await copilotGithubSession()).state === 'absent') return 'cancelled';
   return 'no-models';
 }
 

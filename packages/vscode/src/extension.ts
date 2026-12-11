@@ -8,7 +8,7 @@ import {
   listCopilotModels,
   copilotLm,
   copilotSignIn,
-  copilotSessionPresent,
+  copilotGithubSession,
   copilotSelectionReset,
   recheckCopilot,
   waitForCopilotModels,
@@ -6399,6 +6399,13 @@ class ChatHost {
   private async copilotSettingsState(): Promise<{
     experimental: true;
     hostAvailable: boolean;
+    /**
+     * The ONE derived state the page renders (2026-12-11, second round). The
+     * page used to combine three booleans itself and could draw a Connected
+     * chip over a "not signed in" sentence; models decide, and the session
+     * only separates "signed in, not started" from "signed out".
+     */
+    status: 'ready' | 'not-started' | 'signed-out';
     githubSignedIn: boolean;
     signedIn: boolean;
     connected: boolean;
@@ -6412,6 +6419,7 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: false,
+        status: 'signed-out',
         githubSignedIn: false,
         signedIn: false,
         // A stored connection alone is never "connected" (2026-12-11): this
@@ -6423,18 +6431,24 @@ class ChatHost {
         excluded: [],
       };
     }
-    // 2026-12-11: "signed in" and "models exist" are different facts. The
-    // browser sign-in can land while Copilot has not listed a model yet, and
-    // calling that "not signed in" was a lie the founder hit. The session is
-    // asked with NO scope request: the GitHub session never carries `copilot`.
-    const githubSignedIn = await copilotSessionPresent();
+    // 2026-12-11: models are the primary truth. The session is read silently,
+    // with no scope request, only to tell "signed in, not started" from
+    // "signed out" — and a failed lookup is UNKNOWN, which is never signed out.
+    const session = await copilotGithubSession();
     try {
       const models = await listCopilotModels();
       const evidence = this.copilotEvidence(models);
+      const status =
+        models.length > 0
+          ? 'ready'
+          : session.state === 'absent'
+            ? 'signed-out'
+            : 'not-started';
       return {
         experimental: true,
         hostAvailable: true,
-        githubSignedIn,
+        status,
+        githubSignedIn: session.state === 'present',
         signedIn: models.length > 0,
         // Models are the primary truth: a stored connection counts as
         // connected only while Copilot actually offers a model in this window.
@@ -6453,7 +6467,8 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
-        githubSignedIn,
+        status: session.state === 'absent' ? 'signed-out' : 'not-started',
+        githubSignedIn: session.state === 'present',
         signedIn: false,
         connected: false,
         waiting: this.copilotWaiting,
@@ -6930,8 +6945,9 @@ class ChatHost {
   private async onGithubSessionChange(): Promise<void> {
     if (copilotLm() === undefined) return;
     // Signed OUT: the stored Copilot connection cannot be used, so it goes.
-    // One truth per state — no "connected" count over a missing session.
-    if (!(await copilotSessionPresent())) {
+    // One truth per state — no "connected" count over a missing session. An
+    // UNKNOWN lookup removes nothing: a failed read is not a sign-out.
+    if ((await copilotGithubSession()).state === 'absent') {
       await this.removeCopilotConnection();
       void this.sendSettings();
       return;
