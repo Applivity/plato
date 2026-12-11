@@ -281,11 +281,41 @@ SHA-256
   research sessions, so no account-ban or token-revocation case was confirmed
   against any vendor. The absence of a documented crackdown is not permission.
 
+## VS and CLI variants: the 2026-12-11 answer
+
+**CLI: no-go.** Every documented Copilot CLI surface runs Copilot's own agent:
+`-p` and piped prompts, `--acp` (Agent Client Protocol, public preview),
+`--server` and `--headless` SDK sessions, and the container server. The only
+raw-ish channel is MCP sampling, which is deprecated in the protocol,
+server-initiated and permission-gated. The licence permits driving the CLI
+(`@github/copilot` 1.0.124, custom licence; `@github/copilot-sdk` 1.0.34, MIT),
+so permission was never the blocker — the missing completion surface is. The
+CLI stays on API keys.
+
+**Visual Studio: possible, but unsupported and unproven.** An undocumented
+Copilot brokered service exists in the installed IDE:
+`Microsoft.VisualStudio.Copilot` version 0.3, audience `0x10000003`
+(PublicSdk | Local), with `ICopilotService` and `ICopilotSession`
+(`SendRequestAsync`, `GetModelsAsync`), present in both Visual Studio 2026
+18.11 and Visual Studio 2022 17.14. Verified statically on DESKTOP-318OGGK on
+2026-12-11 (assembly SHA-256 `1F036990…DF3612`; pkgdef lines 67 and 69; XML
+lines 8284 and 8485). Nobody has called it from a third party, there is no
+NuGet package and no support statement, a build would reference the
+install-path assembly, and the contracts licence is pre-release. This corrects
+the earlier "no comparable public model API found", which was too strong.
+
+**Decision pending with the founder.** Fund a short prototype that asks the
+service for a model list and one reply before any adapter work is planned.
+
+**The standing rule is unchanged.** Plato must stay the agent; nothing here
+borrows a vendor login.
+
 ## Sources
 
 Research briefs, kept outside this repository for their working detail:
-`plato-artifacts/UI-RND-20261210-subscriptions.md` and
-`plato-artifacts/UI-RND-20261211-hermes-copilot.md`.
+`plato-artifacts/UI-RND-20261210-subscriptions.md`,
+`plato-artifacts/UI-RND-20261211-hermes-copilot.md` and
+`plato-artifacts/RND-copilot-vs-cli-20261211.md`.
 
 Primary pages, all fetched 2026-12-10 or 2026-12-11:
 
