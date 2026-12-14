@@ -757,6 +757,206 @@ console.log('copilot provider: error mapping ok');
   console.log('copilot provider: short reasons ok');
 }
 
+/* ------------------------------ live tool callback (VS shim, 2026-12-14) */
+
+{
+  const parameters = {
+    type: 'object',
+    properties: { n: { type: 'number' } },
+    required: ['n'],
+  };
+  const tools = [{ name: 'calc', description: 'Double a number.', parameters }];
+  const shared = resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        capabilities: { supportsToolCalling: true },
+        script: [
+          { kind: 'toolCall', callId: 'call-live', name: 'calc', input: { n: 7 } },
+          { kind: 'liveInvoke', name: 'calc', input: { n: 7 } },
+          { kind: 'text', text: 'pong:7' },
+        ],
+      },
+    ],
+  });
+  assert.equal(
+    new CopilotProvider('vs').midTurnTools,
+    true,
+    'the Visual Studio host opts into mid-turn tools',
+  );
+  assert.equal(
+    new CopilotProvider().midTurnTools,
+    false,
+    'VS Code keeps the ordinary post-turn tool path',
+  );
+  const invoked = [];
+  const response = await new CopilotProvider('vs').completeTurn(
+    baseRequest({
+      tools,
+      invokeTool: async (name, args) => {
+        invoked.push({ name, args });
+        return { ok: true, output: 'pong:' + args.n };
+      },
+    }),
+  );
+  assert.equal(
+    typeof shared.requests[0].options.__platoInvokeTool,
+    'function',
+    'the live callback rides in the sendRequest options',
+  );
+  assert.deepEqual(
+    invoked,
+    [{ name: 'calc', args: { n: 7 } }],
+    'the host called the callback with the tool name and args',
+  );
+  assert.deepEqual(
+    shared.liveResults,
+    [{ ok: true, output: 'pong:7' }],
+    'and received {ok, output} unchanged',
+  );
+  assert.deepEqual(
+    response.content,
+    [{ type: 'text', text: 'pong:7' }],
+    'a call the live callback handled is not returned as a tool_use block',
+  );
+  assert.equal(
+    response.stopReason,
+    'stop',
+    'so the loop does not execute the tool a second time',
+  );
+
+  // A host that ignores the non-standard option (real VS Code) never invokes
+  // the callback, so its tool_use block is returned exactly as before.
+  const ignored = resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        capabilities: { supportsToolCalling: true },
+        script: [
+          { kind: 'toolCall', callId: 'call-1', name: 'calc', input: { n: 7 } },
+        ],
+      },
+    ],
+  });
+  const unchanged = await new CopilotProvider().completeTurn(
+    baseRequest({
+      tools,
+      invokeTool: async () => ({ ok: true, output: 'pong:7' }),
+    }),
+  );
+  assert.equal(
+    typeof ignored.requests[0].options.__platoInvokeTool,
+    'function',
+    'the option is still offered to a host that ignores it',
+  );
+  assert.deepEqual(
+    unchanged.content,
+    [{ type: 'tool_use', id: 'call-1', name: 'calc', input: { n: 7 } }],
+    'an ignored callback leaves the VS Code tool_use path unchanged',
+  );
+  assert.equal(unchanged.stopReason, 'tool_use');
+  console.log('copilot provider: live tool callback ok');
+}
+
+/* --------------------- absent metadata and silent cancel (VS, 2026-12-14) */
+
+{
+  resetFake({
+    models: [
+      {
+        id: 'no-meta',
+        omitVersion: true,
+        omitMaxInputTokens: true,
+        omitCountTokens: true,
+        script: [{ kind: 'text', text: 'OK' }],
+      },
+    ],
+  });
+  const list = await listCopilotModels();
+  assert.equal(list[0].version, '0', 'an absent model version gets a stable key');
+  assert.equal(list[0].maxInputTokens, 0, 'an absent context window is zero, not undefined');
+  const response = await new CopilotProvider('vs').completeTurn(
+    baseRequest({ model: 'copilot:no-meta' }),
+  );
+  assert.ok(
+    response.usage.inputTokens > 0,
+    'without countTokens the input estimate falls back to characters/4',
+  );
+
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [{ kind: 'emptyOnCancel' }],
+      },
+    ],
+  });
+  const controller = new AbortController();
+  const pending = new CopilotProvider('vs').completeTurn(
+    baseRequest({ signal: controller.signal }),
+  );
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, (error) => {
+    assert.equal(
+      error.name,
+      'AbortError',
+      'Success with no parts on an aborted token is a cancel, not an empty answer',
+    );
+    return true;
+  });
+  console.log('copilot provider: absent metadata and silent cancel ok');
+}
+
+/* --------------------------------------- Visual Studio host wording */
+
+{
+  assert.equal(
+    copilotShortReason(
+      'Model x is only available to VS Code core.',
+      'vs',
+    ),
+    'Reserved by Visual Studio for its own use',
+    'the mapped label names Visual Studio in the VS host',
+  );
+  assert.match(
+    refusalSentence('NoPermissions', 'vs'),
+    /when Visual Studio asks/,
+    'the permission sentence names Visual Studio',
+  );
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [{ kind: 'plainError', message: 'Model x is only available to VS Code core.' }],
+      },
+    ],
+  });
+  await assert.rejects(
+    new CopilotProvider('vs').completeTurn(baseRequest()),
+    /reserves this model for Visual Studio itself/,
+    'the core-only refusal names Visual Studio',
+  );
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [
+          {
+            kind: 'plainError',
+            message: 'Auto mode needs a prompt or a command to route a request.',
+          },
+        ],
+      },
+    ],
+  });
+  await assert.rejects(
+    new CopilotProvider('vs').completeTurn(baseRequest()),
+    /Auto routing in Visual Studio cannot answer/,
+    'the Auto-mode refusal names Visual Studio in the VS host',
+  );
+  console.log('copilot provider: Visual Studio wording ok');
+}
+
 /* ------------------------------------------------------ signed out and probe */
 
 {

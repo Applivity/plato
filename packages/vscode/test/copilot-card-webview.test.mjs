@@ -300,6 +300,40 @@ assert.match(
   'and it says the one-time consent dialog is coming, so it is not a surprise',
 );
 
+// Visual Studio (2026-12-14): the host sends cop.host === 'vs'. The probe
+// showed no consent dialog and VS has no known sign-in route, window reload,
+// browser-window flow or Copilot Chat extension state; the page omits them.
+assert.match(
+  card,
+  /const vs = cop\.host === 'vs';/,
+  'the card reads the host flag from the payload',
+);
+assert.match(
+  card,
+  /if \(!vs\) \{\s*const crow = el\('div', 'crow'\);\s*crow\.appendChild\(sbtn\('Sign in with GitHub'/,
+  'VS omits the Sign in button that has no known route',
+);
+assert.match(
+  card,
+  /!vs && cop\.extension && cop\.extension\.present && !cop\.extension\.active/,
+  'VS omits the installed-but-not-started state',
+);
+assert.match(
+  card,
+  /if \(!vs\) \{\s*card\.appendChild\(el\('div', 'note',\s*'If the browser opened a different VS Code window/,
+  'VS omits the browser-window sentence',
+);
+assert.match(
+  card,
+  /if \(!vs\) \{\s*crow\.appendChild\(sbtn\('Reload window'/,
+  'VS omits Reload window',
+);
+assert.match(
+  card,
+  /if \(!vs\) \{\s*card\.appendChild\(el\('div', 'note',\s*'VS Code asks once for permission/,
+  'VS omits the consent sentence',
+);
+
 // The chip follows the derived status; Connected needs a stored connection.
 assert.match(
   card,
@@ -344,4 +378,4 @@ assert.match(
   'the page reads the host capability from the restore payload',
 );
 
-console.log('copilot card: 18 checks passed');
+console.log('copilot card: 24 checks passed');

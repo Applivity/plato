@@ -29,6 +29,23 @@ import type {
   TurnResponse,
 } from '@applivity/plato-core';
 
+/**
+ * The core live-tool seam (plato-9e, 2026-12-14): a host may run a tool while
+ * the request is still open. Core attaches `TurnRequest.invokeTool` only when
+ * the provider declares `midTurnTools: true`.
+ */
+type LiveToolInvoker = NonNullable<TurnRequest['invokeTool']>;
+
+/**
+ * The editor's name in copy that would otherwise name one host (2026-12-14).
+ * The shared bundle runs in VS Code and Visual Studio; the host states which
+ * on its capabilities (`host: 'vs'`). Absent means VS Code, so every existing
+ * test keeps its wording without passing anything.
+ */
+function editorName(host?: string): string {
+  return host === 'vs' ? 'Visual Studio' : host === 'cli' ? 'Terminal' : 'VS Code';
+}
+
 /** Run-time capability fields the 1.142.0 model object carries but its typings omit. */
 declare module 'vscode' {
   interface LanguageModelChat {
@@ -164,8 +181,19 @@ export async function listCopilotModels(): Promise<CopilotModelInfo[]> {
     id: model.id,
     name: model.name,
     family: model.family,
-    version: model.version,
-    maxInputTokens: model.maxInputTokens,
+    // The Visual Studio model has no Version or maxInputTokens (probe
+    // 2026-12-14). Keep a stable key and never let an absent window break the
+    // list or the context estimate.
+    version:
+      typeof model.version === 'string' && model.version.length > 0
+        ? model.version
+        : '0',
+    maxInputTokens:
+      typeof model.maxInputTokens === 'number' &&
+      Number.isFinite(model.maxInputTokens) &&
+      model.maxInputTokens > 0
+        ? model.maxInputTokens
+        : 0,
     toolCalling:
       model.capabilities?.supportsToolCalling === undefined
         ? null
@@ -398,9 +426,9 @@ export const COPILOT_REASON_MAX = 120;
  * reads as plain words; anything else is the platform's own sentence,
  * truncated so a long one cannot flood the card.
  */
-export function copilotShortReason(sentence: string): string {
+export function copilotShortReason(sentence: string, host?: string): string {
   if (/only available to VS Code core/i.test(sentence)) {
-    return 'Reserved by VS Code for its own use';
+    return 'Reserved by ' + editorName(host) + ' for its own use';
   }
   const text = sentence.trim().replace(/\s+/g, ' ');
   return text.length > COPILOT_REASON_MAX
@@ -488,7 +516,7 @@ export async function waitForCopilotModels(
 }
 
 /** The code and a plain sentence for a refused LM request. */
-function copilotRefusal(error: unknown): { code: string; message: string } {
+function copilotRefusal(error: unknown, host?: string): { code: string; message: string } {
   const lmError = languageModelError();
   const isLm = lmError !== undefined && error instanceof lmError;
   const code = isLm && error.code !== '' ? error.code : 'Unknown';
@@ -498,7 +526,7 @@ function copilotRefusal(error: unknown): { code: string; message: string } {
     // this file could guess, so it is passed through unchanged.
     return { code, message: error.message.trim() };
   }
-  return { code, message: refusalSentence(code) };
+  return { code, message: refusalSentence(code, host) };
 }
 
 function languageModelError(): typeof vscode.LanguageModelError | undefined {
@@ -520,21 +548,23 @@ function dataPartClass(): DataPartClass | undefined {
   return (vscode as { LanguageModelDataPart?: DataPartClass }).LanguageModelDataPart;
 }
 
-function imagePart(data: Uint8Array, mime: string): unknown {
+function imagePart(data: Uint8Array, mime: string, host?: string): unknown {
   const cls = dataPartClass();
   if (cls === undefined) {
+    const editor = editorName(host);
     throw new Error(
-      'This VS Code version cannot send images through GitHub Copilot. Update VS Code, or attach the image to a provider with an API key.',
+      `This ${editor} version cannot send images through GitHub Copilot. Update ${editor}, or attach the image to a provider with an API key.`,
     );
   }
   return cls.image(data, mime);
 }
 
-function filePart(data: Uint8Array, mime: string): unknown {
+function filePart(data: Uint8Array, mime: string, host?: string): unknown {
   const cls = dataPartClass();
   if (cls === undefined) {
+    const editor = editorName(host);
     throw new Error(
-      'This VS Code version cannot send files through GitHub Copilot. Update VS Code, or attach the file to a provider with an API key.',
+      `This ${editor} version cannot send files through GitHub Copilot. Update ${editor}, or attach the file to a provider with an API key.`,
     );
   }
   return new cls(data, mime);
@@ -563,10 +593,10 @@ function assistantMessage(parts: unknown[]): vscode.LanguageModelChatMessage {
  * do next; none promises a model, a price or a reset time, and none retries —
  * a refused request is not made twice.
  */
-export function refusalSentence(code: string): string {
+export function refusalSentence(code: string, host?: string): string {
   switch (code) {
     case 'NoPermissions':
-      return 'GitHub Copilot refused the request. Allow Plato to use Copilot when VS Code asks, or sign in to Copilot in this window, then try again.';
+      return `GitHub Copilot refused the request. Allow Plato to use Copilot when ${editorName(host)} asks, or sign in to Copilot in this window, then try again.`;
     case 'Blocked':
       return "GitHub Copilot refused the request: this Copilot plan's limit for the model was reached. Wait for the limit to reset or choose another model.";
     case 'NotFound':
@@ -605,7 +635,7 @@ export function mergeSystem(first: string, system: string): string {
 }
 
 /** Canonical content -> the parts a LanguageModelChatMessage accepts. */
-function messageParts(message: CanonicalMessage): unknown[] {
+function messageParts(message: CanonicalMessage, host?: string): unknown[] {
   const parts: unknown[] = [];
   for (const block of message.content) {
     switch (block.type) {
@@ -629,12 +659,12 @@ function messageParts(message: CanonicalMessage): unknown[] {
         );
         break;
       case 'image':
-        parts.push(imagePart(base64Bytes(block.data), block.mime));
+        parts.push(imagePart(base64Bytes(block.data), block.mime, host));
         break;
       case 'document':
         // The API has no document part; a data part is the only route, and
         // acceptance is the model's. If it refuses, its own error is reported.
-        parts.push(filePart(base64Bytes(block.data), 'application/pdf'));
+        parts.push(filePart(base64Bytes(block.data), 'application/pdf', host));
         break;
     }
   }
@@ -664,6 +694,17 @@ function roughTokens(text: string): number {
  */
 export class CopilotProvider implements ChatProvider {
   readonly id = 'copilot' as const;
+  /**
+   * Only the Visual Studio host runs tools through the live callback mid-turn
+   * (2026-12-14). VS Code's Language Model API has no such callback, so its
+   * provider keeps the ordinary post-turn tool_use path.
+   */
+  readonly midTurnTools: boolean;
+
+  /** The host's kind (`vs` names Visual Studio in refusal copy). */
+  constructor(private readonly host?: string) {
+    this.midTurnTools = host === 'vs';
+  }
 
   async completeTurn(req: TurnRequest): Promise<TurnResponse> {
     const lm = copilotLm();
@@ -723,14 +764,14 @@ export class CopilotProvider implements ChatProvider {
                 { type: 'text', text: mergeSystem('', system) },
                 ...message.content,
               ];
-        messages.push(userMessage(messageParts({ ...message, content })));
+        messages.push(userMessage(messageParts({ ...message, content }, this.host)));
         system = '';
         continue;
       }
       messages.push(
         message.role === 'assistant'
-          ? assistantMessage(messageParts(message))
-          : userMessage(messageParts(message)),
+          ? assistantMessage(messageParts(message, this.host))
+          : userMessage(messageParts(message, this.host)),
       );
     }
     if (system !== '') {
@@ -740,6 +781,31 @@ export class CopilotProvider implements ChatProvider {
     }
 
     const tools = toolDefinitions(req.tools);
+    // 2026-12-14 (plato-9e): core may lend the loop's tool runner to the
+    // provider. The VS shim reads this non-standard option and runs each tool
+    // mid-request; real VS Code ignores it. A wrapper records that the live
+    // callback ran, because the calls it handled must NOT come back as
+    // tool_use blocks — the loop would execute them a second time.
+    const liveInvoke = (
+      req as TurnRequest & { invokeTool?: LiveToolInvoker }
+    ).invokeTool;
+    let liveInvoked = false;
+    const live = liveInvoke === undefined
+      ? undefined
+      : async (name: string, args: unknown): Promise<{ ok: boolean; output: string }> => {
+          liveInvoked = true;
+          return await liveInvoke(name, args);
+        };
+    const requestOptions: (vscode.LanguageModelChatRequestOptions & {
+      __platoInvokeTool?: LiveToolInvoker;
+    }) | undefined =
+      tools.length > 0
+        ? {
+            tools,
+            toolMode: vscode.LanguageModelChatToolMode.Auto,
+            ...(live === undefined ? {} : { __platoInvokeTool: live }),
+          }
+        : undefined;
     const source = new vscode.CancellationTokenSource();
     const abort = () => source.cancel();
     if (req.signal !== undefined) {
@@ -750,7 +816,6 @@ export class CopilotProvider implements ChatProvider {
     const content: CanonicalContent[] = [];
     let text = '';
     let pending = '';
-    let toolCalls = 0;
     const flush = () => {
       if (pending !== '') {
         content.push({ type: 'text', text: pending });
@@ -764,9 +829,7 @@ export class CopilotProvider implements ChatProvider {
         // No `justification` (2026-12-11, founder): VS Code renders one only
         // when given, as a "Justification: …" line. The dialog's own sentence
         // is enough; the card already says what is sent and whose plan governs.
-        tools.length > 0
-          ? { tools, toolMode: vscode.LanguageModelChatToolMode.Auto }
-          : undefined,
+        requestOptions,
         source.token,
       );
       for await (const part of response.stream) {
@@ -776,7 +839,6 @@ export class CopilotProvider implements ChatProvider {
           req.onDelta?.(part.value);
         } else if (part instanceof vscode.LanguageModelToolCallPart) {
           flush();
-          toolCalls += 1;
           content.push({
             type: 'tool_use',
             id: part.callId,
@@ -791,6 +853,12 @@ export class CopilotProvider implements ChatProvider {
         // model (thinking, images back); ignoring them is deliberate.
       }
       flush();
+      // The Visual Studio service answers a cancelled request with Success
+      // and no parts (probe 2026-12-14). The caller's aborted token is the
+      // truth; an empty answer is not a completed turn.
+      if (req.signal?.aborted === true) {
+        throw new Error('cancelled');
+      }
     } catch (error) {
       if (req.signal?.aborted === true) {
         const cancelled = new Error('cancelled');
@@ -800,21 +868,30 @@ export class CopilotProvider implements ChatProvider {
       const raw = error instanceof Error ? error.message : '';
       if (/only available to VS Code core/i.test(raw)) {
         throw new Error(
-          'GitHub Copilot reserves this model for VS Code itself, so Plato cannot run on it. Choose a different Copilot model in Settings → Providers.',
+          `GitHub Copilot reserves this model for ${editorName(this.host)} itself, so Plato cannot run on it. Choose a different Copilot model in Settings → Providers.`,
         );
       }
       if (/Auto mode needs a prompt or a command/i.test(raw)) {
         // 2026-12-11 (Windows): measured. "auto" routes only a prompt or a
         // command; Plato's second turn carries only the tool result.
+        const where = this.host === 'vs' ? ' in Visual Studio' : '';
         throw new Error(
-          "GitHub Copilot's Auto routing cannot answer a follow-up that carries only a tool result. Choose a specific Copilot model in Settings → Providers.",
+          `GitHub Copilot's Auto routing${where} cannot answer a follow-up that carries only a tool result. Choose a specific Copilot model in Settings → Providers.`,
         );
       }
-      throw new Error(copilotRefusal(error).message);
+      throw new Error(copilotRefusal(error, this.host).message);
     } finally {
       req.signal?.removeEventListener('abort', abort);
       source.dispose();
     }
+
+    // A host that ran the tools through the live callback already has their
+    // results in this response. Drop the echoed calls so the loop does not run
+    // them again. A host that ignored the callback never sets liveInvoked, so
+    // VS Code's tool_use blocks are unchanged.
+    const finalContent: CanonicalContent[] = liveInvoked
+      ? content.filter((b) => b.type !== 'tool_use')
+      : content;
 
     // Usage is an ESTIMATE: the API reports none. Input uses the model's own
     // tokenizer; output has only the text to go on. The extension marks the
@@ -829,13 +906,15 @@ export class CopilotProvider implements ChatProvider {
     }
     if (tools.length > 0) inputTokens += roughTokens(JSON.stringify(tools));
     const outputTokens = roughTokens(
-      text + JSON.stringify(content.filter((b) => b.type === 'tool_use')),
+      text + JSON.stringify(finalContent.filter((b) => b.type === 'tool_use')),
     );
 
     return {
-      content,
+      content: finalContent,
       usage: { inputTokens, outputTokens },
-      stopReason: toolCalls > 0 ? 'tool_use' : 'stop',
+      stopReason: finalContent.some((b) => b.type === 'tool_use')
+        ? 'tool_use'
+        : 'stop',
     };
   }
 }

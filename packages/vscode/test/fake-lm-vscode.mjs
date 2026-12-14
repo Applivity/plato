@@ -106,14 +106,20 @@ export function modelFor(spec) {
     version: '1',
     maxInputTokens: spec.maxInputTokens ?? 100000,
     ...(spec.capabilities === undefined ? {} : { capabilities: spec.capabilities }),
-    async countTokens(input) {
-      const text = typeof input === 'string' ? input : JSON.stringify(input.content);
-      return Math.ceil(text.length / 4);
-    },
+    ...(spec.omitCountTokens === true
+      ? {}
+      : {
+          async countTokens(input) {
+            const text = typeof input === 'string' ? input : JSON.stringify(input.content);
+            return Math.ceil(text.length / 4);
+          },
+        }),
     async sendRequest(messages, options, token) {
       const shared = state();
       shared.requests.push({ model: model.id, messages, options, token });
-      const script = spec.script ?? [{ kind: 'text', text: 'ok' }];
+      const script = typeof spec.script === 'function'
+        ? spec.script(options)
+        : (spec.script ?? [{ kind: 'text', text: 'ok' }]);
       const stream = {
         async *[Symbol.asyncIterator]() {
           for (const step of script) {
@@ -134,6 +140,24 @@ export function modelFor(spec) {
               });
               throw new LanguageModelError('cancelled', 'Unknown');
             }
+            if (step.kind === 'liveInvoke') {
+              const fn = options && options.__platoInvokeTool;
+              if (typeof fn !== 'function') {
+                throw new Error('the live tool callback was not passed');
+              }
+              const result = await fn(step.name, step.input);
+              shared.liveResults = (shared.liveResults ?? []).concat(result);
+              continue;
+            }
+            if (step.kind === 'emptyOnCancel') {
+              // The Visual Studio service answers a cancelled request with
+              // Success and no parts (probe 2026-12-14).
+              await new Promise((resolve) => {
+                if (!token || token.isCancellationRequested) resolve();
+                else token.onCancellationRequested(resolve);
+              });
+              return;
+            }
             const part = partOf(step);
             if (part !== undefined) yield part;
           }
@@ -142,6 +166,8 @@ export function modelFor(spec) {
       return { stream, text: (async function* () {})() };
     },
   };
+  if (spec.omitVersion === true) delete model.version;
+  if (spec.omitMaxInputTokens === true) delete model.maxInputTokens;
   return model;
 }
 

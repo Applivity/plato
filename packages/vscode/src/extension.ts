@@ -5878,7 +5878,9 @@ class ChatHost {
     conn: ConnectionConfig,
     apiKey: string | undefined,
   ): ChatProvider {
-    if (conn.kind === 'copilot') return new CopilotProvider();
+    if (conn.kind === 'copilot') {
+      return new CopilotProvider(this.opts.capabilities.host);
+    }
     return createProvider(conn.kind, {
       apiKey: apiKey ?? '',
       baseUrl: conn.baseUrl,
@@ -6453,15 +6455,19 @@ class ChatHost {
     waiting: boolean;
     /** A sign-in attempt is in flight; the page shows its own state for it. */
     signingIn: boolean;
+    /** Which editor hosts this page (2026-12-14): `vs` omits VS Code-only copy and controls. */
+    host: 'cli' | 'vscode' | 'vs';
     extension: { present: boolean; active: boolean };
     models: { id: string; name: string; family: string; maxInputTokens: number }[];
     excluded: { id: string; reason: string; detail: string }[];
   }> {
     const connected = readConnections().some((c) => c.kind === 'copilot');
+    const host = this.opts.capabilities.host ?? 'vscode';
     if (copilotLm() === undefined) {
       return {
         experimental: true,
         hostAvailable: false,
+        host,
         status: 'signed-out',
         githubSignedIn: false,
         signedIn: false,
@@ -6505,6 +6511,7 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
+        host,
         status,
         githubSignedIn: session.state === 'present',
         signedIn: status === 'ready',
@@ -6526,6 +6533,7 @@ class ChatHost {
       return {
         experimental: true,
         hostAvailable: true,
+        host,
         status: this.copilotSigningIn
           ? 'signing-in'
           : this.copilotSignedOut() || session.state === 'absent'
@@ -7123,7 +7131,10 @@ class ChatHost {
         const mapped = /only available to VS Code core/i.test(raw);
         excluded.push({
           id: model.id,
-          reason: raw === '' ? 'Not usable for agent runs' : copilotShortReason(raw),
+          reason:
+            raw === ''
+              ? 'Not usable for agent runs'
+              : copilotShortReason(raw, this.opts.capabilities.host),
           detail: !mapped && copilotReasonTruncated(raw) ? raw : '',
         });
         continue;
@@ -7286,9 +7297,12 @@ class ChatHost {
    */
   private async recheckCopilotCard(): Promise<void> {
     const outcome = await recheckCopilot();
+    const vs = this.opts.capabilities.host === 'vs';
     if (outcome === 'unavailable') {
       void this.sendSettings(
-        'GitHub Copilot is available only in VS Code. This host cannot use it.',
+        vs
+          ? 'GitHub Copilot is not available to Plato in Visual Studio.'
+          : 'GitHub Copilot is available only in VS Code. This host cannot use it.',
         false,
         true,
       );
@@ -7296,7 +7310,9 @@ class ChatHost {
     }
     if (outcome === 'no-models') {
       void this.sendSettings(
-        'Still no models from GitHub Copilot in this window. Reload the window, or sign in again from GitHub Copilot.',
+        vs
+          ? 'Still no models from GitHub Copilot in this window. Check again in a moment, or open Settings again.'
+          : 'Still no models from GitHub Copilot in this window. Reload the window, or sign in again from GitHub Copilot.',
       );
       return;
     }

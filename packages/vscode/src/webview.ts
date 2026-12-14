@@ -4117,6 +4117,10 @@ export function chatHtml(
       // Connected chip over a "not signed in" sentence when Copilot served
       // models but the silent session lookup said otherwise.
       const status = cop.status;
+      // 2026-12-14: Visual Studio has no known Copilot sign-in route, window
+      // reload, browser-window flow or Copilot Chat extension state, and the
+      // probe showed no consent dialog there. Keep VS Code's controls out of it.
+      const vs = cop.host === 'vs';
       const chipState =
         status === 'ready'
           ? (cop.connected ? 'Connected' : 'Ready')
@@ -4149,11 +4153,13 @@ export function chatHtml(
         // The state, plainly, and the action that changes it.
         card.appendChild(el('div', 'note',
           'You are not signed in to GitHub Copilot in this window.'));
-        const crow = el('div', 'crow');
-        crow.appendChild(sbtn('Sign in with GitHub', () => {
-          vsapi.postMessage({ type: 'settings-copilot-signin' });
-        }, 'primary'));
-        card.appendChild(crow);
+        if (!vs) {
+          const crow = el('div', 'crow');
+          crow.appendChild(sbtn('Sign in with GitHub', () => {
+            vsapi.postMessage({ type: 'settings-copilot-signin' });
+          }, 'primary'));
+          card.appendChild(crow);
+        }
       } else if (status === 'not-started') {
         // 2026-12-11: the browser sign-in can land before Copilot lists a
         // model. While the host is polling, this is a normal wait, not a dead
@@ -4167,7 +4173,7 @@ export function chatHtml(
             'Signed in. Waiting for GitHub Copilot to start\u2026'));
           card.appendChild(wait);
         } else if (
-          cop.extension && cop.extension.present && !cop.extension.active
+          !vs && cop.extension && cop.extension.present && !cop.extension.active
         ) {
           // 2026-12-11 (Windows): Copilot Chat is installed but has never
           // started in this window, so its model switchboard is empty. This is
@@ -4185,15 +4191,19 @@ export function chatHtml(
         } else {
           card.appendChild(el('div', 'note',
             'You are signed in to GitHub, but GitHub Copilot has not provided its models in this window yet.'));
-          card.appendChild(el('div', 'note',
-            'If the browser opened a different VS Code window, sign in there with the Accounts icon.'));
+          if (!vs) {
+            card.appendChild(el('div', 'note',
+              'If the browser opened a different VS Code window, sign in there with the Accounts icon.'));
+          }
           const crow = el('div', 'crow');
           crow.appendChild(sbtn('Check again', () => {
             vsapi.postMessage({ type: 'settings-copilot-recheck' });
           }, 'primary'));
-          crow.appendChild(sbtn('Reload window', () => {
-            vsapi.postMessage({ type: 'settings-copilot-reload' });
-          }, 'secondary'));
+          if (!vs) {
+            crow.appendChild(sbtn('Reload window', () => {
+              vsapi.postMessage({ type: 'settings-copilot-reload' });
+            }, 'secondary'));
+          }
           card.appendChild(crow);
         }
       } else {
@@ -4203,8 +4213,12 @@ export function chatHtml(
         // dialog appeared at the first message and surprised him. It is a
         // one-time OS-level gate we cannot remove, and the model check can
         // send its first request before any message, so both moments are said.
-        card.appendChild(el('div', 'note',
-          'VS Code asks once for permission to use Copilot — when Plato checks the models, or on your first message.'));
+        // 2026-12-14: the Visual Studio probe showed no consent dialog, so the
+        // sentence is omitted there rather than made untrue.
+        if (!vs) {
+          card.appendChild(el('div', 'note',
+            'VS Code asks once for permission to use Copilot — when Plato checks the models, or on your first message.'));
+        }
         const cmodels = Array.isArray(cop.models) ? cop.models : [];
         if (cmodels.length > 0) {
           const det = document.createElement('details');

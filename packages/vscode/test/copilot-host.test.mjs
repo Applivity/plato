@@ -8,12 +8,14 @@
  * window capture; this proves the host's guard rails.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   posts,
   requests,
+  ROOT,
   RUNS_DIR,
   setScript,
   settings,
@@ -42,6 +44,11 @@ try {
     'the VS host never offers the Copilot route in the empty state',
   );
   assert.equal(payload.copilot.experimental, true, 'the payload carries the Experimental label');
+  assert.equal(
+    payload.copilot.host,
+    'vs',
+    'the payload names the host so the page omits VS Code-only controls',
+  );
   assert.equal(payload.copilot.hostAvailable, false, 'the shim has no vscode.lm');
   assert.equal(
     payload.copilot.status,
@@ -156,8 +163,8 @@ try {
   );
   assert.match(
     String(recheck.flash),
-    /available only in VS Code/,
-    'Check again names a host without the Language Model API',
+    /not available to Plato in Visual Studio/,
+    'Check again names Visual Studio in a host without the Language Model API',
   );
 
   /* -------------------- a Copilot run never displays a price (D49gy) */
@@ -282,8 +289,8 @@ try {
   const mappedExcluded = card.copilot.excluded.find((x) => x.id === 'dictation');
   assert.equal(
     mappedExcluded === undefined ? null : mappedExcluded.reason,
-    'Reserved by VS Code for its own use',
-    'a mapped refusal gets the plain label',
+    'Reserved by Visual Studio for its own use',
+    'a mapped refusal gets the plain Visual Studio label',
   );
   assert.equal(
     mappedExcluded === undefined ? null : mappedExcluded.detail,
@@ -515,7 +522,93 @@ try {
     'and the composer offers it',
   );
 
-  console.log('copilot host: 53 checks passed');
+  // ---- LIVE TOOLS (2026-12-14): VS Copilot runs tools mid-request --------
+  // Core attaches TurnRequest.invokeTool only when the provider declares
+  // midTurnTools. The Copilot provider does so for host === 'vs'; the fake
+  // model calls it through __platoInvokeTool, and the echoed ToolCallPart must
+  // not come back as tool_use (the loop would run the tool a second time).
+  writeFileSync(join(ROOT, 'live-note.txt'), 'pong:7\n', 'utf8');
+  resetFake({
+    models: [
+      {
+        id: 'gpt-4o-mini',
+        capabilities: { supportsToolCalling: true, supportsImageToText: true },
+        script: (options) =>
+          Array.isArray(options?.tools) && options.tools.length > 0
+            ? [
+                {
+                  kind: 'liveInvoke',
+                  name: 'read_file',
+                  input: { path: 'live-note.txt' },
+                },
+                {
+                  kind: 'toolCall',
+                  callId: 'call-live',
+                  name: 'read_file',
+                  input: { path: 'live-note.txt' },
+                },
+                { kind: 'text', text: 'Read it: pong:7' },
+              ]
+            : [{ kind: 'text', text: 'Live note title' }],
+      },
+    ],
+  });
+  const liveHost = await startCopilotHost({
+    stateDir: mkdtempSync(join(tmpdir(), 'plato-copilot-live-')),
+    settings: {
+      ...settings,
+      'plato.connections': [
+        {
+          id: 'copilot',
+          kind: 'copilot',
+          models: ['gpt-4o-mini'],
+          allModels: ['gpt-4o-mini'],
+        },
+      ],
+      'plato.model': 'copilot:gpt-4o-mini',
+    },
+  });
+  const liveFrom = posts.length;
+  const reqBefore = globalThis.__lmFake.requests.length;
+  liveHost.receive({ type: 'ask', text: 'Read live-note.txt and say pong:7.' });
+  const liveDone = await waitPost(
+    (m) => m.type === 'done' || m.type === 'error',
+    'the live tool run to finish',
+    liveFrom,
+  );
+  assert.equal(liveDone.type, 'done', 'the live tool run completes');
+  const runReqs = globalThis.__lmFake.requests
+    .slice(reqBefore)
+    .filter((r) => Array.isArray(r.options?.tools) && r.options.tools.length > 0);
+  assert.equal(
+    runReqs.length,
+    1,
+    'one request with tools: the handled call is not returned for a second turn',
+  );
+  assert.equal(
+    typeof runReqs[0].options.__platoInvokeTool,
+    'function',
+    'the loop attached invokeTool because the VS Copilot provider opts in',
+  );
+  const liveResults = globalThis.__lmFake.liveResults ?? [];
+  const lastLive = liveResults[liveResults.length - 1];
+  assert.ok(
+    lastLive !== undefined &&
+      lastLive.ok === true &&
+      /pong:7/.test(String(lastLive.output)),
+    'the mid-turn callback ran read_file through the loop and returned its text',
+  );
+  assert.equal(
+    liveDone.text.cost,
+    '',
+    'the done row for the Copilot run carries no price',
+  );
+  assert.ok(
+    String(liveDone.text.tok).startsWith('~'),
+    'the Copilot token total carries the estimate mark',
+  );
+
+  console.log('copilot host: 60 checks passed');
 } finally {
   stub.kill();
 }

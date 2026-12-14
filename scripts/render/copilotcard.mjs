@@ -341,4 +341,87 @@ const exclusionState = (p) => p.evaluate(() => {
   await p.close();
 }
 
+/* --------------- Visual Studio: cop.host === 'vs' omits VS Code-only parts */
+
+{
+  const p = await page(620, settings(copilot({
+    host: 'vs',
+    status: 'ready',
+    githubSignedIn: true,
+    signedIn: true,
+    connected: true,
+    models: MODELS,
+  })));
+  const text = await cardText(p);
+  const btns = await buttons(p);
+  check(
+    'VS ready: the card shows ready with the models',
+    text !== null && /Ready/.test(text) && /Models — 2 available/.test(text),
+    text,
+  );
+  check(
+    'VS ready: no consent sentence (probe showed no dialog)',
+    text !== null && !/asks once for permission/.test(text),
+    text,
+  );
+  check('VS ready: no VS Code wording', text !== null && !/VS Code/.test(text), text);
+  check('VS ready: no buttons', btns.length === 0, btns);
+  checkPageClean(p, 'VS ready');
+  await p.close();
+}
+
+{
+  const p = await page(620, settings(copilot({
+    host: 'vs',
+    status: 'signed-out',
+    githubSignedIn: false,
+    signedIn: false,
+    connected: false,
+  })));
+  const text = await cardText(p);
+  const btns = await buttons(p);
+  check(
+    'VS signed out: the state is shown',
+    text !== null && /You are not signed in to GitHub Copilot/.test(text),
+    text,
+  );
+  check(
+    'VS signed out: no Sign in button without a known route',
+    !btns.some((b) => /sign in/i.test(b)),
+    btns,
+  );
+  checkPageClean(p, 'VS signed out');
+  await p.close();
+}
+
+{
+  const p = await page(620, settings(copilot({
+    host: 'vs',
+    status: 'not-started',
+    githubSignedIn: true,
+    signedIn: false,
+    connected: false,
+    extension: { present: true, active: false },
+  })));
+  const text = await cardText(p);
+  const btns = await buttons(p);
+  check(
+    'VS not-started: no installed-but-not-started sentence',
+    text !== null && !/installed but has not started/.test(text),
+    text,
+  );
+  check(
+    'VS not-started: no browser-window sentence or VS Code wording',
+    text !== null && !/browser opened|VS Code/.test(text),
+    text,
+  );
+  check(
+    'VS not-started: Check again is offered and Reload is not',
+    btns.includes('Check again') && !btns.some((b) => /reload/i.test(b)),
+    btns,
+  );
+  checkPageClean(p, 'VS not-started');
+  await p.close();
+}
+
 await finish('copilot card');
