@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ServiceHub.Framework;
@@ -39,6 +38,7 @@ namespace Plato.Vs.Bridge
     public sealed class CopilotBridge : IDisposable
     {
         private const string ClientId = "Plato.Vs";
+        private const int MaxToolDescription = 1024;
 
         private sealed class SessionEntry
         {
@@ -441,6 +441,15 @@ namespace Plato.Vs.Bridge
                     }
 
                     var description = tool.Value<string>("description") ?? string.Empty;
+                    // The GitHub Copilot API enforces a 1024-character limit
+                    // on a function description and answers 400 BadRequest
+                    // above it (ask_user's was 1065 characters).
+                    if (description.Length > MaxToolDescription)
+                    {
+                        description = description.Substring(0, MaxToolDescription - 1) + "…";
+                        _log("copilot.send " + requestId + " truncated tool description " + name + " to " + MaxToolDescription + " chars");
+                    }
+
                     var arguments = BuildArguments(tool["inputSchema"] as JObject);
                     // The Copilot API answers 400 BadRequest for a function
                     // tool whose parameters object is missing (the service
@@ -596,13 +605,16 @@ namespace Plato.Vs.Bridge
 
         /// <summary>
         /// Tool parameters from the canonical JSON schema: one typed input
-        /// descriptor per top-level property, with the same
-        /// CopilotFunctionInputDescriptor(name, description, Type) shape the
-        /// round-5 probe proved. The arbitrary-schema overload (with a
-        /// JsonNode type name) is not used: that shape was never probed and
-        /// is the likely source of the service's NullReference failure seen
-        /// on the first real turn (2026-12-14).
-        /// A tool with no parameters gets an EMPTY list, never null.
+        /// descriptor per top-level property, with ONLY the shape the round-5
+        /// probe proved — CopilotFunctionInputDescriptor(name, description,
+        /// Type) with primitive types (string, number, integer, boolean).
+        /// The Copilot API answered 400 BadRequest to requests carrying the
+        /// richer schemas (JsonNode/CopilotJsonSchema arrays and objects,
+        /// minItems/maxLength/enum keywords), so array and object properties
+        /// are offered as JSON-encoded strings here and every tool has at
+        /// least one required property (no empty `required` array).
+        /// A tool with no parameters returns an EMPTY list (never null) and
+        /// the caller skips it.
         /// </summary>
         private static IReadOnlyList<CopilotFunctionInputDescriptor> BuildArguments(JObject? schema)
         {
@@ -626,45 +638,32 @@ namespace Plato.Vs.Bridge
                 }
             }
 
+            var hasRequired = properties.Properties().Any(p => required.Contains(p.Name));
+            var index = 0;
             foreach (var property in properties.Properties())
             {
                 var propertySchema = property.Value as JObject;
                 var jsonType = propertySchema?.Value<string>("type");
-                var isRequired = required.Contains(property.Name);
-                // A simple JSON type maps to a typed descriptor (the shape
-                // the round-5 probe proved). An array/object keeps its own
-                // JSON schema instead: a typed descriptor for object[] emitted
-                // an array schema with no `items`, and the Copilot API
-                // rejected the turn with HTTP 400.
+                var description = propertySchema?.Value<string>("description");
+                if (string.IsNullOrEmpty(description))
+                {
+                    description = "The " + property.Name.Replace('_', ' ') + " input.";
+                }
+
                 if (jsonType == "array" || jsonType == "object")
                 {
-                    arguments.Add(new CopilotFunctionInputDescriptor(
-                        property.Name,
-                        typeof(JsonNode).AssemblyQualifiedName ?? "System.Text.Json.Nodes.JsonNode",
-                        new CopilotJsonSchema
-                        {
-                            Value = propertySchema?.ToString(Newtonsoft.Json.Formatting.None) ?? "{}",
-                        })
-                    {
-                        IsRequired = isRequired,
-                    });
+                    description += " (JSON-encoded " + jsonType + ".)";
                 }
-                else
-                {
-                    var description = propertySchema?.Value<string>("description");
-                    if (string.IsNullOrEmpty(description))
-                    {
-                        description = "The " + property.Name.Replace('_', ' ') + " input.";
-                    }
 
-                    arguments.Add(new CopilotFunctionInputDescriptor(
-                        property.Name,
-                        description!,
-                        ClrTypeFor(jsonType))
-                    {
-                        IsRequired = isRequired,
-                    });
-                }
+                var isRequired = required.Contains(property.Name) || (!hasRequired && index == 0);
+                arguments.Add(new CopilotFunctionInputDescriptor(
+                    property.Name,
+                    description!,
+                    ClrTypeFor(jsonType))
+                {
+                    IsRequired = isRequired,
+                });
+                index++;
             }
 
             return arguments;
