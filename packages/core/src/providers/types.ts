@@ -106,6 +106,17 @@ export interface TurnUsage {
   cacheWriteTokens?: number;
 }
 
+/**
+ * Result of a tool call a provider ran while its turn was in flight. Mirrors
+ * the tool_result the loop would hand back after completeTurn returns.
+ */
+export interface ToolInvocationResult {
+  /** True when the tool ran (or was answered) without refusal or failure. */
+  ok: boolean;
+  /** The exact tool-result text the loop would give the model post-turn. */
+  output: string;
+}
+
 export interface TurnResponse {
   content: CanonicalContent[];
   usage: TurnUsage;
@@ -147,6 +158,26 @@ export interface TurnRequest {
    * text is visible, never what it says — so no caller has to branch on it.
    */
   onDelta?: (text: string) => void;
+  /**
+   * Runs one of Plato's tools through the loop's normal path while the
+   * provider is still inside completeTurn. A host-supplied provider whose API
+   * runs tools only as a live callback during the request (VS Copilot) needs
+   * this; the loop attaches the field only when the provider declares
+   * `midTurnTools: true`, so every other provider receives the same request
+   * object as before (including structured-clone snapshots). It uses the same
+   * permission gate, approval card, tool events, skills/MCP/ask_user/undo
+   * capture and cancel signal as a post-turn tool call. Calls are serialized,
+   * one at a time.
+   *
+   * The loop executes `tool_use` blocks returned in TurnResponse after
+   * completeTurn resolves and does NOT de-duplicate them: a provider that
+   * already ran a call through invokeTool MUST NOT also return that call as a
+   * `tool_use` block. It returns only the final answer content.
+   *
+   * Rejects with an AbortError when the run is cancelled or when a stale turn
+   * tries to call after its request has ended.
+   */
+  invokeTool?: (name: string, args: unknown) => Promise<ToolInvocationResult>;
 }
 
 /** One API turn. Instances bind their credentials. */
@@ -158,5 +189,12 @@ export interface ChatProvider {
    * it. The CLI and Visual Studio cannot construct one.
    */
   readonly id: 'anthropic' | 'openai' | 'copilot';
+  /**
+   * True when completeTurn calls `TurnRequest.invokeTool` during the request
+   * (a host-supplied provider that runs tools as a live callback, like VS
+   * Copilot). The loop attaches invokeTool only for such providers, so all
+   * other requests keep their exact shape.
+   */
+  readonly midTurnTools?: boolean;
   completeTurn(req: TurnRequest): Promise<TurnResponse>;
 }

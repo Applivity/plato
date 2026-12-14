@@ -17,6 +17,7 @@ import type {
   CanonicalMessage,
   ChatProvider,
   ReasoningConfig,
+  ToolInvocationResult,
   ToolResultBlock,
 } from '../providers/types.js';
 import { decideWithArgs, isWriteTool } from './modes.js';
@@ -1039,6 +1040,657 @@ async function runLoop(
   // wires the card and the process runner in one place.
   const hooks = opts.skills?.hookRuntime();
 
+  /**
+   * One tool call through the full gate: policy, approvals, hooks, executor,
+   * post-tool notes and the tool events. The post-turn loop and a
+   * provider's mid-turn `invokeTool` both call this, so the two cannot drift.
+   */
+  const runToolCall = async (
+    call: { id: string; name: string; input: Record<string, unknown> },
+    midTurn: boolean,
+  ): Promise<
+    | { cancelled: true }
+    | {
+        cancelled: false;
+        ok: boolean;
+        content: string;
+        image?: { mime: ImageMime; data: string; width?: number; height?: number };
+      }
+  > => {
+    // Safe point between tool calls (D24b).
+    if (!(await ctrl.gate())) {
+      return { cancelled: true };
+    }
+    // D49aw: a mid-turn call leaves guidance in the controller — there is no
+    // next user message in this turn to carry it, and the ordinary gate or the
+    // final-answer park will deliver it. Post-turn calls queue it as before.
+    if (!midTurn) {
+      // D49aw: guidance is new information, so the model gets a fresh chance —
+      // no card is raised on the strength of turns that happened before someone
+      // spoke. Without this a user who helps at turn 4 is asked about turns 1-3.
+      const drained = ctrl.drainGuidance();
+      if (drained.length > 0) stuck.reset();
+      pendingGuidance.push(...drained);
+    }
+    const name = call.name;
+    const args = (call.input ?? {}) as ToolArgs;
+
+    // D49k: refuse a path outside the workspace BEFORE asking the user to
+    // approve an action that could never run. The executor enforces the same
+    // rule again — this one is for the user's benefit, that one is the
+    // guarantee.
+    //
+    // D49dk: a READ may go outside with the user's say-so, asked here at the
+    // moment the model tries. The answer approves the resolved absolute paths
+    // for THIS call only; they reach the executor and are not remembered.
+    // D49dk (widened): a WRITE may too, under its own kind — an approval to
+    // read is never spent on a write. With no host hook, the old containment
+    // refusal stands exactly as it was.
+    const escaped = outsidePathArgs(opts.root, name, args);
+    let approvedOutside: string[] | undefined;
+    let approvedKind: 'read' | 'write' | null = null;
+    let contained: string | null = null;
+    if (escaped.length > 0) {
+      const kind: 'read' | 'write' | null = OUTSIDE_READ_TOOLS.includes(name)
+        ? 'read'
+        : OUTSIDE_WRITE_TOOLS.includes(name)
+          ? 'write'
+          : null;
+      let ask: (() => Promise<boolean>) | undefined;
+      if (opts.outsidePath !== undefined && kind !== null) {
+        ask = () => opts.outsidePath!({ paths: escaped, tool: name, kind });
+      } else if (kind === 'read' && opts.outsideRead !== undefined) {
+        ask = () => opts.outsideRead!(escaped, name);
+      }
+      if (kind !== null && ask !== undefined) {
+        if (!(await ask())) {
+          const declined = outsidePathDeclined(kind, name, escaped[0]!);
+          bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
+          judge(name, args, declined, 'declined');
+          return { cancelled: false, ok: false, content: declined };
+        }
+        approvedOutside = escaped.map((p) => outsideAbsolute(opts.root, p));
+        approvedKind = kind;
+      } else {
+        contained = containmentRefusal(opts.root, name, args);
+      }
+    }
+    // D49bb: with a secret map in play, a protected file is READABLE — the
+    // values are masked at the executor — so the pre-flight name refusal must
+    // stand aside for the file tools, or the mask never runs. `shell` keeps it:
+    // a command's output cannot be masked before Plato has seen the values, so
+    // the honest rule there is still "name it and it is refused".
+    //
+    // This is the refinement D49bb makes to D49ai: the token scan is unchanged,
+    // it simply no longer stands in front of a tool that can hand the model a
+    // masked view instead.
+    const secret =
+      opts.secretVault !== undefined && name !== 'shell'
+        ? null
+        : secretRefusal(name as Parameters<typeof secretRefusal>[0], args);
+    const refusal = contained ?? secret;
+    if (refusal !== null) {
+      // D49aq: the guard is loud. It used to push a tool_result to the model
+      // and emit NOTHING, so the transcript showed the same thing whether the
+      // guard refused a call or the model never made one — and a guard whose
+      // refusals cannot be read back cannot be audited or debugged.
+      // D49as: it carries `args` like every other tool-event. Omitting them was
+      // what kept a refusal out of the LIVE log: the host bridge only forwards
+      // an event that has args, so the reason never reached the conversation
+      // even though the transcript view showed it. The reason CODE is the new
+      // field; the arguments were always stripped before the file (D24c).
+      bus.emit({
+        type: 'tool-event',
+        runId,
+        tool: name,
+        phase: 'refused',
+        args,
+        reason: contained !== null ? 'containment' : 'secret',
+      });
+      // A guard refusal is deterministic text, so repeating it IS a loop. It
+      // is not a tool FAILURE though, so it never counts toward no-progress.
+      judge(name, args, refusal, 'blocked');
+      return { cancelled: false, ok: false, content: refusal };
+    }
+
+    // Phase 2 (D49gd): a skill loaded in this run may have subtracted tools.
+    // The next request no longer offers it, and a direct call is refused here
+    // too, naming the skill — the model's tool result says so.
+    const skillRefusal = opts.skills?.disallowedRefusal(name) ?? null;
+    if (skillRefusal !== null) {
+      bus.emit({
+        type: 'tool-event',
+        runId,
+        tool: name,
+        phase: 'refused',
+        args,
+        reason: 'disallowed-tool',
+      });
+      judge(name, args, skillRefusal, 'blocked');
+      return { cancelled: false, ok: false, content: skillRefusal };
+    }
+
+    // D49an: `decideWithArgs` is `decide` plus the read-only-shell allowance,
+    // which is the only verdict that needs the arguments. A command that names
+    // a protected file was already refused above, so it cannot reach this.
+    const mode = opts.getMode();
+    const platform = opts.platform ?? process.platform;
+    const decision = decideWithArgs(name, mode, args, platform);
+
+    // D49cq (amended): plan mode ASKS before a relay, so a call that can never
+    // run is refused here — before the card exists, not after the user has
+    // judged a message that was never sendable. The executor runs the same
+    // check for the modes that reach it without a card.
+    if (decision === 'ask' && name === 'send_to_session') {
+      const relay = relayRefusal(
+        args,
+        opts.origin,
+        opts.originFrom,
+        sessionSends,
+        opts.sessions !== undefined,
+      );
+      if (relay !== null) {
+        bus.emit({
+          type: 'tool-event',
+          runId,
+          tool: name,
+          phase: 'refused',
+          args,
+          reason: 'relay',
+        });
+        judge(name, args, relay, 'blocked');
+        return { cancelled: false, ok: false, content: relay };
+      }
+    }
+
+    // Box 2: an approved `allowed-tools` grant turns `ask` into `allow` —
+    // and nothing else. The verdict is still `ask` after the relay and the
+    // secret/containment checks above, so a grant cannot resurrect a refusal
+    // or reach a `deny`; `auto` was already `allow`.
+    const granted = decision === 'ask' && opts.skills?.grantFor(name, args) === true;
+    let allowed = decision === 'allow' || granted;
+
+    if (decision === 'deny') {
+      // M0 (D49cf): on Windows a shell command is denied in plan because the
+      // allowlist cannot prove anything about it. Say that, rather than the
+      // generic mode line, so the model knows what to do instead.
+      const blockedMsg =
+        platform === 'win32' && name === 'shell' && mode === 'plan'
+          ? 'blocked: Plato cannot prove a command is read-only on Windows. ' +
+            'Use the file tools or the git tool, or switch to edit.'
+          : `blocked: ${name} is not permitted in ${mode} mode`;
+      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'denied', args });
+      judge(name, args, blockedMsg, 'blocked');
+      return { cancelled: false, ok: false, content: blockedMsg };
+    }
+
+    // Box 3 (B-9): a consented `PreToolUse` hook runs after the mode and
+    // removal decisions and BEFORE the approval card, so a call a hook will
+    // stop never asks the person to approve it. A block is a tool result and
+    // the run continues (B-22); it is not a mode denial. Context a Pre hook
+    // added before a LATER one blocked is dropped with the result: the call
+    // never ran, so there is nothing to annotate.
+    const hookCtx =
+      hooks === undefined
+        ? undefined
+        : {
+            runId,
+            mode,
+            emit: (event: AgentEvent) => bus.emit(event),
+            ...(opts.secretVault === undefined ? {} : { vault: opts.secretVault }),
+          };
+    const before =
+      hooks === undefined || hookCtx === undefined
+        ? { context: [] as Array<{ skill: string; text: string }> }
+        : await hooks.beforeTool({ toolUseId: call.id, name, args }, hookCtx);
+    if (before.blocked !== undefined) {
+      // A deterministic block, so a repeat IS a loop — but it is not a tool
+      // failure and must not count toward the no-progress watch.
+      judge(name, args, before.blocked, 'blocked');
+      return { cancelled: false, ok: false, content: before.blocked };
+    }
+
+    if (decision === 'ask' && !granted) {
+      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
+      const preview = await buildApprovalPreview(
+        opts.root,
+        name,
+        args,
+        undefined,
+        opts.secretVault,
+        opts.origin === 'session',
+      );
+      bus.emit({ type: 'approval-requested', runId, tool: name, preview });
+      const host = approvalHost(name, args);
+      allowed = await opts.approve({
+        tool: name,
+        args,
+        preview,
+        runId,
+        ...(host !== undefined ? { host } : {}),
+      });
+      bus.emit({ type: 'approval-decided', runId, tool: name, allowed });
+      if (!allowed) {
+        // D49cq (amended): a declined relay says what did NOT happen, so the
+        // model can act on it — offer the message again only if the user asks,
+        // and carry on without it.
+        const declined =
+          name === 'send_to_session'
+            ? 'send_to_session: the user declined to send this message. Nothing was sent. Continue without it, and do not ask again unless they raise it.'
+            : 'user declined this action';
+        bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
+        // D49aw: the user's own refusal is invisible here. Counting it would
+        // raise "you look stuck" at the user because the USER said no — and in
+        // `edit`/`act` mode that is five clicks away from a nuisance.
+        judge(name, args, declined, 'declined');
+        return { cancelled: false, ok: false, content: declined };
+      }
+    }
+
+    if (decision === 'allow') {
+      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
+    }
+    bus.emit({ type: 'tool-event', runId, tool: name, phase: 'allowed', args });
+
+    // D49cq (amended): set by a send that reached its target, so the record
+    // can say whether this run sent or replied — the target and the size, never
+    // the text (the same rule that strips tool args).
+    let relayDigest: { kind: 'send' | 'reply'; to: string; chars: number } | undefined;
+    const outcome = await (async () => {
+      // D49cb: request_mode routes through the host's mode card. The loop
+      // never changes the mode: it validates the request, asks the host, and
+      // hands the user's answer back to the model as a tool result.
+      if (name === 'request_mode') {
+        if (!opts.requestMode) {
+          return {
+            ok: false,
+            output: 'request_mode is not available in this host. Say in one sentence what you would do if the mode allowed it.',
+          };
+        }
+        const raw = args['mode'];
+        if (raw !== 'plan' && raw !== 'edit' && raw !== 'auto') {
+          return { ok: false, output: 'request_mode: mode must be plan, edit or auto.' };
+        }
+        if (raw === opts.getMode()) {
+          return { ok: false, output: `request_mode: Plato is already in ${raw} mode.` };
+        }
+        const reason = typeof args['reason'] === 'string' ? args['reason'].slice(0, 300) : '';
+        try {
+          const res = await opts.requestMode({ mode: raw, reason });
+          return { ok: res.ok, output: res.note };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `request_mode failed: ${e instanceof Error ? e.message : 'error'}`,
+          };
+        }
+      }
+      // D49cq: live sessions. These branches are here, not in the executor,
+      // because the HOST owns the registry and the delivery — core only
+      // validates and shapes what the model sees. Policy has already run:
+      // plan denies send_to_session before this point.
+      if (name === 'list_sessions') {
+        if (!opts.sessions) {
+          return { ok: false, output: 'list_sessions is not available in this host.' };
+        }
+        try {
+          const peers = await opts.sessions.list();
+          if (peers.length === 0) {
+            return { ok: true, output: 'No other live Plato sessions.' };
+          }
+          return {
+            ok: true,
+            output: peers
+              .map(
+                (peer, index) =>
+                  `${index + 1}. ${peer.id}  ${peer.name}  ${peer.host}  ${
+                    peer.busy ? 'busy' : 'idle'
+                  }\n   ${peer.summary}\n   folder: ${peer.cwd}`,
+              )
+              .join('\n'),
+          };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `list_sessions failed: ${e instanceof Error ? e.message : 'error'}`,
+          };
+        }
+      }
+      if (name === 'send_to_session') {
+        // The same pre-flight the plan-mode card runs, so the two cannot
+        // disagree: the chain rule, the per-run cap, and a message that cannot
+        // be sent.
+        const refusal = relayRefusal(
+          args,
+          opts.origin,
+          opts.originFrom,
+          sessionSends,
+          opts.sessions !== undefined,
+        );
+        if (refusal !== null) return { ok: false, output: refusal };
+        // The helper has already refused an absent host; this narrows the
+        // type for the call below and can never fire.
+        const sessions = opts.sessions;
+        if (sessions === undefined) return { ok: false, output: RELAY_UNAVAILABLE };
+        const to = typeof args['to'] === 'string' ? args['to'].trim() : '';
+        const text = typeof args['text'] === 'string' ? args['text'] : '';
+        // A run that arrived from a message is answering it, so the text is
+        // marked as a reply and the receiving run cannot send again.
+        const isReply = opts.origin === 'session';
+        sessionSends += 1;
+        try {
+          const res = await sessions.send(to, text, isReply ? { reply: true } : undefined);
+          if (res.ok) {
+            relayDigest = {
+              kind: isReply ? 'reply' : 'send',
+              to: res.to.id,
+              chars: text.length,
+            };
+            if (isReply) {
+              return {
+                ok: true,
+                output:
+                  res.status === 'queued'
+                    ? `your reply is queued at ${res.to.name} [${res.to.id}] — it is busy`
+                    : `reply delivered to ${res.to.name} [${res.to.id}]`,
+              };
+            }
+            return {
+              ok: true,
+              output:
+                res.status === 'queued'
+                  ? `queued at ${res.to.name} [${res.to.id}] — it is busy`
+                  : `delivered to ${res.to.name} [${res.to.id}]`,
+            };
+          }
+          switch (res.reason) {
+            case 'unknown':
+              return {
+                ok: false,
+                output: isReply
+                  ? 'send_to_session: the session that sent you this task is no longer running, so the reply could not be delivered.'
+                  : `no live session matches "${to}".`,
+              };
+            case 'ambiguous':
+              return {
+                ok: false,
+                output: `more than one session matches "${to}": ${
+                  res.detail ?? 'several'
+                }. Address one by id.`,
+              };
+            case 'self':
+              return { ok: false, output: 'that is this session.' };
+            case 'closed':
+              return { ok: false, output: `session ${to} is no longer running.` };
+            case 'empty':
+              return { ok: false, output: 'send_to_session: the message is empty.' };
+            case 'too-long':
+              return {
+                ok: false,
+                output: `send_to_session: the message is over ${MAX_MESSAGE_CHARS} characters.`,
+              };
+            case 'not-accepting':
+              return {
+                ok: false,
+                output:
+                  res.detail === undefined
+                    ? `session ${to} is running non-interactively and cannot take messages.`
+                    : `session ${to} refused the message: ${res.detail}`,
+              };
+            case 'error':
+              return {
+                ok: false,
+                output: `send_to_session failed: ${res.detail ?? 'delivery failed'}`,
+              };
+          }
+          return { ok: false, output: 'send_to_session failed: unknown error' };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `send_to_session failed: ${e instanceof Error ? e.message : 'error'}`,
+          };
+        }
+      }
+      // ask_user routes through the shell's user-question UI (D34).
+      // The model can ask multiple questions at once.
+      if (name === 'ask_user' && opts.askUser) {
+        try {
+          const raw = Array.isArray(args['questions']) ? args['questions'] : [];
+          // D49bh: questions whose recommendation named no option on the card.
+          const droppedRecommended: string[] = [];
+          const questions = raw.map((q) => {
+            const rec = q as unknown as Record<string, unknown>;
+            // D49bd: the tab label. Trimmed, and a blank one becomes undefined
+            // rather than an empty tab — the view falls back to the number.
+            const header = typeof rec['header'] === 'string' ? rec['header'].trim() : '';
+            const options = Array.isArray(rec['options'])
+              ? (rec['options'] as unknown[]).map(String)
+              : [];
+            const asked = typeof rec['recommended'] === 'string' ? rec['recommended'] : undefined;
+            const recommended = resolveRecommended(options, asked);
+            // D49bh: a recommendation that resolves to nothing does NOT block
+            // the ask. Refusing a malformed call was already rejected for this
+            // tool (the card would then fail to show a question the model had
+            // already decided to ask), and a missing marker is cosmetic where a
+            // withheld question is not. It is recorded instead, because a drop
+            // nobody can see is the failure this whole entry is about.
+            if (asked !== undefined && asked.trim().length > 0 && recommended === undefined) {
+              droppedRecommended.push(String(rec['question'] ?? ''));
+            }
+            return {
+              question: String(rec['question'] ?? ''),
+              header: header || undefined,
+              context: typeof rec['context'] === 'string' ? rec['context'] : undefined,
+              options,
+              recommended,
+              // D49al: only an explicit `true` makes a question multi-select,
+              // so a model that omits the field keeps single-answer behaviour.
+              multiple: rec['multiple'] === true,
+            };
+          });
+          if (questions.length === 0) {
+            return { ok: false, output: 'ask_user: no questions provided' };
+          }
+          if (droppedRecommended.length > 0) {
+            // The list is bounded by the ask itself (1-4 questions), so one
+            // notice carries all of them without a cap of its own.
+            bus.emit({
+              type: 'notice',
+              runId,
+              text: droppedRecommended.length === 1
+                ? `[plato] no recommendation was marked on "${droppedRecommended[0]}" — the option it named is not one of the choices.`
+                : `[plato] no recommendation was marked on ${droppedRecommended.length} questions — the option each one named is not one of its choices.`,
+            });
+          }
+          const answers = await opts.askUser({ questions });
+          const text = answers
+            .map((a, i) =>
+              questions.length === 1
+                ? String(a)
+                : // D49al: the singular/plural label is the only signal the model
+                  // gets that a question allowed several picks. Without it a
+                  // multi answer reads exactly like a single one that happens to
+                  // contain semicolons.
+                  `Q${i + 1}: ${questions[i]!.question}\n${
+                    questions[i]!.multiple ? 'Answers' : 'Answer'
+                  }: ${String(a)}`,
+            )
+            .join('\n\n');
+          return { ok: true, output: text || '(no answer given)' };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `ask_user failed: ${
+              e instanceof Error ? e.message : 'error'
+            }`,
+          };
+        }
+      }
+      const mcp = mcpByTool.get(name);
+      if (mcp) {
+        try {
+          const content = (await mcp.srv.callTool(
+            mcp.tool,
+            args,
+          )) as { text?: string }[];
+          const text = content
+            .map((c) => String(c.text ?? ''))
+            .join('\n')
+            .slice(0, 8000);
+          return { ok: true, output: text || '(no output)' };
+        } catch (e) {
+          return {
+            ok: false,
+            output: `mcp tool failed: ${
+              e instanceof Error ? e.message : 'error'
+            }`,
+          };
+        }
+      }
+      return executeTool(opts.root, name, args, {
+        shells,
+        signal: ctrl.signal,
+        vault: opts.secretVault,
+        ...(opts.skills === undefined ? {} : { skills: opts.skills }),
+        // D49dk: this call's approval and nothing else. Built per call, so it
+        // cannot survive into a later one, and filed under the kind that was
+        // approved — a read allowance never reaches a write.
+        ...(approvedOutside === undefined
+          ? {}
+          : approvedKind === 'write'
+            ? { outsideWrite: approvedOutside }
+            : { outsideRead: approvedOutside }),
+        respectGitignore: opts.respectGitignore === true,
+        revealProtected: opts.revealProtected,
+        recordWrites: undoStore
+          ? (caps) => recordWrites(undoStore.dir, opts.root, runId, caps)
+          : undefined,
+      });
+    })();
+    bus.emit({
+      type: 'tool-event',
+      runId,
+      tool: name,
+      phase: 'done',
+      ok: outcome.ok,
+      args,
+      ...(relayDigest === undefined ? {} : { relay: relayDigest }),
+    });
+    // D49av: the host gets one chance to add to what the model is told about a
+    // successful write — how else would Plato learn that the editor reports it
+    // just broke the file? Only writes, only on success, and a failure here is
+    // swallowed: a diagnostics problem must never fail a run.
+    let content = outcome.output;
+    if (outcome.note !== undefined) {
+      content = content.length > 0 ? `${content}\n[plato] ${outcome.note}` : `[plato] ${outcome.note}`;
+      if (!gitignoreNoted) {
+        gitignoreNoted = true;
+        bus.emit({ type: 'notice', runId, text: `[plato] ${outcome.note}` });
+      }
+    }
+    if (outcome.ok && isWriteTool(name) && opts.afterToolResult) {
+      try {
+        const suffix = await opts.afterToolResult({
+          tool: name,
+          args,
+          ok: outcome.ok,
+          signal: ctrl.signal,
+        });
+        if (typeof suffix === 'string' && suffix.length > 0) {
+          content = `${content}\n\n${suffix}`;
+        }
+      } catch {
+        /* best effort — see the comment above */
+      }
+    }
+    // Box 3 (B-10, B-23): a Post event fires only for a call that ran. It can
+    // add labelled context or a note; it can never change the result.
+    if (hooks !== undefined && hookCtx !== undefined) {
+      const after = await hooks.afterTool(
+        { toolUseId: call.id, name, args },
+        {
+          ok: outcome.ok,
+          output: outcome.output,
+          ...(outcome.timeout === true ? { timeout: true } : {}),
+        },
+        hookCtx,
+      );
+      for (const note of after.notes) {
+        content = content.length > 0 ? `${content}\n\n${note}` : note;
+      }
+      for (const piece of [...before.context, ...after.context]) {
+        const block = hookContextBlock(piece.skill, piece.text);
+        content = content.length > 0 ? `${content}\n\n${block}` : block;
+      }
+    }
+    // Box 3 (D2, review 2026-12-04): a skill the MODEL loaded is answered in
+    // its own tool result. Draining here reaches the model in this turn and
+    // keeps the note out of the saved user message, so it is not re-sent
+    // forever — including after the skill's hooks are armed and it is false.
+    if (name === 'skill' && outcome.ok) {
+      for (const text of opts.skills?.takeHookNotices() ?? []) {
+        bus.emit({ type: 'notice', runId, text });
+      }
+      for (const note of opts.skills?.takeHookModelNotes() ?? []) {
+        content = content.length > 0 ? `${content}\n\n${note}` : note;
+      }
+    }
+    judge(name, args, content, outcome.ok ? 'ok' : 'failed');
+    return {
+      cancelled: false,
+      ok: outcome.ok,
+      content,
+      ...(outcome.image === undefined ? {} : { image: outcome.image }),
+    };
+  };
+
+  // Mid-turn tool invocation: a host-supplied provider can run Plato's tools
+  // while completeTurn is in flight. Calls are serialized so two callbacks
+  // cannot race an approval card or the undo store, and bound to the attempt
+  // that issued the request — a late callback from an ended attempt is refused
+  // rather than run.
+  let attemptSeq = 0;
+  let activeAttempt = 0;
+  let invokedThisAttempt = false;
+  let midCallSeq = 0;
+  let midTurnQueue: Promise<unknown> = Promise.resolve();
+  const abortError = (): Error => {
+    const error = new Error('tool call cancelled');
+    error.name = 'AbortError';
+    return error;
+  };
+  const invokeToolForAttempt = (
+    attempt: number,
+  ): ((name: string, args: unknown) => Promise<ToolInvocationResult>) => {
+    return (name: string, args: unknown): Promise<ToolInvocationResult> => {
+      const run = async (): Promise<ToolInvocationResult> => {
+        if (attempt !== activeAttempt || ctrl.signal.aborted) {
+          throw abortError();
+        }
+        invokedThisAttempt = true;
+        const input =
+          args !== null && typeof args === 'object' && !Array.isArray(args)
+            ? (args as Record<string, unknown>)
+            : {};
+        const ran = await runToolCall(
+          { id: `mid-${++midCallSeq}`, name, input },
+          true,
+        );
+        if (ran.cancelled || ctrl.signal.aborted) {
+          throw abortError();
+        }
+        return { ok: ran.ok, output: ran.content };
+      };
+      const next = midTurnQueue.then(run, run);
+      midTurnQueue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+  };
+
+
   // Generous default, clamped to the model's hard provider cap: asking
   // above it is a 400 error (e.g. Haiku 3.5 tops out at 8192).
   const bareModel = splitModelRef(opts.model)?.model ?? opts.model;
@@ -1242,32 +1894,53 @@ async function runLoop(
       // instead of ending the run and losing every turn so far. Each retry is
       // announced, so a stalled turn is explained rather than looking hung.
       res = await withRetry(
-        () => {
+        async () => {
           // D49j: a fresh accumulator per attempt. The adapter reports
           // fragments; the caller wants the text so far. Resetting here is what
           // stops a retry from concatenating onto the text of the attempt it
           // just abandoned — the second attempt REPLACES the first.
           let streamed = '';
-          return client.completeTurn({
-            model: opts.model,
-            system: currentSystem,
-            tools: offeredTools,
-            messages,
-            maxTokens,
-            reasoning: opts.reasoning,
-            cache: opts.cache,
-            signal: ctrl.signal,
-            // Only ask for a stream when someone is watching; otherwise the
-            // blocking path is used, which is what every test fake expects.
-            ...(opts.onTextDelta
-              ? {
-                  onDelta: (t: string) => {
-                    streamed += t;
-                    opts.onTextDelta!(streamed);
-                  },
-                }
-              : {}),
-          });
+          const attempt = ++attemptSeq;
+          activeAttempt = attempt;
+          invokedThisAttempt = false;
+          try {
+            return await client.completeTurn({
+              model: opts.model,
+              system: currentSystem,
+              tools: offeredTools,
+              messages,
+              maxTokens,
+              reasoning: opts.reasoning,
+              cache: opts.cache,
+              signal: ctrl.signal,
+              ...(client.midTurnTools === true
+                ? { invokeTool: invokeToolForAttempt(attempt) }
+                : {}),
+              // Only ask for a stream when someone is watching; otherwise the
+              // blocking path is used, which is what every test fake expects.
+              ...(opts.onTextDelta
+                ? {
+                    onDelta: (t: string) => {
+                      streamed += t;
+                      opts.onTextDelta!(streamed);
+                    },
+                  }
+                : {}),
+            });
+          } catch (e) {
+            // A tool already ran in this attempt. Replaying the request could
+            // run its side effects a second time, so surface the failure
+            // instead of retrying. A plain Error is not a ProviderError, which
+            // is what withRetry reads as retryable.
+            if (invokedThisAttempt && !ctrl.signal.aborted) {
+              throw new Error(e instanceof Error ? e.message : 'provider error');
+            }
+            throw e;
+          } finally {
+            if (activeAttempt === attempt) {
+              activeAttempt = 0;
+            }
+          }
         },
         {
           policy: opts.retry?.policy,
@@ -1450,640 +2123,28 @@ async function runLoop(
     // an event would put megabytes into the JSONL for every run.
     const toolImages: CanonicalContent[] = [];
     for (const call of toolUses) {
-      // Safe point between tool calls (D24b).
-      if (!(await ctrl.gate())) {
+      const ran = await runToolCall(call, false);
+      if (ran.cancelled) {
         reason = 'cancelled';
         stopAfterTools = true;
         break;
       }
-      // D49aw: guidance is new information, so the model gets a fresh chance —
-      // no card is raised on the strength of turns that happened before someone
-      // spoke. Without this a user who helps at turn 4 is asked about turns 1-3.
-      const drained = ctrl.drainGuidance();
-      if (drained.length > 0) stuck.reset();
-      pendingGuidance.push(...drained);
-      const name = call.name;
-      const args = (call.input ?? {}) as ToolArgs;
-
-      // D49k: refuse a path outside the workspace BEFORE asking the user to
-      // approve an action that could never run. The executor enforces the same
-      // rule again — this one is for the user's benefit, that one is the
-      // guarantee.
-      //
-      // D49dk: a READ may go outside with the user's say-so, asked here at the
-      // moment the model tries. The answer approves the resolved absolute paths
-      // for THIS call only; they reach the executor and are not remembered.
-      // D49dk (widened): a WRITE may too, under its own kind — an approval to
-      // read is never spent on a write. With no host hook, the old containment
-      // refusal stands exactly as it was.
-      const escaped = outsidePathArgs(opts.root, name, args);
-      let approvedOutside: string[] | undefined;
-      let approvedKind: 'read' | 'write' | null = null;
-      let contained: string | null = null;
-      if (escaped.length > 0) {
-        const kind: 'read' | 'write' | null = OUTSIDE_READ_TOOLS.includes(name)
-          ? 'read'
-          : OUTSIDE_WRITE_TOOLS.includes(name)
-            ? 'write'
-            : null;
-        let ask: (() => Promise<boolean>) | undefined;
-        if (opts.outsidePath !== undefined && kind !== null) {
-          ask = () => opts.outsidePath!({ paths: escaped, tool: name, kind });
-        } else if (kind === 'read' && opts.outsideRead !== undefined) {
-          ask = () => opts.outsideRead!(escaped, name);
-        }
-        if (kind !== null && ask !== undefined) {
-          if (!(await ask())) {
-            const declined = outsidePathDeclined(kind, name, escaped[0]!);
-            results.push({
-              type: 'tool_result',
-              toolUseId: call.id,
-              content: declined,
-              isError: true,
-            });
-            bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
-            judge(name, args, declined, 'declined');
-            continue;
-          }
-          approvedOutside = escaped.map((p) => outsideAbsolute(opts.root, p));
-          approvedKind = kind;
-        } else {
-          contained = containmentRefusal(opts.root, name, args);
-        }
-      }
-      // D49bb: with a secret map in play, a protected file is READABLE — the
-      // values are masked at the executor — so the pre-flight name refusal must
-      // stand aside for the file tools, or the mask never runs. `shell` keeps it:
-      // a command's output cannot be masked before Plato has seen the values, so
-      // the honest rule there is still "name it and it is refused".
-      //
-      // This is the refinement D49bb makes to D49ai: the token scan is unchanged,
-      // it simply no longer stands in front of a tool that can hand the model a
-      // masked view instead.
-      const secret =
-        opts.secretVault !== undefined && name !== 'shell'
-          ? null
-          : secretRefusal(name as Parameters<typeof secretRefusal>[0], args);
-      const refusal = contained ?? secret;
-      if (refusal !== null) {
-        // D49aq: the guard is loud. It used to push a tool_result to the model
-        // and emit NOTHING, so the transcript showed the same thing whether the
-        // guard refused a call or the model never made one — and a guard whose
-        // refusals cannot be read back cannot be audited or debugged.
-        // D49as: it carries `args` like every other tool-event. Omitting them was
-        // what kept a refusal out of the LIVE log: the host bridge only forwards
-        // an event that has args, so the reason never reached the conversation
-        // even though the transcript view showed it. The reason CODE is the new
-        // field; the arguments were always stripped before the file (D24c).
-        bus.emit({
-          type: 'tool-event',
-          runId,
-          tool: name,
-          phase: 'refused',
-          args,
-          reason: contained !== null ? 'containment' : 'secret',
-        });
-        results.push({
-          type: 'tool_result',
-          toolUseId: call.id,
-          content: refusal,
-          isError: true,
-        });
-        // A guard refusal is deterministic text, so repeating it IS a loop. It
-        // is not a tool FAILURE though, so it never counts toward no-progress.
-        judge(name, args, refusal, 'blocked');
-        continue;
-      }
-
-      // Phase 2 (D49gd): a skill loaded in this run may have subtracted tools.
-      // The next request no longer offers it, and a direct call is refused here
-      // too, naming the skill — the model's tool result says so.
-      const skillRefusal = opts.skills?.disallowedRefusal(name) ?? null;
-      if (skillRefusal !== null) {
-        bus.emit({
-          type: 'tool-event',
-          runId,
-          tool: name,
-          phase: 'refused',
-          args,
-          reason: 'disallowed-tool',
-        });
-        results.push({
-          type: 'tool_result',
-          toolUseId: call.id,
-          content: skillRefusal,
-          isError: true,
-        });
-        judge(name, args, skillRefusal, 'blocked');
-        continue;
-      }
-
-      // D49an: `decideWithArgs` is `decide` plus the read-only-shell allowance,
-      // which is the only verdict that needs the arguments. A command that names
-      // a protected file was already refused above, so it cannot reach this.
-      const mode = opts.getMode();
-      const platform = opts.platform ?? process.platform;
-      const decision = decideWithArgs(name, mode, args, platform);
-
-      // D49cq (amended): plan mode ASKS before a relay, so a call that can never
-      // run is refused here — before the card exists, not after the user has
-      // judged a message that was never sendable. The executor runs the same
-      // check for the modes that reach it without a card.
-      if (decision === 'ask' && name === 'send_to_session') {
-        const relay = relayRefusal(
-          args,
-          opts.origin,
-          opts.originFrom,
-          sessionSends,
-          opts.sessions !== undefined,
-        );
-        if (relay !== null) {
-          bus.emit({
-            type: 'tool-event',
-            runId,
-            tool: name,
-            phase: 'refused',
-            args,
-            reason: 'relay',
-          });
-          results.push({
-            type: 'tool_result',
-            toolUseId: call.id,
-            content: relay,
-            isError: true,
-          });
-          judge(name, args, relay, 'blocked');
-          continue;
-        }
-      }
-
-      // Box 2: an approved `allowed-tools` grant turns `ask` into `allow` —
-      // and nothing else. The verdict is still `ask` after the relay and the
-      // secret/containment checks above, so a grant cannot resurrect a refusal
-      // or reach a `deny`; `auto` was already `allow`.
-      const granted = decision === 'ask' && opts.skills?.grantFor(name, args) === true;
-      let allowed = decision === 'allow' || granted;
-
-      if (decision === 'deny') {
-        // M0 (D49cf): on Windows a shell command is denied in plan because the
-        // allowlist cannot prove anything about it. Say that, rather than the
-        // generic mode line, so the model knows what to do instead.
-        const blockedMsg =
-          platform === 'win32' && name === 'shell' && mode === 'plan'
-            ? 'blocked: Plato cannot prove a command is read-only on Windows. ' +
-              'Use the file tools or the git tool, or switch to edit.'
-            : `blocked: ${name} is not permitted in ${mode} mode`;
-        results.push({
-          type: 'tool_result',
-          toolUseId: call.id,
-          content: blockedMsg,
-          isError: true,
-        });
-        bus.emit({ type: 'tool-event', runId, tool: name, phase: 'denied', args });
-        judge(name, args, blockedMsg, 'blocked');
-        continue;
-      }
-
-      // Box 3 (B-9): a consented `PreToolUse` hook runs after the mode and
-      // removal decisions and BEFORE the approval card, so a call a hook will
-      // stop never asks the person to approve it. A block is a tool result and
-      // the run continues (B-22); it is not a mode denial. Context a Pre hook
-      // added before a LATER one blocked is dropped with the result: the call
-      // never ran, so there is nothing to annotate.
-      const hookCtx =
-        hooks === undefined
-          ? undefined
-          : {
-              runId,
-              mode,
-              emit: (event: AgentEvent) => bus.emit(event),
-              ...(opts.secretVault === undefined ? {} : { vault: opts.secretVault }),
-            };
-      const before =
-        hooks === undefined || hookCtx === undefined
-          ? { context: [] as Array<{ skill: string; text: string }> }
-          : await hooks.beforeTool({ toolUseId: call.id, name, args }, hookCtx);
-      if (before.blocked !== undefined) {
-        results.push({
-          type: 'tool_result',
-          toolUseId: call.id,
-          content: before.blocked,
-          isError: true,
-        });
-        // A deterministic block, so a repeat IS a loop — but it is not a tool
-        // failure and must not count toward the no-progress watch.
-        judge(name, args, before.blocked, 'blocked');
-        continue;
-      }
-
-      if (decision === 'ask' && !granted) {
-        bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
-        const preview = await buildApprovalPreview(
-          opts.root,
-          name,
-          args,
-          undefined,
-          opts.secretVault,
-          opts.origin === 'session',
-        );
-        bus.emit({ type: 'approval-requested', runId, tool: name, preview });
-        const host = approvalHost(name, args);
-        allowed = await opts.approve({
-          tool: name,
-          args,
-          preview,
-          runId,
-          ...(host !== undefined ? { host } : {}),
-        });
-        bus.emit({ type: 'approval-decided', runId, tool: name, allowed });
-        if (!allowed) {
-          // D49cq (amended): a declined relay says what did NOT happen, so the
-          // model can act on it — offer the message again only if the user asks,
-          // and carry on without it.
-          const declined =
-            name === 'send_to_session'
-              ? 'send_to_session: the user declined to send this message. Nothing was sent. Continue without it, and do not ask again unless they raise it.'
-              : 'user declined this action';
-          results.push({
-            type: 'tool_result',
-            toolUseId: call.id,
-            content: declined,
-            isError: true,
-          });
-          bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
-          // D49aw: the user's own refusal is invisible here. Counting it would
-          // raise "you look stuck" at the user because the USER said no — and in
-          // `edit`/`act` mode that is five clicks away from a nuisance.
-          judge(name, args, declined, 'declined');
-          continue;
-        }
-      }
-
-      if (decision === 'allow') {
-        bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
-      }
-      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'allowed', args });
-
-      // D49cq (amended): set by a send that reached its target, so the record
-      // can say whether this run sent or replied — the target and the size, never
-      // the text (the same rule that strips tool args).
-      let relayDigest: { kind: 'send' | 'reply'; to: string; chars: number } | undefined;
-      const outcome = await (async () => {
-        // D49cb: request_mode routes through the host's mode card. The loop
-        // never changes the mode: it validates the request, asks the host, and
-        // hands the user's answer back to the model as a tool result.
-        if (name === 'request_mode') {
-          if (!opts.requestMode) {
-            return {
-              ok: false,
-              output: 'request_mode is not available in this host. Say in one sentence what you would do if the mode allowed it.',
-            };
-          }
-          const raw = args['mode'];
-          if (raw !== 'plan' && raw !== 'edit' && raw !== 'auto') {
-            return { ok: false, output: 'request_mode: mode must be plan, edit or auto.' };
-          }
-          if (raw === opts.getMode()) {
-            return { ok: false, output: `request_mode: Plato is already in ${raw} mode.` };
-          }
-          const reason = typeof args['reason'] === 'string' ? args['reason'].slice(0, 300) : '';
-          try {
-            const res = await opts.requestMode({ mode: raw, reason });
-            return { ok: res.ok, output: res.note };
-          } catch (e) {
-            return {
-              ok: false,
-              output: `request_mode failed: ${e instanceof Error ? e.message : 'error'}`,
-            };
-          }
-        }
-        // D49cq: live sessions. These branches are here, not in the executor,
-        // because the HOST owns the registry and the delivery — core only
-        // validates and shapes what the model sees. Policy has already run:
-        // plan denies send_to_session before this point.
-        if (name === 'list_sessions') {
-          if (!opts.sessions) {
-            return { ok: false, output: 'list_sessions is not available in this host.' };
-          }
-          try {
-            const peers = await opts.sessions.list();
-            if (peers.length === 0) {
-              return { ok: true, output: 'No other live Plato sessions.' };
-            }
-            return {
-              ok: true,
-              output: peers
-                .map(
-                  (peer, index) =>
-                    `${index + 1}. ${peer.id}  ${peer.name}  ${peer.host}  ${
-                      peer.busy ? 'busy' : 'idle'
-                    }\n   ${peer.summary}\n   folder: ${peer.cwd}`,
-                )
-                .join('\n'),
-            };
-          } catch (e) {
-            return {
-              ok: false,
-              output: `list_sessions failed: ${e instanceof Error ? e.message : 'error'}`,
-            };
-          }
-        }
-        if (name === 'send_to_session') {
-          // The same pre-flight the plan-mode card runs, so the two cannot
-          // disagree: the chain rule, the per-run cap, and a message that cannot
-          // be sent.
-          const refusal = relayRefusal(
-            args,
-            opts.origin,
-            opts.originFrom,
-            sessionSends,
-            opts.sessions !== undefined,
-          );
-          if (refusal !== null) return { ok: false, output: refusal };
-          // The helper has already refused an absent host; this narrows the
-          // type for the call below and can never fire.
-          const sessions = opts.sessions;
-          if (sessions === undefined) return { ok: false, output: RELAY_UNAVAILABLE };
-          const to = typeof args['to'] === 'string' ? args['to'].trim() : '';
-          const text = typeof args['text'] === 'string' ? args['text'] : '';
-          // A run that arrived from a message is answering it, so the text is
-          // marked as a reply and the receiving run cannot send again.
-          const isReply = opts.origin === 'session';
-          sessionSends += 1;
-          try {
-            const res = await sessions.send(to, text, isReply ? { reply: true } : undefined);
-            if (res.ok) {
-              relayDigest = {
-                kind: isReply ? 'reply' : 'send',
-                to: res.to.id,
-                chars: text.length,
-              };
-              if (isReply) {
-                return {
-                  ok: true,
-                  output:
-                    res.status === 'queued'
-                      ? `your reply is queued at ${res.to.name} [${res.to.id}] — it is busy`
-                      : `reply delivered to ${res.to.name} [${res.to.id}]`,
-                };
-              }
-              return {
-                ok: true,
-                output:
-                  res.status === 'queued'
-                    ? `queued at ${res.to.name} [${res.to.id}] — it is busy`
-                    : `delivered to ${res.to.name} [${res.to.id}]`,
-              };
-            }
-            switch (res.reason) {
-              case 'unknown':
-                return {
-                  ok: false,
-                  output: isReply
-                    ? 'send_to_session: the session that sent you this task is no longer running, so the reply could not be delivered.'
-                    : `no live session matches "${to}".`,
-                };
-              case 'ambiguous':
-                return {
-                  ok: false,
-                  output: `more than one session matches "${to}": ${
-                    res.detail ?? 'several'
-                  }. Address one by id.`,
-                };
-              case 'self':
-                return { ok: false, output: 'that is this session.' };
-              case 'closed':
-                return { ok: false, output: `session ${to} is no longer running.` };
-              case 'empty':
-                return { ok: false, output: 'send_to_session: the message is empty.' };
-              case 'too-long':
-                return {
-                  ok: false,
-                  output: `send_to_session: the message is over ${MAX_MESSAGE_CHARS} characters.`,
-                };
-              case 'not-accepting':
-                return {
-                  ok: false,
-                  output:
-                    res.detail === undefined
-                      ? `session ${to} is running non-interactively and cannot take messages.`
-                      : `session ${to} refused the message: ${res.detail}`,
-                };
-              case 'error':
-                return {
-                  ok: false,
-                  output: `send_to_session failed: ${res.detail ?? 'delivery failed'}`,
-                };
-            }
-            return { ok: false, output: 'send_to_session failed: unknown error' };
-          } catch (e) {
-            return {
-              ok: false,
-              output: `send_to_session failed: ${e instanceof Error ? e.message : 'error'}`,
-            };
-          }
-        }
-        // ask_user routes through the shell's user-question UI (D34).
-        // The model can ask multiple questions at once.
-        if (name === 'ask_user' && opts.askUser) {
-          try {
-            const raw = Array.isArray(args['questions']) ? args['questions'] : [];
-            // D49bh: questions whose recommendation named no option on the card.
-            const droppedRecommended: string[] = [];
-            const questions = raw.map((q) => {
-              const rec = q as unknown as Record<string, unknown>;
-              // D49bd: the tab label. Trimmed, and a blank one becomes undefined
-              // rather than an empty tab — the view falls back to the number.
-              const header = typeof rec['header'] === 'string' ? rec['header'].trim() : '';
-              const options = Array.isArray(rec['options'])
-                ? (rec['options'] as unknown[]).map(String)
-                : [];
-              const asked = typeof rec['recommended'] === 'string' ? rec['recommended'] : undefined;
-              const recommended = resolveRecommended(options, asked);
-              // D49bh: a recommendation that resolves to nothing does NOT block
-              // the ask. Refusing a malformed call was already rejected for this
-              // tool (the card would then fail to show a question the model had
-              // already decided to ask), and a missing marker is cosmetic where a
-              // withheld question is not. It is recorded instead, because a drop
-              // nobody can see is the failure this whole entry is about.
-              if (asked !== undefined && asked.trim().length > 0 && recommended === undefined) {
-                droppedRecommended.push(String(rec['question'] ?? ''));
-              }
-              return {
-                question: String(rec['question'] ?? ''),
-                header: header || undefined,
-                context: typeof rec['context'] === 'string' ? rec['context'] : undefined,
-                options,
-                recommended,
-                // D49al: only an explicit `true` makes a question multi-select,
-                // so a model that omits the field keeps single-answer behaviour.
-                multiple: rec['multiple'] === true,
-              };
-            });
-            if (questions.length === 0) {
-              return { ok: false, output: 'ask_user: no questions provided' };
-            }
-            if (droppedRecommended.length > 0) {
-              // The list is bounded by the ask itself (1-4 questions), so one
-              // notice carries all of them without a cap of its own.
-              bus.emit({
-                type: 'notice',
-                runId,
-                text: droppedRecommended.length === 1
-                  ? `[plato] no recommendation was marked on "${droppedRecommended[0]}" — the option it named is not one of the choices.`
-                  : `[plato] no recommendation was marked on ${droppedRecommended.length} questions — the option each one named is not one of its choices.`,
-              });
-            }
-            const answers = await opts.askUser({ questions });
-            const text = answers
-              .map((a, i) =>
-                questions.length === 1
-                  ? String(a)
-                  : // D49al: the singular/plural label is the only signal the model
-                    // gets that a question allowed several picks. Without it a
-                    // multi answer reads exactly like a single one that happens to
-                    // contain semicolons.
-                    `Q${i + 1}: ${questions[i]!.question}\n${
-                      questions[i]!.multiple ? 'Answers' : 'Answer'
-                    }: ${String(a)}`,
-              )
-              .join('\n\n');
-            return { ok: true, output: text || '(no answer given)' };
-          } catch (e) {
-            return {
-              ok: false,
-              output: `ask_user failed: ${
-                e instanceof Error ? e.message : 'error'
-              }`,
-            };
-          }
-        }
-        const mcp = mcpByTool.get(name);
-        if (mcp) {
-          try {
-            const content = (await mcp.srv.callTool(
-              mcp.tool,
-              args,
-            )) as { text?: string }[];
-            const text = content
-              .map((c) => String(c.text ?? ''))
-              .join('\n')
-              .slice(0, 8000);
-            return { ok: true, output: text || '(no output)' };
-          } catch (e) {
-            return {
-              ok: false,
-              output: `mcp tool failed: ${
-                e instanceof Error ? e.message : 'error'
-              }`,
-            };
-          }
-        }
-        return executeTool(opts.root, name, args, {
-          shells,
-          signal: ctrl.signal,
-          vault: opts.secretVault,
-          ...(opts.skills === undefined ? {} : { skills: opts.skills }),
-          // D49dk: this call's approval and nothing else. Built per call, so it
-          // cannot survive into a later one, and filed under the kind that was
-          // approved — a read allowance never reaches a write.
-          ...(approvedOutside === undefined
-            ? {}
-            : approvedKind === 'write'
-              ? { outsideWrite: approvedOutside }
-              : { outsideRead: approvedOutside }),
-          respectGitignore: opts.respectGitignore === true,
-          revealProtected: opts.revealProtected,
-          recordWrites: undoStore
-            ? (caps) => recordWrites(undoStore.dir, opts.root, runId, caps)
-            : undefined,
-        });
-      })();
-      bus.emit({
-        type: 'tool-event',
-        runId,
-        tool: name,
-        phase: 'done',
-        ok: outcome.ok,
-        args,
-        ...(relayDigest === undefined ? {} : { relay: relayDigest }),
-      });
-      // D49av: the host gets one chance to add to what the model is told about a
-      // successful write — how else would Plato learn that the editor reports it
-      // just broke the file? Only writes, only on success, and a failure here is
-      // swallowed: a diagnostics problem must never fail a run.
-      let content = outcome.output;
-      if (outcome.note !== undefined) {
-        content = content.length > 0 ? `${content}\n[plato] ${outcome.note}` : `[plato] ${outcome.note}`;
-        if (!gitignoreNoted) {
-          gitignoreNoted = true;
-          bus.emit({ type: 'notice', runId, text: `[plato] ${outcome.note}` });
-        }
-      }
-      if (outcome.ok && isWriteTool(name) && opts.afterToolResult) {
-        try {
-          const suffix = await opts.afterToolResult({
-            tool: name,
-            args,
-            ok: outcome.ok,
-            signal: ctrl.signal,
-          });
-          if (typeof suffix === 'string' && suffix.length > 0) {
-            content = `${content}\n\n${suffix}`;
-          }
-        } catch {
-          /* best effort — see the comment above */
-        }
-      }
-      // Box 3 (B-10, B-23): a Post event fires only for a call that ran. It can
-      // add labelled context or a note; it can never change the result.
-      if (hooks !== undefined && hookCtx !== undefined) {
-        const after = await hooks.afterTool(
-          { toolUseId: call.id, name, args },
-          {
-            ok: outcome.ok,
-            output: outcome.output,
-            ...(outcome.timeout === true ? { timeout: true } : {}),
-          },
-          hookCtx,
-        );
-        for (const note of after.notes) {
-          content = content.length > 0 ? `${content}\n\n${note}` : note;
-        }
-        for (const piece of [...before.context, ...after.context]) {
-          const block = hookContextBlock(piece.skill, piece.text);
-          content = content.length > 0 ? `${content}\n\n${block}` : block;
-        }
-      }
-      // Box 3 (D2, review 2026-12-04): a skill the MODEL loaded is answered in
-      // its own tool result. Draining here reaches the model in this turn and
-      // keeps the note out of the saved user message, so it is not re-sent
-      // forever — including after the skill's hooks are armed and it is false.
-      if (name === 'skill' && outcome.ok) {
-        for (const text of opts.skills?.takeHookNotices() ?? []) {
-          bus.emit({ type: 'notice', runId, text });
-        }
-        for (const note of opts.skills?.takeHookModelNotes() ?? []) {
-          content = content.length > 0 ? `${content}\n\n${note}` : note;
-        }
-      }
       results.push({
         type: 'tool_result',
         toolUseId: call.id,
-        content,
-        isError: !outcome.ok,
+        content: ran.content,
+        isError: !ran.ok,
       });
-      if (outcome.image !== undefined) {
+      if (ran.image !== undefined) {
         toolImages.push({
           type: 'image',
-          mime: outcome.image.mime,
-          data: outcome.image.data,
-          ...(outcome.image.width !== undefined && outcome.image.height !== undefined
-            ? { width: outcome.image.width, height: outcome.image.height }
+          mime: ran.image.mime,
+          data: ran.image.data,
+          ...(ran.image.width !== undefined && ran.image.height !== undefined
+            ? { width: ran.image.width, height: ran.image.height }
             : {}),
         });
       }
-      judge(name, args, content, outcome.ok ? 'ok' : 'failed');
     }
 
     if (stopAfterTools) {
