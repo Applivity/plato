@@ -441,12 +441,23 @@ namespace Plato.Vs.Bridge
                     }
 
                     var description = tool.Value<string>("description") ?? string.Empty;
+                    var arguments = BuildArguments(tool["inputSchema"] as JObject);
+                    // The Copilot API answers 400 BadRequest for a function
+                    // tool whose parameters object is missing (the service
+                    // emits none for a zero-property tool), so a tool with
+                    // no parameters is not offered through Copilot here.
+                    if (arguments.Count == 0)
+                    {
+                        _log("copilot.send " + requestId + " skipped no-parameter tool " + name);
+                        continue;
+                    }
+
                     var descriptor = new CopilotLocalFunctionDescriptor(
                         name!,
                         description,
                         CopilotConfirmationRequirement.NotRequired)
                     {
-                        Arguments = BuildArguments(tool["inputSchema"] as JObject),
+                        Arguments = arguments,
                         IsEnabledByDefault = true,
                         ReturnType = CopilotTypeName.Get(typeof(string)),
                         Function = new BridgeFunction(_invokeTool, requestId, name!, cancellationToken),
@@ -640,9 +651,15 @@ namespace Plato.Vs.Bridge
                 }
                 else
                 {
+                    var description = propertySchema?.Value<string>("description");
+                    if (string.IsNullOrEmpty(description))
+                    {
+                        description = "The " + property.Name.Replace('_', ' ') + " input.";
+                    }
+
                     arguments.Add(new CopilotFunctionInputDescriptor(
                         property.Name,
-                        propertySchema?.Value<string>("description") ?? string.Empty,
+                        description!,
                         ClrTypeFor(jsonType))
                     {
                         IsRequired = isRequired,
