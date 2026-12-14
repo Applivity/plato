@@ -1,11 +1,13 @@
 /**
  * GitHub Copilot in a host without vscode.lm (2026-12-11, D49gy).
  *
- * The Visual Studio shim has no Language Model API. The settings payload must
- * say so, Connect must refuse with a plain sentence instead of doing nothing,
- * and a hand-written Copilot connection must fail with a sentence, not a crash.
- * The signed-in path is proved by the provider unit tests and the installed
- * window capture; this proves the host's guard rails.
+ * 2026-12-15: the Visual Studio shim gained `vscode.lm` for the Copilot
+ * prototype, so this guard-rail test runs against a test-only copy of that
+ * shim with `lm` removed (`no-lm-shim.ts`). The settings payload must say the
+ * API is missing, Connect must refuse with a plain sentence instead of doing
+ * nothing, and a hand-written Copilot connection must fail with a sentence,
+ * not a crash. The signed-in path is proved by the provider unit tests and the
+ * installed window capture; this proves the host's guard rails.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -20,7 +22,7 @@ import {
   setScript,
   settings,
   startCopilotHost,
-  startHost,
+  startNoLmHost,
   stub,
   waitPost,
 } from './host-harness.mjs';
@@ -28,7 +30,7 @@ import { fireModelChange, fireSessionChange, resetFake } from './fake-lm-vscode.
 
 try {
   /* ------------------------------------ the payload names the host limitation */
-  const host = await startHost();
+  const host = await startNoLmHost();
 
   const from = posts.length;
   host.receive({ type: 'openSettings' });
@@ -65,7 +67,7 @@ try {
 
   /* ------------------------- a stored Copilot connection runs and fails plainly */
   await setScript([{ text: 'never reached' }]);
-  const configured = await startHost({
+  const configured = await startNoLmHost({
     settings: {
       ...settings,
       'plato.connections': [{ id: 'copilot', kind: 'copilot', models: ['a-model'] }],

@@ -214,6 +214,63 @@ export async function startCopilotHost(options = {}) {
   return host;
 }
 
+/* ---------------------------------------------------- the no-lm VS host */
+
+const NOLM_SHIM = join(HERE, 'no-lm-shim.ts');
+let noLmStart;
+let noLmState;
+
+async function noLmHostStarter() {
+  if (noLmStart === undefined) {
+    assert.ok(existsSync(NOLM_SHIM), `${NOLM_SHIM} is missing`);
+    const noLmBundle = join(BUILD, 'host-no-lm.cjs');
+    await esbuild.build({
+      entryPoints: [HOST_ENTRY],
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'cjs',
+      outfile: noLmBundle,
+      logLevel: 'silent',
+      define: { 'import.meta.url': '"file:///"' },
+      plugins: [
+        {
+          name: 'vscode-no-lm-shim',
+          setup(build_) {
+            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: NOLM_SHIM }));
+          },
+        },
+      ],
+    });
+    noLmStart = createRequire(import.meta.url)(noLmBundle).start;
+  }
+  return noLmStart;
+}
+
+/**
+ * Start a host whose shim has no `vscode.lm` (2026-12-15). The real Visual
+ * Studio shim supplies `lm` now; the guard-rail tests still check the plain
+ * answers a host without one gives.
+ */
+export async function startNoLmHost(options = {}) {
+  const startNoLm = await noLmHostStarter();
+  if (noLmState === undefined) {
+    noLmState = mkdtempSync(join(tmpdir(), 'plato-no-lm-state-'));
+  }
+  const from = posts.length;
+  const host = startNoLm({
+    root: options.root ?? ROOT,
+    stateDir: options.stateDir ?? noLmState,
+    settings: options.settings ?? settings,
+    secrets: options.secrets ?? { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /** Everything the host posted, in order, and when each reached the chat. */
 export const posts = [];
 export const stamps = [];
