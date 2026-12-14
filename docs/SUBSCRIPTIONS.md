@@ -292,20 +292,24 @@ server-initiated and permission-gated. The licence permits driving the CLI
 so permission was never the blocker — the missing completion surface is. The
 CLI stays on API keys.
 
-**Visual Studio: possible, but unsupported and unproven.** An undocumented
-Copilot brokered service exists in the installed IDE:
+**Visual Studio: prototype-proven, unsupported (2026-12-15).** An
+undocumented Copilot brokered service exists in the installed IDE:
 `Microsoft.VisualStudio.Copilot` version 0.3, audience `0x10000003`
 (PublicSdk | Local), with `ICopilotService` and `ICopilotSession`
 (`SendRequestAsync`, `GetModelsAsync`), present in both Visual Studio 2026
-18.11 and Visual Studio 2022 17.14. Verified statically on DESKTOP-318OGGK on
-2026-12-11 (assembly SHA-256 `1F036990…DF3612`; pkgdef lines 67 and 69; XML
-lines 8284 and 8485). Nobody has called it from a third party, there is no
-NuGet package and no support statement, a build would reference the
-install-path assembly, and the contracts licence is pre-release. This corrects
-the earlier "no comparable public model API found", which was too strong.
+18.11 and Visual Studio 2022 17.14 (verified statically on DESKTOP-318OGGK on
+2026-12-11; assembly SHA-256 `1F036990…DF3612`; pkgdef lines 67 and 69; XML
+lines 8284 and 8485). On 2026-12-15 a third-party Visual Studio extension
+prototype drove it and completed two chat turns on the Copilot plan signed in
+to the window (see "2026-12-15: the Visual Studio Copilot prototype" below).
+The service stays undocumented and unsupported: no NuGet package, no support
+statement, marked "for evaluation purposes only", and referenced from the
+install path. The prototype is an internal build, not a public release, and no
+announcement is made. This corrects the earlier "no comparable public model API
+found", which was too strong.
 
-**Decision pending with the founder.** Fund a short prototype that asks the
-service for a model list and one reply before any adapter work is planned.
+**Release awaits the founder's word.** The joint release shape is VS Code
+0.31.55 and Visual Studio 0.5.36, in source only.
 
 **The standing rule is unchanged.** Plato must stay the agent; nothing here
 borrows a vendor login.
@@ -383,6 +387,58 @@ borrows a vendor login.
   with VS 2026 running, launched with the environment variable for that session
   only; the probe extension `CopilotProbe.Throwaway` 0.0.1 is installed in the
   test profile.
+
+### 2026-12-15: the Visual Studio Copilot prototype
+
+**Built and proven on Windows 11** (VS 2026 18.11, profile `18.0_a5c2be9c`,
+launched with `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true`). Ten commits on
+`main`, local only (nine feature commits `29f7b73` to `2b6cbcd`, then the
+test-only `0115198`, which restores the 60 no-lm guard-rail checks with a
+test-only shim): `29f7b73` the core seam (`TurnRequest.invokeTool`,
+`ChatProvider.midTurnTools`; core suite 62 files, 1,457 passed); `69df00c` VS
+Code 0.31.55 (the shared host runs tools mid-request as `__platoInvokeTool`,
+host-aware card and wording, tolerant model metadata, cancelled empty success;
+43/43 unit files and render suites pass); `c75bd0c` the Visual Studio package
+prototype (a `vscode.lm` shim, `copilot.*` RPC, a C# `CopilotBridge` in its own
+non-WPF assembly `Plato.Vs.Copilot`, the contract DLL referenced from the VS
+install and not shipped); then `0c9f85a`, `6550217`, `0d7bd15`, `28d3589`,
+`20809c5` and `2b6cbcd` (typed tool descriptors and diagnostics logging;
+array/object schema; zero-property tool skipped and fallback descriptions; tool
+descriptions cut to the API's 1024 characters; version 0.5.36; JSON-encoded
+array/object tool arguments decoded before the tool runs, invalid JSON left a
+string with a warning). The bridge uses only its own `StartSessionAsync`
+session and never reads the user's Copilot data.
+
+The proof: the Settings card read "GitHub Copilot [Experimental] [Connected]
+Ready — using the GitHub Copilot plan signed in to this window. Models — 35
+available", with no VS Code copy and no Sign in or Reload buttons. Turn 1
+(`gpt-5.3-codex`) called `read_file` through the live callback mid-request
+(done in 12 s, 1 tool call, about 5.6k tokens, no price; run `mxns6wto46ab`).
+Turn 2 ran `shell`, drew the approval card, was allowed once, and answered
+`approval-check` (done in 56 s; run `mxnsa1fkm7tp`). Turn 3, on VSIX
+`eb2588955bec2dd6cbe95952164f840600a8855098a982d9bcdae648fac2fde0`
+(34,096,496 bytes, manifest 0.5.36, extension `1wjl5y5q.c4k`), made one
+`todo_write` call (`ok:true`, plan box "Plan — 0 of 2 steps done", answer
+DONE, "done in 8s · 1 tool call · ~5.6k tok"; run `mxnt0zqi6mh9`). Evidence on
+the box: `C:\src\plato-vs-field\evidence\copilot-*.png` and
+`host-20261214-132433-6b3a6c6d.log`.
+
+**Constraints.** Undocumented, unsupported brokered service marked "for
+evaluation purposes only"; needs the hidden setting
+`copilot.general.chat.useHarnessChatSessionView` (default off, requires a
+restart); no streaming (the answer appears when the turn ends); no token usage
+from the API (the ~ estimate stays); 35 of 45 models offered (the VS UI enables
+17; default `gpt-5.3-codex`); exact model matching (`RequireExactFamily`;
+unavailable → an error sentence); no consent dialog in any probe; no
+model-change or sign-out events; sends serialised per session; tools only
+through a live callback mid-request (no two-step tool result); array and object
+tool parameters travel as JSON-encoded strings on the wire and are decoded
+before Plato's tool runner uses them (invalid JSON stays a string with a
+warning) — `todo_write` is proven, while `ask_user`, `apply_diff` and
+`apply_patch` were not individually run in Visual Studio — and the
+JavaScript-schema (`JsonNode`) route for them is refused with HTTP 400;
+zero-parameter `list_sessions` not offered; tool descriptions cut to 1024
+characters.
 
 ## Sources
 
