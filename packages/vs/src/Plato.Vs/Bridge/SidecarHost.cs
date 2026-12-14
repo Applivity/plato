@@ -38,6 +38,7 @@ namespace Plato.Vs.Bridge
         private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
         private readonly Dictionary<long, PendingRequest> _pending = new Dictionary<long, PendingRequest>();
         private readonly object _logGate = new object();
+        private readonly CopilotBridge _copilot;
 
         private Process? _process;
         private long _nextId;
@@ -58,6 +59,7 @@ namespace Plato.Vs.Bridge
             _windowId = windowId;
             _logPath = PlatoPaths.NewLogFile(windowId);
             _version = ReadVersion(extensionDirectory);
+            _copilot = new CopilotBridge(InvokeToolAsync);
         }
 
         /// <summary>
@@ -202,7 +204,14 @@ namespace Plato.Vs.Bridge
             Log("sidecar initialized for " + root);
         }
 
-        public async Task<JToken?> RequestAsync(string method, object parameters, TimeSpan timeout)
+        public Task<JToken?> RequestAsync(string method, object parameters, TimeSpan timeout) =>
+            RequestAsync(method, parameters, timeout, CancellationToken.None);
+
+        public async Task<JToken?> RequestAsync(
+            string method,
+            object parameters,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
         {
             await AwaitStartAsync().ConfigureAwait(false);
             var process = _process;
@@ -220,15 +229,26 @@ namespace Plato.Vs.Bridge
 
             await WriteLineAsync(Protocol.Request(id, method, parameters)).ConfigureAwait(false);
 
-            var completed = await Task.WhenAny(pending.Completion.Task, Task.Delay(timeout)).ConfigureAwait(false);
-            if (completed != pending.Completion.Task)
+            using (var delayGate = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                lock (_pending)
+                var delay = Task.Delay(timeout, delayGate.Token);
+                var completed = await Task.WhenAny(pending.Completion.Task, delay).ConfigureAwait(false);
+                if (completed != pending.Completion.Task)
                 {
-                    _pending.Remove(id);
+                    lock (_pending)
+                    {
+                        _pending.Remove(id);
+                    }
+
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+
+                    throw new TimeoutException(method + " timed out after " + timeout.TotalSeconds.ToString("0") + " s");
                 }
 
-                throw new TimeoutException(method + " timed out after " + timeout.TotalSeconds.ToString("0") + " s");
+                delayGate.Cancel();
             }
 
             var response = await pending.Completion.Task.ConfigureAwait(false);
@@ -395,6 +415,12 @@ namespace Plato.Vs.Bridge
                 case "editor.open":
                 case "editor.closeActive":
                     HandleEditor(id, method, parameters);
+                    return;
+                case "copilot.listModels":
+                case "copilot.send":
+                case "copilot.cancel":
+                case "copilot.status":
+                    HandleCopilot(id, method, parameters);
                     return;
                 default:
                     if (id != null)
@@ -610,6 +636,79 @@ namespace Plato.Vs.Bridge
             });
         }
 
+        /// <summary>
+        /// Copilot calls run on a worker thread: the probe measured every
+        /// ICopilotService and ICopilotSession call succeeding from the thread
+        /// pool, and a turn can wait minutes on the model or a tool approval.
+        /// </summary>
+        private void HandleCopilot(long? id, string method, JObject parameters)
+        {
+            if (id == null)
+            {
+                return;
+            }
+
+            var requestId = id.Value;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    object result;
+                    switch (method)
+                    {
+                        case "copilot.listModels":
+                            result = await _copilot.ListModelsAsync().ConfigureAwait(false);
+                            break;
+                        case "copilot.send":
+                            result = await _copilot.SendAsync(parameters).ConfigureAwait(false);
+                            break;
+                        case "copilot.cancel":
+                            result = _copilot.Cancel(parameters);
+                            break;
+                        case "copilot.status":
+                            result = await _copilot.StatusAsync().ConfigureAwait(false);
+                            break;
+                        default:
+                            result = new { ok = false };
+                            break;
+                    }
+
+                    await RespondAsync(requestId, result).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    Log(method + ": " + error.Message);
+                    await RespondErrorAsync(requestId, -32000, error.Message).ConfigureAwait(false);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Runs one live Copilot tool through the sidecar's tool runner. The
+        /// approval card can wait minutes, so the call waits up to 30 minutes
+        /// and stops early when the Copilot request is cancelled.
+        /// </summary>
+        private async Task<string> InvokeToolAsync(
+            string requestId,
+            string toolName,
+            JToken? args,
+            CancellationToken cancellationToken)
+        {
+            var result = await RequestAsync(
+                "copilot.tool.invoke",
+                new { requestId, name = toolName, args = args ?? JValue.CreateNull() },
+                TimeSpan.FromMinutes(30),
+                cancellationToken).ConfigureAwait(false);
+            if (result == null)
+            {
+                return string.Empty;
+            }
+
+            return result.Type == JTokenType.String
+                ? result.Value<string>() ?? string.Empty
+                : result.Value<string>("output") ?? string.Empty;
+        }
+
         private Task RespondAsync(long id, object result) => WriteLineAsync(Protocol.Success(id, result));
 
         private Task RespondErrorAsync(long id, long code, string message) =>
@@ -677,6 +776,7 @@ namespace Plato.Vs.Bridge
             }
 
             _disposed = true;
+            _copilot.Dispose();
             var process = _process;
             _process = null;
             if (process == null)

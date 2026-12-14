@@ -47,6 +47,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The Copilot bridge is a separate non-WPF assembly: the WPF markup
+         compiler cannot load the Visual Studio Copilot contract's metadata,
+         and that project compiles it against the installed contract instead. -->
+    <ProjectReference Include="..\Plato.Vs.Copilot\Plato.Vs.Copilot.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="System.Design" />
   </ItemGroup>
 

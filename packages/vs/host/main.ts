@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { start, type StartedHost } from './entry.ts';
+import { invokeToolCallback } from './copilot-live.ts';
 import {
   isResponse,
   timeoutFor,
@@ -34,7 +35,7 @@ const pending = new Map<
   {
     resolve(value: unknown): void;
     reject(error: Error): void;
-    timer: NodeJS.Timeout;
+    timer: NodeJS.Timeout | null;
   }
 >();
 
@@ -62,10 +63,14 @@ function request(
   nextRequestId += 1;
   send({ id, method, params });
   return new Promise<unknown>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`${method} timed out after ${timeoutFor(method)} ms`));
-    }, timeoutFor(method));
+    const timeout = timeoutFor(method);
+    const timer =
+      timeout > 0
+        ? setTimeout(() => {
+            pending.delete(id);
+            reject(new Error(`${method} timed out after ${timeout} ms`));
+          }, timeout)
+        : null;
     pending.set(id, { resolve, reject, timer });
   });
 }
@@ -304,6 +309,26 @@ async function handleRequest(message: {
         result = { ok: true };
         break;
       }
+      case 'copilot.tool.invoke': {
+        // The C# bridge runs a tool call from inside a Copilot turn. The
+        // requestId names the send that declared the tool, whose live
+        // callback is the shared provider's invokeTool runner.
+        const requestId = params['requestId'];
+        const name = params['name'];
+        if (typeof requestId !== 'string' || typeof name !== 'string') {
+          fail(-32602, 'copilot.tool.invoke: requestId and name are required');
+        }
+        try {
+          result = await invokeToolCallback(requestId, name, params['args']);
+        } catch (error) {
+          // A rejected callback (cancel or tool failure) must still leave the
+          // model a sentence to read; it becomes an error tool result.
+          const reason = error instanceof Error ? error.message : String(error);
+          log('warn', `copilot.tool.invoke ${name} failed: ${reason}`);
+          result = { output: 'Tool error: ' + reason };
+        }
+        break;
+      }
       case 'shutdown':
         if (typeof id === 'number') {
           send({ id, result: { ok: true } });
@@ -382,7 +407,9 @@ function handleLine(line: string): void {
       return;
     }
     pending.delete(response.id);
-    clearTimeout(waiter.timer);
+    if (waiter.timer !== null) {
+      clearTimeout(waiter.timer);
+    }
     if (response.error !== undefined) {
       waiter.reject(new Error(response.error.message));
     } else {
@@ -444,4 +471,19 @@ if (require.main === module) {
 export { start };
 export type { StartedHost };
 export type { InitParams };
-export { WorkspaceMemento, __setSharedWriteHook } from './shim/vscode.ts';
+export {
+  WorkspaceMemento,
+  __setSharedWriteHook,
+  __configure,
+  lm,
+  LanguageModelChatMessage,
+  LanguageModelTextPart,
+  LanguageModelToolCallPart,
+  LanguageModelToolResultPart,
+  LanguageModelDataPart,
+  LanguageModelError,
+  CancellationTokenSource,
+  LanguageModelChatToolMode,
+} from './shim/vscode.ts';
+export { invokeToolCallback } from './copilot-live.ts';
+export { timeoutFor } from './protocol.ts';

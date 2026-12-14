@@ -20,7 +20,13 @@ import {
 } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 import { DEFAULTS } from '../defaults.ts';
+import {
+  registerToolCallback,
+  unregisterToolCallback,
+  type LiveToolInvoke,
+} from '../copilot-live.ts';
 
 export interface ShimTransport {
   setHtml(html: string): void;
@@ -1452,6 +1458,544 @@ export const languages: LanguagesApi = {
     };
   },
 };
+
+/* ---------------------------------------------------------- language models */
+
+/**
+ * GitHub Copilot through Visual Studio's brokered service (2026-12-14). The
+ * shared host calls this through `vscode.lm` exactly as it does in VS Code;
+ * the C# shell owns the service (CopilotBridge) and this section only carries
+ * the call over the sidecar channel.
+ *
+ * What the service does not have (probe 2026-12-14): no streaming, no token
+ * usage, no system role, no PDF/document part, and tools run only as a live
+ * callback during the request. One blocking `copilot.send` returns the whole
+ * answer; a cancelled send returns Success with no parts, which the provider
+ * already reads as a cancel through its aborted token.
+ */
+export class LanguageModelTextPart {
+  constructor(readonly value: string) {}
+}
+
+export class LanguageModelToolCallPart {
+  constructor(
+    readonly callId: string,
+    readonly name: string,
+    readonly input: object,
+  ) {}
+}
+
+export class LanguageModelToolResultPart {
+  constructor(
+    readonly callId: string,
+    readonly content: ReadonlyArray<unknown>,
+  ) {}
+}
+
+export class LanguageModelDataPart {
+  constructor(
+    readonly data: Uint8Array,
+    readonly mimeType: string,
+  ) {}
+  static image(data: Uint8Array, mimeType: string): LanguageModelDataPart {
+    return new LanguageModelDataPart(data, mimeType);
+  }
+}
+
+export class LanguageModelChatMessage {
+  constructor(
+    readonly role: 'user' | 'assistant',
+    readonly content: unknown[],
+    readonly name?: string,
+  ) {}
+  static User(
+    content: string | readonly unknown[],
+    name?: string,
+  ): LanguageModelChatMessage {
+    return new LanguageModelChatMessage('user', messageContent(content), name);
+  }
+  static Assistant(
+    content: string | readonly unknown[],
+    name?: string,
+  ): LanguageModelChatMessage {
+    return new LanguageModelChatMessage(
+      'assistant',
+      messageContent(content),
+      name,
+    );
+  }
+}
+
+function messageContent(content: string | readonly unknown[]): unknown[] {
+  return typeof content === 'string'
+    ? [new LanguageModelTextPart(content)]
+    : [...content];
+}
+
+export const LanguageModelChatToolMode = {
+  Auto: 1,
+  Required: 2,
+} as const;
+
+/**
+ * The code vocabulary the shared provider maps to plain sentences
+ * (NoPermissions, Blocked, NotFound); the C# bridge's status/diagnostic
+ * decides which code a refused turn carries.
+ */
+export class LanguageModelError extends Error {
+  constructor(
+    message: string,
+    readonly code: string = '',
+  ) {
+    super(message);
+    this.name = 'LanguageModelError';
+  }
+}
+
+export interface CancellationToken {
+  readonly isCancellationRequested: boolean;
+  onCancellationRequested(listener: () => void): Disposable;
+}
+
+class CancellationTokenImpl implements CancellationToken {
+  private cancelled = false;
+  private readonly listeners = new Set<() => void>();
+
+  get isCancellationRequested(): boolean {
+    return this.cancelled;
+  }
+
+  onCancellationRequested(listener: () => void): Disposable {
+    if (this.cancelled) {
+      listener();
+      return new Disposable();
+    }
+    this.listeners.add(listener);
+    return new Disposable(() => this.listeners.delete(listener));
+  }
+
+  cancel(): void {
+    if (this.cancelled) return;
+    this.cancelled = true;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure must not stop the others.
+      }
+    }
+    this.listeners.clear();
+  }
+
+  dispose(): void {
+    this.listeners.clear();
+  }
+}
+
+export class CancellationTokenSource {
+  private readonly source = new CancellationTokenImpl();
+  readonly token: CancellationToken = this.source;
+  cancel(): void {
+    this.source.cancel();
+  }
+  dispose(): void {
+    this.source.dispose();
+  }
+}
+
+export interface LanguageModelChatTool {
+  name: string;
+  description: string;
+  inputSchema?: object;
+}
+
+export interface LanguageModelChatRequestOptions {
+  tools?: LanguageModelChatTool[];
+  toolMode?: number;
+  justification?: string;
+  [key: string]: unknown;
+}
+
+export interface LanguageModelChatSelector {
+  vendor?: string;
+  family?: string;
+  version?: string;
+  id?: string;
+}
+
+export interface LanguageModelChat {
+  readonly id: string;
+  readonly name: string;
+  readonly family: string;
+  readonly version: string;
+  readonly vendor: string;
+  readonly maxInputTokens: number;
+  /** Mirrors the shared provider's declaration so the two merge cleanly. */
+  readonly capabilities?: {
+    readonly supportsToolCalling?: boolean | number;
+    readonly supportsImageToText?: boolean;
+  };
+  sendRequest(
+    messages: readonly LanguageModelChatMessage[],
+    options?:
+      | (LanguageModelChatRequestOptions & {
+          __platoInvokeTool?: LiveToolInvoke;
+        })
+      | undefined,
+    token?: CancellationToken,
+  ): Promise<{ stream: AsyncIterable<unknown>; text: string }>;
+  countTokens(
+    message: LanguageModelChatMessage | string,
+  ): Promise<number>;
+  /** Not a VS Code field: the catalog endpoint, for exact model selection. */
+  readonly endpoint?: string;
+}
+
+interface WireModel {
+  id: string;
+  name: string;
+  family: string;
+  version: string;
+  maxInputTokens: number;
+  toolCalling: boolean | null;
+  imageInput: boolean | null;
+  endpoint?: string;
+}
+
+export interface LanguageModelApi {
+  selectChatModels(
+    selector?: LanguageModelChatSelector,
+  ): Promise<LanguageModelChat[]>;
+  onDidChangeChatModels?(listener: () => void): Disposable;
+}
+
+/**
+ * The service has no model-change event, and the VS card re-lists on Settings
+ * open and on "Check again", so `onDidChangeChatModels` is deliberately
+ * absent: the shared host then registers no listener.
+ */
+export const lm: LanguageModelApi = {
+  async selectChatModels(selector?: LanguageModelChatSelector) {
+    if (selector?.vendor !== undefined && selector.vendor !== 'copilot') {
+      return [];
+    }
+    const raw = (await cfg().transport.request('copilot.listModels', {})) as
+      | unknown
+      | undefined;
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const models: LanguageModelChat[] = [];
+    for (const item of raw) {
+      if (item === null || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const id = typeof record['id'] === 'string' ? record['id'] : '';
+      if (id.length === 0) continue;
+      const family =
+        typeof record['family'] === 'string' && record['family'].length > 0
+          ? record['family']
+          : id;
+      if (selector?.id !== undefined && selector.id !== id) continue;
+      if (selector?.family !== undefined && selector.family !== family) {
+        continue;
+      }
+      const name =
+        typeof record['name'] === 'string' && record['name'].length > 0
+          ? record['name']
+          : id;
+      models.push(
+        makeModel({
+          id,
+          name,
+          family,
+          version:
+            typeof record['version'] === 'string' &&
+            record['version'].length > 0
+              ? record['version']
+              : '0',
+          maxInputTokens:
+            typeof record['maxInputTokens'] === 'number' &&
+            record['maxInputTokens'] > 0
+              ? record['maxInputTokens']
+              : 0,
+          toolCalling:
+            typeof record['toolCalling'] === 'boolean'
+              ? record['toolCalling']
+              : null,
+          imageInput:
+            typeof record['imageInput'] === 'boolean'
+              ? record['imageInput']
+              : null,
+          endpoint:
+            typeof record['endpoint'] === 'string'
+              ? record['endpoint']
+              : undefined,
+        }),
+      );
+    }
+    return models;
+  },
+};
+
+/**
+ * The Visual Studio extension object and GitHub session are not modeled: the
+ * shared provider then reads "not present" (the card uses its VS wording) and
+ * never offers a VS Code-only sign-in.
+ */
+export interface ExtensionLike {
+  readonly isActive: boolean;
+  activate(): PromiseLike<unknown>;
+}
+
+export interface ExtensionsApi {
+  getExtension(id: string): ExtensionLike | undefined;
+}
+
+export const extensions: ExtensionsApi | undefined = undefined;
+
+export interface AuthenticationSessionLike {
+  readonly scopes: readonly string[];
+}
+
+export interface AuthenticationApi {
+  getSession(
+    provider: string,
+    scopes: readonly string[],
+    options?: { createIfNone?: boolean; silent?: boolean },
+  ): Promise<AuthenticationSessionLike | undefined>;
+  onDidChangeSessions(
+    listener: (event: { provider: { id: string } }) => unknown,
+  ): Disposable;
+}
+
+export const authentication: AuthenticationApi | undefined = undefined;
+
+let copilotRequestCounter = 0;
+
+function makeModel(info: WireModel): LanguageModelChat {
+  const capabilities: NonNullable<LanguageModelChat['capabilities']> = {};
+  if (info.toolCalling !== null) {
+    (capabilities as { supportsToolCalling?: boolean | number }).supportsToolCalling =
+      info.toolCalling;
+  }
+  if (info.imageInput !== null) {
+    (capabilities as { supportsImageToText?: boolean }).supportsImageToText =
+      info.imageInput;
+  }
+  const model: LanguageModelChat = {
+    id: info.id,
+    name: info.name,
+    family: info.family,
+    version: info.version,
+    vendor: 'copilot',
+    maxInputTokens: info.maxInputTokens,
+    capabilities,
+    endpoint: info.endpoint,
+    async sendRequest(messages, options, token) {
+      return await sendCopilotRequest(info, messages, options, token);
+    },
+    async countTokens(message) {
+      return roughCountTokens(message);
+    },
+  };
+  return model;
+}
+
+function roughCountTokens(message: LanguageModelChatMessage | string): number {
+  if (typeof message === 'string') return Math.ceil(message.length / 4);
+  let chars = 0;
+  for (const part of message.content ?? []) {
+    if (part instanceof LanguageModelTextPart) {
+      chars += part.value.length;
+    } else {
+      try {
+        chars += JSON.stringify(part ?? null).length;
+      } catch {
+        chars += 1;
+      }
+    }
+  }
+  return Math.ceil(chars / 4);
+}
+
+interface WireMessage {
+  role: string;
+  content: Array<Record<string, unknown>>;
+}
+
+function wirePart(part: unknown): Record<string, unknown> {
+  if (part instanceof LanguageModelTextPart) {
+    return { type: 'text', value: part.value };
+  }
+  if (part instanceof LanguageModelToolCallPart) {
+    return {
+      type: 'toolCall',
+      callId: part.callId,
+      name: part.name,
+      input: part.input ?? null,
+    };
+  }
+  if (part instanceof LanguageModelToolResultPart) {
+    const content = Array.isArray(part.content)
+      ? part.content.map((item) =>
+          item instanceof LanguageModelTextPart
+            ? item.value
+            : String(item ?? ''),
+        )
+      : [];
+    return { type: 'toolResult', callId: part.callId, content };
+  }
+  if (part instanceof LanguageModelDataPart) {
+    return {
+      type: 'data',
+      mimeType: part.mimeType,
+      data: Buffer.from(part.data).toString('base64'),
+    };
+  }
+  return {
+    type: 'unknown',
+    kind:
+      (part as { constructor?: { name?: string } } | null)?.constructor?.name ??
+      typeof part,
+  };
+}
+
+/**
+ * A Plato conversation's Copilot session is keyed by its first message: the
+ * shared provider resends the whole history each turn, so the first message
+ * stays the same while the conversation continues. A context trim that drops
+ * the first message starts a fresh Copilot session.
+ */
+function conversationKey(messages: WireMessage[]): string {
+  const first = messages[0] ?? { role: '', content: [] };
+  return createHash('sha1')
+    .update(JSON.stringify(first))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function abortError(): Error {
+  const error = new Error('cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function copilotSendError(
+  status: string,
+  wireParts: unknown[],
+  response: Record<string, unknown>,
+): Error {
+  let message = '';
+  for (const part of wireParts) {
+    if (part === null || typeof part !== 'object') continue;
+    const record = part as Record<string, unknown>;
+    if (
+      record['type'] === 'diagnostic' &&
+      typeof record['message'] === 'string' &&
+      record['message'].length > 0
+    ) {
+      message = record['message'];
+      break;
+    }
+  }
+  if (message.length === 0 && typeof response['error'] === 'string') {
+    message = response['error'];
+  }
+  if (message.length === 0) {
+    message = `GitHub Copilot in Visual Studio returned ${status}.`;
+  }
+  if (status === 'QuotaExceeded' || status === 'PremiumQuotaExceeded') {
+    return new LanguageModelError(message, 'Blocked');
+  }
+  if (status === 'UserHasNoChatAccess' || status === 'BillingNotConfigured') {
+    return new LanguageModelError(message, 'NoPermissions');
+  }
+  if (/no model found/i.test(message)) {
+    return new LanguageModelError(message, 'NotFound');
+  }
+  return new Error(message);
+}
+
+async function sendCopilotRequest(
+  info: WireModel,
+  messages: readonly LanguageModelChatMessage[],
+  options:
+    | (LanguageModelChatRequestOptions & {
+        __platoInvokeTool?: LiveToolInvoke;
+      })
+    | undefined,
+  token: CancellationToken | undefined,
+): Promise<{ stream: AsyncIterable<unknown>; text: string }> {
+  const transport = cfg().transport;
+  const requestId = `copilot-${++copilotRequestCounter}`;
+  const wireMessages: WireMessage[] = messages.map((message) => ({
+    role: message.role,
+    content: (message.content ?? []).map(wirePart),
+  }));
+  const live = options?.__platoInvokeTool;
+  const toolList =
+    live !== undefined && Array.isArray(options?.tools)
+      ? options.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
+        }))
+      : [];
+  if (live !== undefined && toolList.length > 0) {
+    registerToolCallback(requestId, live);
+  }
+  let cancelSent = false;
+  const cancellation = token?.onCancellationRequested(() => {
+    if (cancelSent) return;
+    cancelSent = true;
+    void transport.request('copilot.cancel', { requestId }).catch(() => {});
+  });
+  try {
+    const raw = (await transport.request('copilot.send', {
+      requestId,
+      conversationId: conversationKey(wireMessages),
+      model: info.id,
+      family: info.family,
+      endpoint: info.endpoint,
+      messages: wireMessages,
+      tools: toolList,
+    })) as Record<string, unknown> | undefined;
+    const response = raw ?? {};
+    const status =
+      typeof response['status'] === 'string' ? response['status'] : 'Failure';
+    if (status === 'Cancelled') {
+      throw abortError();
+    }
+    const wireParts = Array.isArray(response['parts'])
+      ? (response['parts'] as unknown[])
+      : [];
+    if (status !== 'Success') {
+      throw copilotSendError(status, wireParts, response);
+    }
+    const parts: LanguageModelTextPart[] = [];
+    for (const part of wireParts) {
+      if (part === null || typeof part !== 'object') continue;
+      const record = part as Record<string, unknown>;
+      if (
+        record['type'] === 'text' &&
+        typeof record['text'] === 'string' &&
+        record['text'].length > 0
+      ) {
+        parts.push(new LanguageModelTextPart(record['text']));
+      }
+    }
+    const text = parts.map((part) => part.value).join('');
+    return {
+      stream: (async function* () {
+        for (const part of parts) yield part;
+      })(),
+      text,
+    };
+  } finally {
+    cancellation?.dispose();
+    unregisterToolCallback(requestId);
+  }
+}
 
 /* -------------------------------------------------------------- public api */
 

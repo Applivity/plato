@@ -44,6 +44,9 @@ export function isResponse(message: RpcMessage): message is RpcResponse {
  * A person answers the page's dialogs. A modal that expires under them leaves
  * a control that does nothing when it is finally pressed, so UI calls wait ten
  * minutes; credential calls are machine work and keep the plan's 30 seconds.
+ * A Copilot turn waits on the model, and on a tool approval the person may
+ * leave open for minutes, so `copilot.*` has no client-side timeout (0): C#
+ * owns cancellation and its own limits.
  */
 export function timeoutFor(method: string): number {
   const override = Number(process.env['PLATO_VS_RPC_TIMEOUT_MS'] ?? '');
@@ -52,6 +55,9 @@ export function timeoutFor(method: string): number {
   }
   if (method.startsWith('ui.')) {
     return 10 * 60_000;
+  }
+  if (method.startsWith('copilot.')) {
+    return 0;
   }
   return method.startsWith('secrets.') ? 30_000 : 10_000;
 }

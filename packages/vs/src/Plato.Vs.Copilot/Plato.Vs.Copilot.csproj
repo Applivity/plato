@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Copilot bridge lives in its own non-WPF assembly because the WPF
+       markup compiler cannot load the Visual Studio Copilot contract's
+       metadata (MC1000 on StreamJsonRpc, PolyType and netstandard facades).
+       This project compiles the bridge with the same reference set the
+       2026-12-14 probe project proved; Plato.Vs references it as an ordinary
+       class library. The contract DLL is not shipped: Private=false binds to
+       the copy inside the Visual Studio install, as the probe did. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>14</LangVersion>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AssemblyName>Plato.Vs.Copilot</AssemblyName>
+    <RootNamespace>Plato.Vs.Bridge</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <DebugType>portable</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=/_/project</PathMap>
+    <NoWarn>$(NoWarn);ISB001;VSCOPILOT_BACKEND;VSCOPILOT_API</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- The shell loads ServiceHub 4.11 from PrivateAssemblies. Referencing the
+         installed copy (not the NuGet assets) makes the binding exact. -->
+    <PackageReference Include="Microsoft.ServiceHub.Framework" Version="4.8.55" ExcludeAssets="compile;runtime;build;native;contentfiles;analyzers;buildtransitive" PrivateAssets="all" />
+    <PackageReference Include="System.Threading.Tasks.Extensions" Version="4.6.0" ExcludeAssets="compile;runtime;build;native;contentfiles;analyzers;buildtransitive" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="9.0.0" ExcludeAssets="compile;runtime;build;native;contentfiles;analyzers;buildtransitive" PrivateAssets="all" />
+    <PackageReference Include="System.Diagnostics.DiagnosticSource" Version="9.0.0" ExcludeAssets="compile;runtime;build;native;contentfiles;analyzers;buildtransitive" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="9.0.0" ExcludeAssets="compile;runtime;build;native;contentfiles;analyzers;buildtransitive" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Microsoft.Bcl.AsyncInterfaces">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\PublicAssemblies\Microsoft.Bcl.AsyncInterfaces.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Diagnostics.DiagnosticSource">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\PublicAssemblies\System.Diagnostics.DiagnosticSource.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Text.Json">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\PublicAssemblies\System.Text.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Threading.Tasks.Extensions">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\PublicAssemblies\System.Threading.Tasks.Extensions.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.ServiceHub.Framework">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\PrivateAssemblies\Microsoft.ServiceHub.Framework.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.VisualStudio.Copilot">
+      <HintPath>C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\Microsoft.VisualStudio.Copilot.Contracts\Microsoft.VisualStudio.Copilot.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
