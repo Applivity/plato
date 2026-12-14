@@ -59,7 +59,7 @@ namespace Plato.Vs.Bridge
             _windowId = windowId;
             _logPath = PlatoPaths.NewLogFile(windowId);
             _version = ReadVersion(extensionDirectory);
-            _copilot = new CopilotBridge(InvokeToolAsync);
+            _copilot = new CopilotBridge(InvokeToolAsync, Log);
         }
 
         /// <summary>
@@ -677,7 +677,7 @@ namespace Plato.Vs.Bridge
                 }
                 catch (Exception error)
                 {
-                    Log(method + ": " + error.Message);
+                    Log(method + ": " + error);
                     await RespondErrorAsync(requestId, -32000, error.Message).ConfigureAwait(false);
                 }
             });
@@ -694,19 +694,32 @@ namespace Plato.Vs.Bridge
             JToken? args,
             CancellationToken cancellationToken)
         {
-            var result = await RequestAsync(
-                "copilot.tool.invoke",
-                new { requestId, name = toolName, args = args ?? JValue.CreateNull() },
-                TimeSpan.FromMinutes(30),
-                cancellationToken).ConfigureAwait(false);
-            if (result == null)
+            var started = Stopwatch.StartNew();
+            Log("copilot.tool.invoke " + toolName + " request=" + requestId);
+            try
             {
-                return string.Empty;
-            }
+                var result = await RequestAsync(
+                    "copilot.tool.invoke",
+                    new { requestId, name = toolName, args = args ?? JValue.CreateNull() },
+                    TimeSpan.FromMinutes(30),
+                    cancellationToken).ConfigureAwait(false);
+                if (result == null)
+                {
+                    Log("copilot.tool.invoke " + toolName + " returned nothing in " + started.ElapsedMilliseconds + " ms");
+                    return string.Empty;
+                }
 
-            return result.Type == JTokenType.String
-                ? result.Value<string>() ?? string.Empty
-                : result.Value<string>("output") ?? string.Empty;
+                var output = result.Type == JTokenType.String
+                    ? result.Value<string>() ?? string.Empty
+                    : result.Value<string>("output") ?? string.Empty;
+                Log("copilot.tool.invoke " + toolName + " -> " + output.Length + " chars in " + started.ElapsedMilliseconds + " ms");
+                return output;
+            }
+            catch (Exception error)
+            {
+                Log("copilot.tool.invoke " + toolName + " failed after " + started.ElapsedMilliseconds + " ms: " + error.Message);
+                throw;
+            }
         }
 
         private Task RespondAsync(long id, object result) => WriteLineAsync(Protocol.Success(id, result));

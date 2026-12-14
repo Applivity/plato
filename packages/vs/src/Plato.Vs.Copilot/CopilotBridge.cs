@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ServiceHub.Framework;
@@ -47,6 +46,7 @@ namespace Plato.Vs.Bridge
         }
 
         private readonly Func<string, string, JToken?, CancellationToken, Task<string>> _invokeTool;
+        private readonly Action<string> _log;
         private readonly SemaphoreSlim _connectGate = new SemaphoreSlim(1, 1);
         private readonly object _gate = new object();
         private readonly Dictionary<string, SessionEntry> _sessions = new Dictionary<string, SessionEntry>();
@@ -56,9 +56,12 @@ namespace Plato.Vs.Bridge
         private SessionEntry? _modelsEntry;
         private bool _disposed;
 
-        public CopilotBridge(Func<string, string, JToken?, CancellationToken, Task<string>> invokeTool)
+        public CopilotBridge(
+            Func<string, string, JToken?, CancellationToken, Task<string>> invokeTool,
+            Action<string>? log = null)
         {
             _invokeTool = invokeTool;
+            _log = log ?? (_ => { });
         }
 
         /* ----------------------------------------------------------- service */
@@ -277,6 +280,8 @@ namespace Plato.Vs.Bridge
                 _inflight[requestId] = cts;
             }
 
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            _log("copilot.send " + requestId + " model=" + modelId + " tools=" + tools.Count);
             try
             {
                 var service = await GetServiceAsync(cts.Token).ConfigureAwait(false);
@@ -299,7 +304,9 @@ namespace Plato.Vs.Bridge
                         requestId,
                         cts.Token);
                     var response = await entry.Session.SendRequestAsync(request, cts.Token).ConfigureAwait(false);
-                    return MapResponse(response, cts.IsCancellationRequested);
+                    var mapped = MapResponse(requestId, response, cts.IsCancellationRequested);
+                    _log("copilot.send " + requestId + " finished in " + started.ElapsedMilliseconds + " ms");
+                    return mapped;
                 }
                 finally
                 {
@@ -576,17 +583,22 @@ namespace Plato.Vs.Bridge
         }
 
         /// <summary>
-        /// Tool parameters from the canonical JSON schema: one input
-        /// descriptor per top-level property, each carrying its own schema.
-        /// The JSON schema is arbitrary, so the type name is JsonNode, the
-        /// contract's documented choice for a schema without a .NET type.
+        /// Tool parameters from the canonical JSON schema: one typed input
+        /// descriptor per top-level property, with the same
+        /// CopilotFunctionInputDescriptor(name, description, Type) shape the
+        /// round-5 probe proved. The arbitrary-schema overload (with a
+        /// JsonNode type name) is not used: that shape was never probed and
+        /// is the likely source of the service's NullReference failure seen
+        /// on the first real turn (2026-12-14).
+        /// A tool with no parameters gets an EMPTY list, never null.
         /// </summary>
-        private static IReadOnlyList<CopilotFunctionInputDescriptor>? BuildArguments(JObject? schema)
+        private static IReadOnlyList<CopilotFunctionInputDescriptor> BuildArguments(JObject? schema)
         {
+            var arguments = new List<CopilotFunctionInputDescriptor>();
             var properties = schema?["properties"] as JObject;
             if (properties == null || properties.Count == 0)
             {
-                return null;
+                return arguments;
             }
 
             var required = new HashSet<string>(StringComparer.Ordinal);
@@ -602,16 +614,14 @@ namespace Plato.Vs.Bridge
                 }
             }
 
-            var typeName = typeof(JsonNode).AssemblyQualifiedName ?? "System.Text.Json.Nodes.JsonNode";
-            var arguments = new List<CopilotFunctionInputDescriptor>();
             foreach (var property in properties.Properties())
             {
                 var propertySchema = property.Value as JObject;
-                var schemaText = propertySchema?.ToString(Newtonsoft.Json.Formatting.None) ?? "{}";
+                var description = propertySchema?.Value<string>("description") ?? string.Empty;
                 arguments.Add(new CopilotFunctionInputDescriptor(
                     property.Name,
-                    typeName,
-                    new CopilotJsonSchema { Value = schemaText })
+                    description,
+                    ClrTypeFor(propertySchema?.Value<string>("type")))
                 {
                     IsRequired = required.Contains(property.Name),
                 });
@@ -620,16 +630,35 @@ namespace Plato.Vs.Bridge
             return arguments;
         }
 
-        private static object MapResponse(CopilotResponse? response, bool cancelled)
+        private static Type ClrTypeFor(string? jsonType)
+        {
+            switch (jsonType)
+            {
+                case "number":
+                    return typeof(double);
+                case "integer":
+                    return typeof(int);
+                case "boolean":
+                    return typeof(bool);
+                case "array":
+                    return typeof(object[]);
+                default:
+                    return typeof(string);
+            }
+        }
+
+        private object MapResponse(string requestId, CopilotResponse? response, bool cancelled)
         {
             if (cancelled || (response != null && response.Status == CopilotResponseStatus.Success &&
                               (response.Content == null || response.Content.Count == 0) && response.Model == null))
             {
+                _log("copilot.send " + requestId + " cancelled");
                 return new { status = "Cancelled", model = (string?)null, canRetry = false, parts = Array.Empty<object>() };
             }
 
             if (response == null)
             {
+                _log("copilot.send " + requestId + " returned no response");
                 return new
                 {
                     status = "Failure",
@@ -666,6 +695,13 @@ namespace Plato.Vs.Bridge
                                 firstDiagnostic = message;
                             }
 
+                            _log("copilot.send " + requestId + " diagnostic severity=" + diagnostic.Severity
+                                + " source=" + (diagnostic.Source ?? string.Empty)
+                                + " code=" + (diagnostic.Code ?? string.Empty)
+                                + " message=" + message
+                                + " data=" + DescribeMap(diagnostic.Data)
+                                + " localData=" + DescribeMap(diagnostic.LocalData)
+                                + " stackTrace=" + (diagnostic.StackTrace ?? string.Empty));
                             parts.Add(new
                             {
                                 type = "diagnostic",
@@ -675,6 +711,7 @@ namespace Plato.Vs.Bridge
                                 message,
                                 data = ToMap(diagnostic.Data),
                                 localData = ToMap(diagnostic.LocalData),
+                                stackTrace = diagnostic.StackTrace ?? string.Empty,
                             });
                             break;
                         case CopilotContentReasoningPart reasoning:
@@ -694,6 +731,7 @@ namespace Plato.Vs.Bridge
                 error = !string.IsNullOrEmpty(firstDiagnostic)
                     ? firstDiagnostic
                     : "GitHub Copilot in Visual Studio returned " + status + ".";
+                _log("copilot.send " + requestId + " status=" + status + " model=" + (response.Model?.Id ?? "") + " error=" + error);
             }
 
             return new
@@ -704,6 +742,16 @@ namespace Plato.Vs.Bridge
                 parts,
                 error,
             };
+        }
+
+        private static string DescribeMap(IReadOnlyDictionary<string, string>? map)
+        {
+            if (map == null || map.Count == 0)
+            {
+                return "{}";
+            }
+
+            return "{" + string.Join("; ", map.Select(pair => pair.Key + "=" + (pair.Value ?? string.Empty))) + "}";
         }
 
         private static string FunctionResultText(CopilotFunctionResult? result)
