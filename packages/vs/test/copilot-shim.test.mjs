@@ -110,7 +110,15 @@ const schema = {
   properties: { path: { type: 'string', description: 'File to read.' } },
   required: ['path'],
 };
+const todoSchema = {
+  type: 'object',
+  properties: {
+    todos: { type: 'array', description: 'The complete plan, in order.' },
+  },
+  required: ['todos'],
+};
 const seenConversations = [];
+const seenTodoCalls = [];
 let toolAnswer;
 responder = async (method, params) => {
   if (method === 'copilot.send') {
@@ -121,6 +129,13 @@ responder = async (method, params) => {
         'read_file',
         { path: 'note.txt' },
       );
+      await host.invokeToolCallback(params.requestId, 'todo_write', {
+        todos:
+          '[{"content":"Read note.txt","status":"in_progress"},{"content":"Reply DONE","status":"pending"}]',
+      });
+      await host.invokeToolCallback(params.requestId, 'todo_write', {
+        todos: 'not json',
+      });
       const refused = await host.invokeToolCallback(
         params.requestId,
         'write_file',
@@ -148,16 +163,23 @@ const first = [
     new host.LanguageModelDataPart(PNG, 'image/png'),
   ]),
 ];
-const tools = [{ name: 'read_file', description: 'Read a file.', inputSchema: schema }];
+const tools = [
+  { name: 'read_file', description: 'Read a file.', inputSchema: schema },
+  { name: 'todo_write', description: 'Write the plan.', inputSchema: todoSchema },
+];
 const response = await models[0].sendRequest(
   first,
   {
     tools,
     toolMode: host.LanguageModelChatToolMode.Auto,
-    __platoInvokeTool: async (name) =>
-      name === 'read_file'
-        ? { ok: true, output: 'file body' }
-        : { ok: false, output: 'missing' },
+    __platoInvokeTool: async (name, args) => {
+      if (name === 'read_file') return { ok: true, output: 'file body' };
+      if (name === 'todo_write') {
+        seenTodoCalls.push(args);
+        return { ok: true, output: 'plan written' };
+      }
+      return { ok: false, output: 'missing' };
+    },
   },
   new host.CancellationTokenSource().token,
 );
@@ -173,9 +195,16 @@ const sent = requests.find((r) => r.method === 'copilot.send');
 assert.equal(sent.params.model, 'claude-sonnet-5');
 assert.equal(sent.params.family, 'claude-sonnet-5');
 assert.equal(sent.params.endpoint, 'GitHub');
-assert.equal(sent.params.tools.length, 1);
+assert.equal(sent.params.tools.length, 2);
 assert.equal(sent.params.tools[0].name, 'read_file');
 assert.deepEqual(sent.params.tools[0].inputSchema, schema);
+assert.equal(sent.params.tools[1].name, 'todo_write');
+// An array-typed parameter sent as a JSON string is decoded before the
+// callback; invalid JSON is left as it was.
+assert.equal(Array.isArray(seenTodoCalls[0].todos), true);
+assert.equal(seenTodoCalls[0].todos.length, 2);
+assert.equal(seenTodoCalls[0].todos[1].content, 'Reply DONE');
+assert.equal(seenTodoCalls[1].todos, 'not json');
 assert.equal(sent.params.messages.length, 1);
 assert.equal(sent.params.messages[0].role, 'user');
 assert.deepEqual(sent.params.messages[0].content[0], {

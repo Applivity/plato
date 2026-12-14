@@ -1916,6 +1916,71 @@ function copilotSendError(
   return new Error(message);
 }
 
+function schemaPropertiesOf(
+  schema: unknown,
+): Record<string, { type?: unknown }> {
+  const properties = (schema as { properties?: unknown } | null)?.properties;
+  if (properties === null || typeof properties !== 'object') {
+    return {};
+  }
+  const result: Record<string, { type?: unknown }> = {};
+  for (const [name, value] of Object.entries(
+    properties as Record<string, unknown>,
+  )) {
+    if (value !== null && typeof value === 'object') {
+      result[name] = value as { type?: unknown };
+    }
+  }
+  return result;
+}
+
+/**
+ * The Copilot tool descriptor offers array/object parameters as strings
+ * (the API refuses structured parameter schemas), so a model sends those
+ * values as a JSON-encoded string. Decode that string before Plato's tool
+ * runner sees the arguments; a real array/object passes straight through,
+ * and a string that is not valid JSON is left as it was (with a warning).
+ */
+function coerceToolArguments(
+  live: LiveToolInvoke,
+  tools: Array<{ name: string; inputSchema: unknown }>,
+): LiveToolInvoke {
+  const schemas = new Map<string, Record<string, { type?: unknown }>>();
+  for (const tool of tools) {
+    const properties = schemaPropertiesOf(tool.inputSchema);
+    if (Object.keys(properties).length > 0) {
+      schemas.set(tool.name, properties);
+    }
+  }
+  return async (name, args) => {
+    const properties = schemas.get(name);
+    if (
+      properties !== undefined &&
+      args !== null &&
+      typeof args === 'object' &&
+      !Array.isArray(args)
+    ) {
+      const record = args as Record<string, unknown>;
+      for (const [key, value] of Object.entries(record)) {
+        const type = properties[key]?.type;
+        if (
+          (type === 'array' || type === 'object') &&
+          typeof value === 'string'
+        ) {
+          try {
+            record[key] = JSON.parse(value);
+          } catch (error) {
+            console.warn(
+              `vscode shim: ${name}.${key} is not valid JSON (${String(error)}); sent unchanged`,
+            );
+          }
+        }
+      }
+    }
+    return await live(name, args);
+  };
+}
+
 async function sendCopilotRequest(
   info: WireModel,
   messages: readonly LanguageModelChatMessage[],
@@ -1942,7 +2007,7 @@ async function sendCopilotRequest(
         }))
       : [];
   if (live !== undefined && toolList.length > 0) {
-    registerToolCallback(requestId, live);
+    registerToolCallback(requestId, coerceToolArguments(live, toolList));
   }
   let cancelSent = false;
   const cancellation = token?.onCancellationRequested(() => {
