@@ -326,6 +326,64 @@ borrows a vendor login.
 - **Otherwise the CLI stays on API keys.** Do not re-run the research on the
   same evidence.
 
+### 2026-12-14: the Visual Studio probe
+
+- **A third-party extension reached the service.** A throwaway VS 2026
+  extension of Plato's own (not Microsoft's) called the Copilot brokered
+  service: `CheckAvailabilityAsync` returned true, a session was created, and
+  45 models were listed. The 45 is the raw client/server catalogue; the UI
+  filters to 17 by default (default `gpt-5.3-codex`).
+- **The first run was refused.** `SendRequestAsync` returned "The Copilot
+  backend is not enabled." in 180 ms. The cause, in
+  `Microsoft.VisualStudio.Copilot.UI.dll`: the call requires the setting
+  `copilot.general.chat.useHarnessChatSessionView` (default false, requires a
+  restart; environment override
+  `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true`).
+- **With the flag on, a model answered.** VS was launched once with that
+  environment variable set (nothing persisted, settings untouched):
+  `IsBackendModeEnabledAsync` true; `GetQuotasAsync` returned 3 records —
+  Models and CompletionsModels unlimited; PremiumModels plan=individual, usage
+  177 of 1,500 (11.8%, resets 2027-01-01);
+  `session.SendRequestAsync(CopilotRequest)` returned status Success, model
+  `gpt-5.3-codex`, text "OK", about 9.9 s, with two content parts (text and
+  reasoning).
+- **What that means.** A third-party Visual Studio extension can drive Copilot
+  models and get text back, but only with the hidden harness chat-view flag
+  on. The API is annotated by Microsoft's analyzer "for evaluation purposes
+  only", undocumented, has no NuGet package and no support statement, and
+  needs install-path references.
+- **Later probes (rounds 3-5).**
+  - **Tools work only through the callback at request time.** A live function
+    (a delegate, then a hand-written `ICopilotFunction` with our own JSON
+    schema) was invoked by the model mid-turn; the probe's code returned
+    `pong:7` and the same response carried it (a `FunctionPart` result and the
+    final text "pong:7"). A tool handed over with no code just loops (42
+    repeated call parts, then a tool-call-limit message), and sending the
+    result as a follow-up message is not honoured.
+  - **Images are read.** A 16x16 PNG in the request was described correctly
+    ("red", 18 s).
+  - **Multi-turn works, and sessions are isolated.** The session remembers
+    earlier turns, and sessions started separately do not see each other.
+  - **Model choice is partly honoured.** `claude-sonnet-5` was honoured; with
+    the default family request an unavailable model (`gpt-5.6-sol`) or an
+    unknown id silently fell back to `gpt-5.3-codex`; with
+    `RequireExactFamily=true` those return status Failure with a
+    `SystemDiagnosticPart` (code `CopilotFailure`, message "No model found that
+    matches the request: ...").
+  - **No streaming was observed:** one completed assistant message per request.
+  - **Cancellation is odd, and concurrency is not safe.** A cancelled request
+    ends as a success with no content; concurrent requests on one session
+    crossed answers, so the client must serialise per session.
+  - **Evidence (rounds 3-5):** `C:\src\vs-copilot-probe\probe.log`, 215 lines,
+    SHA-256
+    `0c2c4631a090e461a406ba66be7c27bbd322ce983814bf2e9c011bb020dc8b3f`.
+- **Evidence:** `C:\src\vs-copilot-probe\probe.log`, SHA-256
+  `18e78bb19a3bdc8c7a0770963be0fa68ef6e4b3db1b2b9efa8dd501ce1966e4a`;
+  VS 2026 18.11.12324.101; box DESKTOP-318OGGK; 2026-12-14. The box was left
+  with VS 2026 running, launched with the environment variable for that session
+  only; the probe extension `CopilotProbe.Throwaway` 0.0.1 is installed in the
+  test profile.
+
 ## Sources
 
 Research briefs, kept outside this repository for their working detail:
