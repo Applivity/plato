@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ServiceHub.Framework;
@@ -617,14 +618,36 @@ namespace Plato.Vs.Bridge
             foreach (var property in properties.Properties())
             {
                 var propertySchema = property.Value as JObject;
-                var description = propertySchema?.Value<string>("description") ?? string.Empty;
-                arguments.Add(new CopilotFunctionInputDescriptor(
-                    property.Name,
-                    description,
-                    ClrTypeFor(propertySchema?.Value<string>("type")))
+                var jsonType = propertySchema?.Value<string>("type");
+                var isRequired = required.Contains(property.Name);
+                // A simple JSON type maps to a typed descriptor (the shape
+                // the round-5 probe proved). An array/object keeps its own
+                // JSON schema instead: a typed descriptor for object[] emitted
+                // an array schema with no `items`, and the Copilot API
+                // rejected the turn with HTTP 400.
+                if (jsonType == "array" || jsonType == "object")
                 {
-                    IsRequired = required.Contains(property.Name),
-                });
+                    arguments.Add(new CopilotFunctionInputDescriptor(
+                        property.Name,
+                        typeof(JsonNode).AssemblyQualifiedName ?? "System.Text.Json.Nodes.JsonNode",
+                        new CopilotJsonSchema
+                        {
+                            Value = propertySchema?.ToString(Newtonsoft.Json.Formatting.None) ?? "{}",
+                        })
+                    {
+                        IsRequired = isRequired,
+                    });
+                }
+                else
+                {
+                    arguments.Add(new CopilotFunctionInputDescriptor(
+                        property.Name,
+                        propertySchema?.Value<string>("description") ?? string.Empty,
+                        ClrTypeFor(jsonType))
+                    {
+                        IsRequired = isRequired,
+                    });
+                }
             }
 
             return arguments;
@@ -640,8 +663,6 @@ namespace Plato.Vs.Bridge
                     return typeof(int);
                 case "boolean":
                     return typeof(bool);
-                case "array":
-                    return typeof(object[]);
                 default:
                     return typeof(string);
             }
@@ -671,6 +692,8 @@ namespace Plato.Vs.Bridge
 
             var parts = new List<object>();
             string? firstDiagnostic = null;
+            string? failureCode = null;
+            string? failureHttp = null;
             if (response.Content != null)
             {
                 foreach (var part in response.Content)
@@ -693,6 +716,15 @@ namespace Plato.Vs.Bridge
                             if (firstDiagnostic == null || firstDiagnostic.Length == 0)
                             {
                                 firstDiagnostic = message;
+                            }
+
+                            failureCode ??= diagnostic.Code;
+                            if (failureHttp == null &&
+                                diagnostic.Data != null &&
+                                diagnostic.Data.TryGetValue("http_status", out var httpStatus) &&
+                                !string.IsNullOrEmpty(httpStatus))
+                            {
+                                failureHttp = httpStatus;
                             }
 
                             _log("copilot.send " + requestId + " diagnostic severity=" + diagnostic.Severity
@@ -728,9 +760,22 @@ namespace Plato.Vs.Bridge
             string? error = null;
             if (status != "Success")
             {
-                error = !string.IsNullOrEmpty(firstDiagnostic)
-                    ? firstDiagnostic
-                    : "GitHub Copilot in Visual Studio returned " + status + ".";
+                if (!string.IsNullOrEmpty(firstDiagnostic))
+                {
+                    error = firstDiagnostic;
+                }
+                else
+                {
+                    var detail = string.IsNullOrEmpty(failureCode) ? string.Empty : failureCode;
+                    if (!string.IsNullOrEmpty(failureHttp))
+                    {
+                        detail = detail.Length > 0 ? detail + ", HTTP " + failureHttp : "HTTP " + failureHttp;
+                    }
+
+                    error = "GitHub Copilot in Visual Studio returned " + status +
+                        (detail.Length > 0 ? " (" + detail + ")." : ".");
+                }
+
                 _log("copilot.send " + requestId + " status=" + status + " model=" + (response.Model?.Id ?? "") + " error=" + error);
             }
 
