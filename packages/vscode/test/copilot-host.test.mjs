@@ -610,6 +610,74 @@ try {
     'the Copilot token total carries the estimate mark',
   );
 
+  // ---- SINGLE-FLIGHT (2026-12-15): repeated Settings opens while a slow
+  // validation pass runs share ONE pass: two probes, not seven sets.
+  resetFake({
+    models: [
+      { id: 'slow-a', script: [{ kind: 'delay', ms: 150 }, { kind: 'text', text: 'OK' }] },
+      { id: 'slow-b', script: [{ kind: 'delay', ms: 150 }, { kind: 'text', text: 'OK' }] },
+    ],
+  });
+  const sfHost = await startCopilotHost({
+    stateDir: mkdtempSync(join(tmpdir(), 'plato-copilot-single-flight-')),
+    settings: {
+      ...settings,
+      'plato.connections': [
+        { id: 'copilot', kind: 'copilot', models: ['slow-a'], allModels: ['slow-a'] },
+      ],
+      'plato.model': 'copilot:slow-a',
+    },
+  });
+  const sfReqBefore = globalThis.__lmFake.requests.length;
+  const sfFrom = posts.length;
+  sfHost.receive({ type: 'openSettings' });
+  sfHost.receive({ type: 'openSettings' });
+  sfHost.receive({ type: 'openSettings' });
+  const sfCard = await waitPost(
+    (m) =>
+      m.type === 'settings' &&
+      m.copilot !== undefined &&
+      Array.isArray(m.modelItems) &&
+      m.modelItems.some((it) => it.value === 'copilot:slow-b'),
+    'the single-flight validation synced both models',
+    sfFrom,
+  );
+  const sfProbes = globalThis.__lmFake.requests
+    .slice(sfReqBefore)
+    .map((r) => r.model)
+    .sort();
+  assert.deepEqual(
+    sfProbes,
+    ['slow-a', 'slow-b'],
+    'three concurrent Settings opens ran one set of probes',
+  );
+  assert.deepEqual(
+    sfCard.copilot.models.map((m) => m.id).sort(),
+    ['slow-a', 'slow-b'],
+    'both validated models are offered',
+  );
+
+  // After the pass settles, a later pass still runs as before.
+  globalThis.__lmFake.models.push({
+    id: 'slow-c',
+    script: [{ kind: 'delay', ms: 20 }, { kind: 'text', text: 'OK' }],
+  });
+  const laterFrom = posts.length;
+  sfHost.receive({ type: 'openSettings' });
+  await waitPost(
+    (m) =>
+      m.type === 'settings' &&
+      m.copilot !== undefined &&
+      Array.isArray(m.copilot.models) &&
+      m.copilot.models.some((x) => x.id === 'slow-c'),
+    'a later validation pass validates the new model',
+    laterFrom,
+  );
+  assert.ok(
+    globalThis.__lmFake.requests.slice(sfReqBefore).some((r) => r.model === 'slow-c'),
+    'a pass after the first completes still probes a new model',
+  );
+
   console.log('copilot host: 60 checks passed');
 } finally {
   stub.kill();

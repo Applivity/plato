@@ -132,6 +132,12 @@ export function modelFor(spec) {
                 step.code ?? 'Unknown',
               );
             }
+            if (step.kind === 'delay') {
+              // A slow first token (2026-12-15): lets a host test overlap
+              // validation passes.
+              await new Promise((resolve) => setTimeout(resolve, step.ms ?? 50));
+              continue;
+            }
             if (step.kind === 'wait') {
               await new Promise((resolve) => {
                 if (token && token.isCancellationRequested) resolve();

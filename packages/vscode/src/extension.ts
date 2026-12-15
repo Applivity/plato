@@ -1795,6 +1795,12 @@ class ChatHost {
    * click is not the state now.
    */
   private copilotSigningIn = false;
+  /**
+   * 2026-12-15: the validation pass in flight, if any. Opening Settings again
+   * while a slow pass runs awaits the same pass instead of starting a second
+   * set of probes.
+   */
+  private copilotValidation: Promise<void> | undefined;
   private readonly sessionApprovals = new Set<string>();
   /**
    * D49bc: protected files the user chose to show IN FULL this session.
@@ -7151,7 +7157,16 @@ class ChatHost {
    * and brands nothing. The stored connection is then rewritten from the
    * offered set, so the composer and the card read the same list.
    */
-  private async validateCopilotModels(): Promise<void> {
+  private validateCopilotModels(): Promise<void> {
+    if (this.copilotValidation !== undefined) return this.copilotValidation;
+    const pass = this.runCopilotValidation().finally(() => {
+      this.copilotValidation = undefined;
+    });
+    this.copilotValidation = pass;
+    return pass;
+  }
+
+  private async runCopilotValidation(): Promise<void> {
     if (copilotLm() === undefined) return;
     // 2026-12-11: while a sign-out is the newest fact, nothing is learned or
     // synced from the stale list. Order decides, not the session lookup.
