@@ -174,7 +174,9 @@ namespace Plato.Vs.Bridge
         /// toolCalling, imageInput, endpoint }. The service exposes no Version
         /// and no context window, so version is the Copilot contract assembly
         /// version and maxInputTokens is 0 (the host's rough fallback).
-        /// Models the service marks Disabled or Unavailable are left out.
+        /// Models the service marks Disabled or Unavailable, or does not mark
+        /// UserSelectable, are left out: UserSelectable is the set Visual
+        /// Studio's own model picker offers (14 models on 2026-12-15).
         /// </summary>
         public async Task<IReadOnlyList<object>> ListModelsAsync()
         {
@@ -198,7 +200,8 @@ namespace Plato.Vs.Bridge
                         }
 
                         if (model.State == CopilotModelState.Disabled ||
-                            model.State == CopilotModelState.Unavailable)
+                            model.State == CopilotModelState.Unavailable ||
+                            !model.UserSelectable)
                         {
                             continue;
                         }
@@ -454,11 +457,18 @@ namespace Plato.Vs.Bridge
                     // The Copilot API answers 400 BadRequest for a function
                     // tool whose parameters object is missing (the service
                     // emits none for a zero-property tool), so a tool with
-                    // no parameters is not offered through Copilot here.
+                    // no parameters gets one optional dummy input to make
+                    // the service emit a parameters object.
                     if (arguments.Count == 0)
                     {
-                        _log("copilot.send " + requestId + " skipped no-parameter tool " + name);
-                        continue;
+                        arguments = new List<CopilotFunctionInputDescriptor>
+                        {
+                            new CopilotFunctionInputDescriptor("_unused", "Leave empty.", typeof(string))
+                            {
+                                IsRequired = false,
+                            },
+                        };
+                        _log("copilot.send " + requestId + " added optional _unused input to no-parameter tool " + name);
                     }
 
                     var descriptor = new CopilotLocalFunctionDescriptor(
