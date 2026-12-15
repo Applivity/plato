@@ -11359,14 +11359,21 @@ announcement is made yet.**
   manual uploads and are pending; `plato-artifacts/marketplace-2026-12-15/`
   holds both packages and a README. The release notes are renamed to the tag
   names, `vscode-v0.31.56.md` and `vs-v0.5.38.md`, and the old notes' banners
-  name them. Website: the founder approved the v4 BYOM revamp and authorised
-  the deploy (thread 18; index `d6afd00d…`, styles `88ef…` to `88c99643…`); the
-  site agent's reply is pending and the live site was not yet updated at the
-  time of writing. The page copy now carries the heading on two lines, two
-  API-key paragraphs, the pitch "Already have GitHub Copilot? Plato can put it
-  to work in VS Code and Visual Studio.", two instruction paragraphs, a
-  screenshot, the amber note "Experimental: this relies on a Visual Studio
-  feature that Microsoft may change.", and the CLI line "The Plato CLI cannot
-  use GitHub Copilot; it uses API keys only."
+  name them. Website: the v4 BYOM revamp is live on 2026-12-15, deployed by the
+  site agent and verified from the public side. https://plato.applivity.com/
+  serves `index.html`
+  `d6afd00dd03d18e9624ac7841a3b57d507eb2433e01b1d9134e2678419229557`,
+  `styles.css`
+  `88c99643af9bd69ee3682a03b2333556c370836756c3874d713e42eb4bb77d9b`, and
+  `assets/shots/vs-copilot-setting.png`
+  `72b4cea02b1065ec9b1fc0eb93d7190bf6139e68d045ad05f863debb727e028c`; the live
+  HTML carries the pitch, the two instruction paragraphs, the amber note and
+  the CLI line, and `#byom` works. Thread 17's reply is in `plato-agents`. The
+  page copy carries the heading on two lines, two API-key paragraphs, the pitch
+  "Already have GitHub Copilot? Plato can put it to work in VS Code and Visual
+  Studio.", two instruction paragraphs, a screenshot, the amber note
+  "Experimental: this relies on a Visual Studio feature that Microsoft may
+  change.", and the CLI line "The Plato CLI cannot use GitHub Copilot; it uses
+  API keys only."
 - **The standing rule is unchanged.** Plato stays the agent; nothing here
   borrows a vendor login.

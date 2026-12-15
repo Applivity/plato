@@ -312,8 +312,10 @@ public model API found", which was too strong.
 Code is live on Open VSX (0.31.56, read back at 2026-12-15T15:05:30Z); the CLI
 is unchanged at 0.5.23. The two Marketplaces are the founder's manual uploads
 and are pending, staged at `plato-artifacts/marketplace-2026-12-15/`. The
-website v4 BYOM copy is approved and its deploy authorised; the site agent's
-reply and the live update were pending at the time of writing.
+website v4 BYOM copy is live on 2026-12-15, deployed by the site agent and
+verified from the public side (index `d6afd00d…`, styles `88c99643…`,
+screenshot `72b4cea0…`; the pitch, the two instruction paragraphs, the amber
+note, the CLI line and `#byom` are live; thread 17 reply in `plato-agents`).
 
 **The standing rule is unchanged.** Plato must stay the agent; nothing here
 borrows a vendor login.
