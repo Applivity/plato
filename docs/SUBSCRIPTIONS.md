@@ -304,12 +304,16 @@ prototype drove it and completed chat turns on the Copilot plan signed in to
 the window (see "2026-12-15: the Visual Studio Copilot prototype" below).
 The service stays undocumented and unsupported: no NuGet package, no support
 statement, marked "for evaluation purposes only", and referenced from the
-install path. The prototype is an internal build, not a public release, and no
-announcement is made. This corrects the earlier "no comparable public model API
-found", which was too strong.
+install path. It was released on 2026-12-15 as an experimental build, in VS
+Code 0.31.56 and Visual Studio 0.5.38. This corrects the earlier "no comparable
+public model API found", which was too strong.
 
-**Release awaits the founder's word.** The joint release shape is VS Code
-0.31.56 and Visual Studio 0.5.38, in source only.
+**Released 2026-12-15.** Both packages are live on GitHub (`732368f`) and VS
+Code is live on Open VSX (0.31.56, read back at 2026-12-15T15:05:30Z); the CLI
+is unchanged at 0.5.23. The two Marketplaces are the founder's manual uploads
+and are pending, staged at `plato-artifacts/marketplace-2026-12-15/`. The
+website v4 BYOM copy is approved and its deploy authorised; the site agent's
+reply and the live update were pending at the time of writing.
 
 **The standing rule is unchanged.** Plato must stay the agent; nothing here
 borrows a vendor login.
@@ -391,8 +395,8 @@ borrows a vendor login.
 ### 2026-12-15: the Visual Studio Copilot prototype
 
 **Built and proven on Windows 11** (VS 2026 18.11, profile `18.0_a5c2be9c`).
-Fourteen commits on `main`, local only, from `56ee035`: `29f7b73` the core seam
-(`TurnRequest.invokeTool`, `ChatProvider.midTurnTools`; core suite 62 files,
+Fourteen commits on `main`, pushed with the release at `732368f`, from
+`56ee035`: `29f7b73` the core seam (`TurnRequest.invokeTool`, `ChatProvider.midTurnTools`; core suite 62 files,
 1,457 passed); `69df00c` the shared host (tools mid-request as
 `__platoInvokeTool`, host-aware card and wording, tolerant model metadata,
 cancelled empty success; 43/43 unit files and render suites pass); `c75bd0c`

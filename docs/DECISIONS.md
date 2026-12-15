@@ -11342,8 +11342,31 @@ announcement is made yet.**
   side (thread 16) is delivered: the site copy says "experimentally in Visual
   Studio" and carries the line "In Visual Studio, tick Use new Copilot chat
   experience in Tools → Options → GitHub → Copilot → Copilot Chat, then restart
-  Visual Studio." Not released; it awaits the founder's word. The working
-  prototype is an internal build, not a public release, and there is no
-  announcement.
+  Visual Studio." Released 2026-12-15 at `732368f`; the prototype that began
+  as an internal build is now public as experimental.
+- **The publication (2026-12-15).** Pushed: `origin/main` is `732368f` (local
+  equals remote). GitHub releases at `732368f`: `vscode-v0.31.56` (asset
+  `plato-0.31.56.vsix`, 801,697 bytes, SHA-256
+  `ca02f4f28c397f92c59119241c4adda3c7df5058398fe0f7400b93c7094b1206`) and
+  `vs-v0.5.38` (`Plato.Vs.0.5.38.vsix`, 34,096,565 bytes, SHA-256
+  `ed8136718c3d225dda88e5d2516070dcf80d4a5b8d2c62cbdc61edeb98999b0e`); both
+  assets were downloaded back and are identical; the previous releases are
+  marked superseded and `vs-v0.5.38` is Latest. Open VSX: `applivity.plato`
+  0.31.56 is published, live and read back (API version 0.31.56, timestamp
+  2026-12-15T15:05:30Z, latest 0.31.56), and the served VSIX hashes to
+  `ca02f4f2…`. npm does not apply: the CLI is unchanged since 0.5.23, with no
+  `packages/cli` change in the range. The two Marketplaces are the founder's
+  manual uploads and are pending; `plato-artifacts/marketplace-2026-12-15/`
+  holds both packages and a README. The release notes are renamed to the tag
+  names, `vscode-v0.31.56.md` and `vs-v0.5.38.md`, and the old notes' banners
+  name them. Website: the founder approved the v4 BYOM revamp and authorised
+  the deploy (thread 18; index `d6afd00d…`, styles `88ef…` to `88c99643…`); the
+  site agent's reply is pending and the live site was not yet updated at the
+  time of writing. The page copy now carries the heading on two lines, two
+  API-key paragraphs, the pitch "Already have GitHub Copilot? Plato can put it
+  to work in VS Code and Visual Studio.", two instruction paragraphs, a
+  screenshot, the amber note "Experimental: this relies on a Visual Studio
+  feature that Microsoft may change.", and the CLI line "The Plato CLI cannot
+  use GitHub Copilot; it uses API keys only."
 - **The standing rule is unchanged.** Plato stays the agent; nothing here
   borrows a vendor login.
