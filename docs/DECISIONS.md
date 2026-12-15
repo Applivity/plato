@@ -11226,16 +11226,18 @@ announcement is made yet.**
 - **The core seam.** `29f7b73` adds `TurnRequest.invokeTool` and
   `ChatProvider.midTurnTools`, so a provider can run Plato's tools while its
   turn is in flight. Core suite: 62 files, 1,457 passed.
-- **The shared host.** `69df00c` (VS Code 0.31.55) gives the provider
-  `invokeTool` when mid-turn tools are on, passes it to the shim as
-  `__platoInvokeTool`, and drops the echoed tool calls from the response so the
-  loop does not run them twice; VS Code's own path is unchanged. The card and
-  controls are host-aware: in Visual Studio the card omits the consent sentence
-  (the probe showed no dialog), the Sign in button, Reload window, the
-  browser-window sentence and the installed-but-not-started state; the
-  reserved-model label and refusals say Visual Studio. Model metadata tolerates
-  an absent version and context window, and a Success with empty content after
-  an abort is treated as cancelled. 43/43 unit files and render suites pass.
+- **The shared host.** `69df00c` gives the provider `invokeTool` when mid-turn
+  tools are on, passes it to the shim as `__platoInvokeTool`, and drops the
+  echoed tool calls from the response so the loop does not run them twice; VS
+  Code's own path is unchanged. The card and controls are host-aware: in Visual
+  Studio the card omits the consent sentence (the probe showed no dialog), the
+  Sign in button, Reload window, the browser-window sentence and the
+  installed-but-not-started state; the reserved-model label and refusals say
+  Visual Studio. Model metadata tolerates an absent version and context window,
+  and a Success with empty content after an abort is treated as cancelled.
+  `6c62f5f` makes Copilot validation single-flight: repeated Settings opens no
+  longer start overlapping passes. `f32e815` sets the VS Code version to
+  0.31.56. 43/43 unit files and render suites pass.
 - **The follow-up fixes.** `0c9f85a` adds typed tool descriptors and diagnostics
   logging; `6550217` keeps the JSON schema of array and object tool inputs;
   `0d7bd15` skips a zero-parameter tool and always carries fallback
@@ -11247,12 +11249,18 @@ announcement is made yet.**
   `0115198` is test-only, with no product source: `c75bd0c` gave the real
   Visual Studio shim a `vscode.lm`, so the guard-rail suite that assumed no
   `vscode.lm` failed on `main`; a test-only `no-lm-shim.ts` and `startNoLmHost`
-  restore the 60 guard-rail checks, and `pnpm test` passes 43/43 files.
+  restore the 60 guard-rail checks, and `pnpm test` passes 43/43 files;
+  `7ef36af` (Visual Studio 0.5.38) offers only the models in Visual Studio's
+  own picker — State-enabled `UserSelectable` models, 14 named on 2026-12-15
+  of 41 returned and 33 enabled — restores `list_sessions` through one
+  optional `_unused` string input ("Leave empty.") so the service emits a
+  parameters object, and removes the diagnostic `copilot.model` logging.
 - **The proof on the Windows 11 box (2026-12-15, VS 2026 18.11, profile
   `18.0_a5c2be9c`, launched with `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true`).**
   The Settings card read ready in Visual Studio: "GitHub Copilot [Experimental]
   [Connected] Ready — using the GitHub Copilot plan signed in to this window.
-  Models — 35 available", with no VS Code copy and no Sign in or Reload
+  Models — 35 available" (on 0.5.36; "Models — 14 available" on 0.5.38), with
+  no VS Code copy and no Sign in or Reload
   buttons. The validation pass wrote the copilot connection. Turn 1
   (`gpt-5.3-codex`) called `read_file` through the live callback mid-request
   (done in 12 s, 1 tool call, about 5.6k tokens, no price; run `mxns6wto46ab`).
@@ -11267,19 +11275,45 @@ announcement is made yet.**
   8s · 1 tool call · ~5.6k tok"; run `mxnt0zqi6mh9`; the log shows
   `copilot.tool.invoke todo_write -> 78 chars in 26 ms`; evidence
   `copilot-todo-done-page.png` and `copilot-todo-done.png` on the box.
-  Evidence on the box: `C:\src\plato-vs-field\evidence\copilot-*.png` and
+- **The enable route is now in the UI, and works without the environment
+  variable.** Tools > Options > GitHub > Copilot > Copilot Chat, option "Use new
+  Copilot chat experience" (ticked; Visual Studio says restart; no OK/Apply),
+  stored in `%LOCALAPPDATA%\Microsoft\VisualStudio\18.0_a5c2be9c\settings.json`
+  as `copilot.general.chat.useHarnessChatSessionView: true`. A plain launch then
+  ran a `read_file` turn (run `mxole0qihxh5`, 20 s). The environment variable
+  `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true` still works as the alternative.
+- **The coverage runs.** Under the decode, `ask_user` (`mxolfphlvwab`),
+  `apply_diff` (`mxolhc4w1yix`) and `apply_patch` (`mxolic9it9d1`) all pass;
+  `list_sessions` passes on 0.5.37 (`mxolyxk5uuy2`) and on 0.5.38
+  (`mxomb45c18wl`; 29 chars in 10 ms). On the final 0.5.38 build (extension
+  `zg5lek24.1cf`, log `host-20261215-032415-7c160f69.log`) the card read
+  "Models — 14 available", and `read_file` (`mxomak2im55u`), `list_sessions`
+  (`mxomb45c18wl`) and `todo_write` (`mxombisw3bdc`) each finished `ok:true`
+  with `costUsd 0` and tilde tokens; screenshots `copilot-card-0538.png` and
+  `copilot-0538-confirm.png` on the box.
+- **The observations.** `grok-4.7` returned HTTP 400 `BadRequestFailure` on the
+  tools=0 validation probe and stays listed (inconclusive); the three real
+  turns on `gpt-5.3-codex` pass. An `apply_patch` two-file run draws the page
+  summary "1 file edited", a pre-existing shared summary quirk that counts
+  calls; the record and the files are correct. The WebView2 first-pane init
+  timeout did not recur on the normal no-env launch; it was observed once
+  under a locked console session. Evidence on the box:
+  `C:\src\plato-vs-field\evidence\copilot-*.png` and
   `host-20261214-132433-6b3a6c6d.log`, not in the repository.
 - **The constraints every note and card must carry.**
   - The route uses an undocumented, unsupported brokered service, marked "for
     evaluation purposes only" by Microsoft's analyzer.
-  - It needs the hidden setting `copilot.general.chat.useHarnessChatSessionView`
-    (default off, requires a restart; the box launched with
-    `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true`).
+  - It needs the harness chat-view setting: in the UI, Tools > Options > GitHub
+    > Copilot > Copilot Chat, "Use new Copilot chat experience" (off by default,
+    requires a restart, no OK/Apply), stored as
+    `copilot.general.chat.useHarnessChatSessionView: true`; the alternative is
+    the environment variable `GITHUB_COPILOT_USE_HARNESS_CHAT_VIEW=true`.
   - There is no streaming: the answer appears when the turn ends.
   - There is no token usage from the API; the estimated count with the tilde
     stays.
-  - 35 of 45 models are offered (the Visual Studio UI enables 17; default
-    `gpt-5.3-codex`).
+  - 14 models are offered — Visual Studio's own picker (State-enabled
+    `UserSelectable` models: 41 returned, 33 enabled, 14 selectable on
+    2026-12-15); the default is `gpt-5.3-codex`.
   - Model matching is exact (`RequireExactFamily`); an unavailable model returns
     an error sentence.
   - No consent dialog was shown in any probe, and there are no model-change or
@@ -11289,17 +11323,27 @@ announcement is made yet.**
     tool result.
   - Array and object tool parameters travel as JSON-encoded strings on the wire
     and are decoded before Plato's tool runner uses them (invalid JSON stays a
-    string with a warning), so array-argument tools work: `todo_write` is
-    proven, while `ask_user`, `apply_diff` and `apply_patch` were not
-    individually run in Visual Studio. The JavaScript-schema (`JsonNode`) route
+    string with a warning); `todo_write`, `ask_user`, `apply_diff` and
+    `apply_patch` all pass under it. The JavaScript-schema (`JsonNode`) route
     for them is refused by the API with HTTP 400.
-  - The zero-parameter tool `list_sessions` is not offered to Copilot.
+  - `list_sessions` is offered through one optional `_unused` string input
+    ("Leave empty."), because the service emits a parameters object only when
+    the tool declares one.
   - Tool descriptions are cut to 1024 characters.
-- **Release shape.** A joint release: VS Code 0.31.55 (the 0.31.54 artifact is
-  superseded and its note becomes history) and Visual Studio 0.5.36 (manifest
-  and `PlatoVersion` 0.5.36 at `20809c5`). The round is ten commits, `29f7b73`
-  to `0115198`: nine feature commits to `2b6cbcd`, then the test-only
-  `0115198`. Not released; it awaits the founder's word. The working prototype
-  is an internal build, not a public release, and there is no announcement.
+- **Release shape.** A joint release: VS Code 0.31.56 and Visual Studio 0.5.38.
+  Versions 0.31.55, 0.5.36 and 0.5.37 were internal intermediate versions; the
+  0.5.36 and 0.31.55 artifacts and their notes are superseded. The round is
+  fourteen commits from `56ee035`: `29f7b73` `69df00c` `c75bd0c` `0c9f85a`
+  `6550217` `0d7bd15` `28d3589` `20809c5` `2b6cbcd` `0115198` `1ec4933`
+  `6c62f5f` `f32e815` `7ef36af`. The Visual Studio artifact is
+  `Plato.Vs.0.5.38.vsix`, 34,096,565 bytes, SHA-256
+  `ed8136718c3d225dda88e5d2516070dcf80d4a5b8d2c62cbdc61edeb98999b0e`; the VS
+  Code 0.31.56 package was being repackaged when this was written. The website
+  side (thread 16) is delivered: the site copy says "experimentally in Visual
+  Studio" and carries the line "In Visual Studio, tick Use new Copilot chat
+  experience in Tools → Options → GitHub → Copilot → Copilot Chat, then restart
+  Visual Studio." Not released; it awaits the founder's word. The working
+  prototype is an internal build, not a public release, and there is no
+  announcement.
 - **The standing rule is unchanged.** Plato stays the agent; nothing here
   borrows a vendor login.
