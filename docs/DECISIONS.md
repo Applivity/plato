@@ -11131,8 +11131,13 @@ only.**
   for its own use") and the platform sentence only when it adds text,
   truncated above 120 characters; it scrolls past 240 px.
 - **Consent.** VS Code shows its one-time model-access dialog at the first sent
-  message. There is no justification line. The display name is "Plato" (it was
-  "Plato by Applivity"), guarded by a packaging test.
+  message. There is no justification line. The display name became "Plato"
+  (it was "Plato by Applivity"), guarded by a packaging test. **Corrected at
+  0.31.57 (`b88c814`):** the display name is "Plato by Applivity" again,
+  because the VS Code Marketplace refused the upload with "This extension
+  display name is taken" — display names are globally unique there and another
+  publisher's extension (`iabacus-publisher.plato-code`) holds "Plato". The
+  manifest matches the live listing, and the consent dialog names it that way.
 - **The copy.** "Or use your existing GitHub Copilot subscription." The earlier
   OR sentence and the "no API key" phrasing are gone.
 - **The price rule.** A Copilot run never displays a cost: the done row, the
@@ -11355,9 +11360,27 @@ announcement is made yet.**
   0.31.56 is published, live and read back (API version 0.31.56, timestamp
   2026-12-15T15:05:30Z, latest 0.31.56), and the served VSIX hashes to
   `ca02f4f2…`. npm does not apply: the CLI is unchanged since 0.5.23, with no
-  `packages/cli` change in the range. The two Marketplaces are the founder's
-  manual uploads and are pending; `plato-artifacts/marketplace-2026-12-15/`
-  holds both packages and a README. The release notes are renamed to the tag
+  `packages/cli` change in the range. **Update after the Marketplace
+  uploads.** The founder's Visual Studio Marketplace upload of 0.5.38
+  succeeded (gallery shows `applivity.plato-vs` 0.5.38, updated
+  2026-12-15T16:17:58Z). The founder's VS Code Marketplace upload of 0.31.56
+  was refused: "This extension display name is taken." `b88c814` restores the
+  display name "Plato by Applivity" and sets the version to 0.31.57 (the
+  extension was "Plato" from 0.31.48, `2ca4818`); its artifact is
+  `plato-0.31.57.vsix`, 801,708 bytes, SHA-256
+  `0da3778d51300e6f281d34acf13198c31f0cded080a45c47858792f9b63e404d`, with
+  `pnpm test` 43/43 and the manifest verified (name `plato`, version 0.31.57,
+  display name "Plato by Applivity"). **0.31.57 is published.** The GitHub
+  release `vscode-v0.31.57` was created at `b88c814` (asset `plato-0.31.57.vsix`,
+  801,708 bytes, SHA-256 `0da3778d…`, read back identical); `vscode-v0.31.56`
+  is marked superseded and `vscode-v0.31.57` is Latest. Open VSX
+  `applivity.plato` 0.31.57 is live and read back (API version 0.31.57,
+  timestamp 2026-12-15T16:26:26Z, latest 0.31.57) and the served VSIX hashes to
+  `0da3778d…`, identical. The only upload still pending is the VS Code
+  Marketplace, by the founder, with
+  `plato-artifacts/marketplace-2026-12-15/plato-0.31.57.vsix`. The Visual
+  Studio Marketplace already carries 0.5.38.
+  `plato-artifacts/marketplace-2026-12-15/` holds the packages and a README. The release notes are renamed to the tag
   names, `vscode-v0.31.56.md` and `vs-v0.5.38.md`, and the old notes' banners
   name them. Website: the v4 BYOM revamp is live on 2026-12-15, deployed by the
   site agent and verified from the public side. https://plato.applivity.com/

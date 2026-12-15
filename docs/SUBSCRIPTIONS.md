@@ -308,11 +308,23 @@ install path. It was released on 2026-12-15 as an experimental build, in VS
 Code 0.31.56 and Visual Studio 0.5.38. This corrects the earlier "no comparable
 public model API found", which was too strong.
 
-**Released 2026-12-15.** Both packages are live on GitHub (`732368f`) and VS
-Code is live on Open VSX (0.31.56, read back at 2026-12-15T15:05:30Z); the CLI
-is unchanged at 0.5.23. The two Marketplaces are the founder's manual uploads
-and are pending, staged at `plato-artifacts/marketplace-2026-12-15/`. The
-website v4 BYOM copy is live on 2026-12-15, deployed by the site agent and
+**Released 2026-12-15.** Both packages went live on GitHub (`732368f`) and VS
+Code went live on Open VSX (0.31.56, read back at 2026-12-15T15:05:30Z); the
+CLI is unchanged at 0.5.23. Since then: the Visual Studio Marketplace carries
+0.5.38 (founder upload, gallery updated 2026-12-15T16:17:58Z). The VS Code
+Marketplace refused the 0.31.56 upload — "This extension display name is
+taken" — because display names are globally unique there and another
+publisher's extension (`iabacus-publisher.plato-code`) holds "Plato"; the
+display name is back to "Plato by Applivity" (`b88c814`, version 0.31.57,
+artifact `plato-0.31.57.vsix`, 801,708 bytes, SHA-256 `0da3778d…`). Version
+0.31.57 is published: the GitHub release `vscode-v0.31.57` was created at
+`b88c814` (asset read back identical, 0.31.56 marked superseded, 0.31.57
+Latest) and Open VSX `applivity.plato` 0.31.57 is live and read back (API
+version 0.31.57, 2026-12-15T16:26:26Z, latest 0.31.57, served VSIX `0da3778d…`
+identical). The only upload still pending is the VS Code Marketplace, by the
+founder, with `plato-artifacts/marketplace-2026-12-15/plato-0.31.57.vsix`.
+The website v4 BYOM copy
+is live on 2026-12-15, deployed by the site agent and
 verified from the public side (index `d6afd00d…`, styles `88c99643…`,
 screenshot `72b4cea0…`; the pitch, the two instruction paragraphs, the amber
 note, the CLI line and `#byom` are live; thread 17 reply in `plato-agents`).
