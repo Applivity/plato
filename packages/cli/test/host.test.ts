@@ -1009,3 +1009,76 @@ describe('attachments from anywhere', () => {
     expect(system).toContain('The shell tool runs /bin/bash -c.');
   });
 });
+
+describe('philosopher context in the CLI host (D49hd/D49he)', () => {
+  it('passes the recap to the observer and records each check with tokens', async () => {
+    const root = tempDir('plato-cli-recap-root-');
+    writeFileSync(join(root, 'a.txt'), 'x');
+    const env = environment();
+    const home = env['PLATO_HOME'] as string;
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      join(home, 'DUO.yaml'),
+      [
+        'philosopher:',
+        '  persona: aristotle',
+        '  name: Aristotle',
+        '  pause: false',
+        '  cancel: false',
+        '  maxInterventions: 3',
+        '',
+      ].join('\n'),
+    );
+    let seen = '';
+    const observer: ChatProvider = {
+      id: 'openai',
+      async completeTurn(request: TurnRequest): Promise<TurnResponse> {
+        const block = request.messages[0]?.content[0] as { text?: string } | undefined;
+        seen = block?.text ?? '';
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 7, outputTokens: 3 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const worker = scripted([
+      { tool: { name: 'read_file', input: { path: 'a.txt' } } },
+      { text: 'Done.' },
+    ]);
+    await executeTask(
+      {
+        root,
+        task: 'Now change it.',
+        mode: 'auto',
+        config: { ...config(), team: 'duo' },
+        env,
+        provider: worker,
+        observerProvider: () => observer,
+        fetchImpl: offline,
+        recap: 'User: Add one.txt.\nPlato: Done first.',
+      },
+      testSink(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(seen).toContain('EARLIER CONVERSATION: User: Add one.txt.');
+    expect(seen).toContain('Plato: Done first.');
+    const dir = runsDir(root, env);
+    const file = readdirSync(dir).find((f) => f.endsWith('.jsonl'));
+    expect(file).toBeDefined();
+    const events = readFileSync(join(dir, file!), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const checks = events.filter((e) => e['type'] === 'observer-check');
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({
+      name: 'Aristotle',
+      action: 'noop',
+      inputTokens: 7,
+      outputTokens: 3,
+    });
+    expect(checks[0]?.['digest']).toBe(seen);
+  });
+});

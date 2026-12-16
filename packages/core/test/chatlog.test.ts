@@ -7,6 +7,9 @@ import {
   isMessageRow,
   lastSummaryIndex,
   lastSummaryText,
+  conversationRecap,
+  RECAP_EXCERPT_MAX_CHARS,
+  RECAP_MESSAGE_MAX_CHARS,
   planFold,
   planRequest,
   planTrim,
@@ -767,5 +770,55 @@ describe('lastSummaryIndex (D49aa)', () => {
 
   it('reports the newest of several summaries', () => {
     expect(lastSummaryIndex([summary('a'), you('x'), summary('b'), bot('y')])).toBe(2);
+  });
+});
+
+describe('conversationRecap (D49hd)', () => {
+  it('prefers the newest fold summary when one exists', () => {
+    const rows = [you('old'), summary('the fold summary'), you('newer')];
+    expect(conversationRecap(rows)).toBe('the fold summary');
+  });
+
+  it('builds a recap from message rows when nothing has folded', () => {
+    const rows: LogRow[] = [
+      { k: 'msg', cls: 'you', text: 'Add a refund endpoint.' },
+      { k: 'msg', cls: 'bot', text: 'Done. The endpoint is in billing.ts.' },
+      { k: 'tool', tool: 'read_file', phase: 'done' },
+      { k: 'msg', cls: 'sys', text: 'a notice is not a message' },
+      { k: 'msg', cls: 'you', text: 'Now write the tests for it.' },
+    ];
+    expect(conversationRecap(rows)).toBe(
+      'User: Add a refund endpoint.\n' +
+        'Plato: Done. The endpoint is in billing.ts.\n' +
+        'User: Now write the tests for it.',
+    );
+  });
+
+  it('returns null when there are no message rows', () => {
+    expect(conversationRecap([{ k: 'tool', tool: 'read_file', phase: 'done' }])).toBeNull();
+    expect(conversationRecap([])).toBeNull();
+  });
+
+  it('normalises whitespace and caps one long message', () => {
+    const long = 'x'.repeat(RECAP_MESSAGE_MAX_CHARS + 200);
+    const text = conversationRecap([you(`  ${long}\n  `)]);
+    expect(text).toBe(`User: ${'x'.repeat(RECAP_MESSAGE_MAX_CHARS - 1)}…`);
+  });
+
+  it('keeps the first request and the newest messages when the recap overflows', () => {
+    const rows: LogRow[] = [
+      you('goal'),
+      { k: 'msg', cls: 'bot', text: 'a'.repeat(100) },
+      { k: 'msg', cls: 'bot', text: 'b'.repeat(100) },
+      { k: 'msg', cls: 'bot', text: 'c'.repeat(100) },
+      { k: 'msg', cls: 'bot', text: 'd'.repeat(100) },
+    ];
+    const text = conversationRecap(rows, 260)!;
+    expect(text.length).toBeLessThanOrEqual(260);
+    expect(text.split('\n')[0]).toBe('User: goal');
+    expect(text).toContain('older messages omitted');
+    expect(text).toContain('Plato: ' + 'd'.repeat(100));
+    expect(text).not.toContain('b'.repeat(100));
+    expect(RECAP_EXCERPT_MAX_CHARS).toBeGreaterThanOrEqual(3000);
   });
 });

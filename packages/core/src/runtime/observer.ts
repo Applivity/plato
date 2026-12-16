@@ -137,7 +137,7 @@ export class ObserverAgent {
         recap.length > RECAP_MAX_CHARS
           ? `${recap.slice(0, RECAP_MAX_CHARS - 1)}…`
           : recap;
-      lines.push(`EARLIER CONVERSATION (summary): ${shown}`);
+      lines.push(`EARLIER CONVERSATION: ${shown}`);
     }
     for (const e of entries.slice(-40)) {
       lines.push(e.kind === 'tool' ? `[tool] ${e.text}` : `[${e.kind}] ${e.text}`);

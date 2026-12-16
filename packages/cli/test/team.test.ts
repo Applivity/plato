@@ -6,6 +6,7 @@ import {
   AgentBus,
   COMPACTED_DIGEST_NOTE,
   RunController,
+  type AgentEvent,
   type ChatProvider,
   type TurnResponse,
 } from '@applivity/plato-core';
@@ -419,8 +420,11 @@ describe('philosopher context (D49hd)', () => {
     };
   }
 
-  async function runOne(recap?: string): Promise<string[]> {
+  async function runOne(
+    recap?: string,
+  ): Promise<{ seen: string[]; checks: Extract<AgentEvent, { type: 'observer-check' }>[] }> {
     const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
     const { handles } = await createObservers(
       [
         {
@@ -443,11 +447,21 @@ describe('philosopher context (D49hd)', () => {
     );
     const bus = new AgentBus();
     const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
     watchObservers(
       handles,
       { bus, controller, task: 'do the work' },
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
     );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
     bus.emit({
       type: 'tool-event',
       runId: 'r',
@@ -468,22 +482,32 @@ describe('philosopher context (D49hd)', () => {
     });
     bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
     await delay(10);
-    return seen;
+    return { seen, checks };
   }
 
   it('tells the philosopher when Plato compacts the conversation', async () => {
-    const seen = await runOne();
+    const { seen, checks } = await runOne();
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain(`[note] ${COMPACTED_DIGEST_NOTE}`);
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({
+      runId: 'r',
+      name: 'Aristotle',
+      model: 'stub:test-model',
+      action: 'noop',
+      inputTokens: 1,
+      outputTokens: 1,
+    });
+    expect(checks[0]?.digest).toBe(seen[0]);
   });
 
   it('carries the folded summary as a recap', async () => {
-    const seen = await runOne('Goal: migrate billing.');
-    expect(seen[0]).toContain('EARLIER CONVERSATION (summary): Goal: migrate billing.');
+    const { seen } = await runOne('Goal: migrate billing.');
+    expect(seen[0]).toContain('EARLIER CONVERSATION: Goal: migrate billing.');
   });
 
   it('has no recap line for a fresh conversation', async () => {
-    const seen = await runOne();
+    const { seen } = await runOne();
     expect(seen[0]).not.toContain('EARLIER CONVERSATION');
   });
 });

@@ -6,7 +6,7 @@ import {
   createProvider,
   digestToolCall,
   historyTokens,
-  lastSummaryText,
+  conversationRecap,
   parseModelRef,
   planFold,
   planUndo,
@@ -196,7 +196,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       home: platoHome(options.env),
       projectKey: projectKey(options.root),
     });
-    const recap = lastSummaryText(before);
+    const recap = conversationRecap(before);
     const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
     log.push(userRow);
     currentRow = userRow;

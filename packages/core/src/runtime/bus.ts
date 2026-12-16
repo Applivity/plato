@@ -203,6 +203,23 @@ export type AgentEvent =
       keptMessages: number;
     }
   | {
+      /**
+       * D49he: one philosopher check — the exact digest it was sent and what
+       * came back. The digest is the philosopher's own input (task, recap,
+       * recent tool lines, narration tail); the run record keeps it so a
+       * decision can be inspected later and a false alarm explained.
+       */
+      type: 'observer-check';
+      runId: string;
+      name: string;
+      model: string;
+      action: 'noop' | 'guidance' | 'pause' | 'cancel';
+      message?: string;
+      inputTokens: number;
+      outputTokens: number;
+      digest: string;
+    }
+  | {
       type: 'run-completed';
       runId: string;
       /** `stuck` (D49aw): the user stopped a run that was repeating itself. */

@@ -252,7 +252,7 @@ describe('ObserverAgent', () => {
     });
     const d = o.digest('now the tests', [{ kind: 'tool', text: 'grep done' }]);
     expect(d.split('\n')[0]).toBe('TASK: now the tests');
-    expect(d).toContain('EARLIER CONVERSATION (summary): Goal: migrate billing.');
+    expect(d).toContain('EARLIER CONVERSATION: Goal: migrate billing.');
     expect(d.indexOf('EARLIER CONVERSATION')).toBeLessThan(d.indexOf('[tool] grep done'));
   });
 
@@ -273,9 +273,9 @@ describe('ObserverAgent', () => {
       recap: long,
     }).digest('t', []);
     const line = d.split('\n')[1] ?? '';
-    expect(line.startsWith('EARLIER CONVERSATION (summary): ')).toBe(true);
+    expect(line.startsWith('EARLIER CONVERSATION: ')).toBe(true);
     expect(line.endsWith('…')).toBe(true);
-    expect(line.length).toBeLessThanOrEqual('EARLIER CONVERSATION (summary): '.length + RECAP_MAX_CHARS);
+    expect(line.length).toBeLessThanOrEqual('EARLIER CONVERSATION: '.length + RECAP_MAX_CHARS);
   });
 
   it('philosopher system does NOT include project-file content (D45a invariant)', async () => {

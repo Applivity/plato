@@ -295,6 +295,62 @@ export function lastSummaryText(rows: readonly LogRow[]): string | null {
   return text.length > 0 ? text : null;
 }
 
+/** D49hd: the most an unfurled-conversation recap may carry, in characters. */
+export const RECAP_EXCERPT_MAX_CHARS = 3000;
+/** D49hd: the most one message may contribute to that recap, in characters. */
+export const RECAP_MESSAGE_MAX_CHARS = 600;
+
+/**
+ * D49hd: what a philosopher receives as the earlier conversation.
+ *
+ * A fold summary when one exists. Otherwise a bounded excerpt of the message
+ * rows — the first request, then as many of the newest messages as fit — so a
+ * follow-up before the first fold does not start the philosopher on the newest
+ * message alone.
+ */
+export function conversationRecap(
+  rows: readonly LogRow[],
+  maxChars: number = RECAP_EXCERPT_MAX_CHARS,
+): string | null {
+  const summary = lastSummaryText(rows);
+  if (summary !== null) {
+    return summary;
+  }
+  const lines: string[] = [];
+  for (const row of rows) {
+    if (!isMessageRow(row)) continue;
+    const text = (row.text ?? '').replace(/\s+/g, ' ').trim();
+    if (text.length === 0) continue;
+    const shown =
+      text.length > RECAP_MESSAGE_MAX_CHARS
+        ? `${text.slice(0, RECAP_MESSAGE_MAX_CHARS - 1)}…`
+        : text;
+    lines.push(`${row.cls === 'bot' ? 'Plato' : 'User'}: ${shown}`);
+  }
+  if (lines.length === 0) {
+    return null;
+  }
+  const full = lines.join('\n');
+  if (full.length <= maxChars) {
+    return full;
+  }
+  const first = lines[0]!;
+  const tail: string[] = [];
+  let used = first.length;
+  for (let i = lines.length - 1; i >= 1; i -= 1) {
+    const line = lines[i]!;
+    if (used + 1 + line.length + 60 > maxChars) break;
+    tail.unshift(line);
+    used += 1 + line.length;
+  }
+  const omitted = lines.length - 1 - tail.length;
+  if (omitted === 0) {
+    return [first, ...tail].join('\n');
+  }
+  const marker = `… (${omitted} older message${omitted === 1 ? '' : 's'} omitted)`;
+  return [first, marker, ...tail].join('\n');
+}
+
 /** D49ag: the heading a run of tool digests is carried under. */
 export const ACTIVITY_LABEL = '[tool activity — what Plato ran]';
 

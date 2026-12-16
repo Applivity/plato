@@ -240,6 +240,52 @@ describe('TranscriptWriter', () => {
     expect(safeList(runsDir)).toEqual(before);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('keeps an observer check with the digest it judged and its token counts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'plato-t-obs-'));
+    const runsDir = join(dir, 'runs');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 'fix bugs', root: dir });
+    writer.attach(bus);
+    bus.emit({
+      type: 'run-started',
+      runId: 'obs1',
+      task: 'fix bugs',
+      model: 'm',
+      mode: 'edit',
+    });
+    bus.emit({
+      type: 'observer-check',
+      runId: 'obs1',
+      name: 'Aristotle',
+      model: 'anthropic:claude-3-5-haiku-latest',
+      action: 'guidance',
+      message: 'check the manifest',
+      inputTokens: 120,
+      outputTokens: 15,
+      digest: 'TASK: fix bugs\n[tool] read_file a.ts done',
+    });
+    writer.close();
+
+    const name = readdirSync(runsDir).find((f) => f.endsWith('.jsonl'));
+    expect(name).toBeDefined();
+    const lines = readFileSync(join(runsDir, name!), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatchObject({
+      type: 'observer-check',
+      runId: 'obs1',
+      name: 'Aristotle',
+      action: 'guidance',
+      message: 'check the manifest',
+      inputTokens: 120,
+      outputTokens: 15,
+      digest: 'TASK: fix bugs\n[tool] read_file a.ts done',
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 function safeList(p: string): string[] {

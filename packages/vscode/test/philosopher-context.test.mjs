@@ -16,6 +16,7 @@ import {
   PLATO_HOME,
   ROOT,
   posts,
+  readRuns,
   readStubLog,
   setScript,
   settings,
@@ -102,7 +103,30 @@ try {
     'the note is added by the compaction, not present from the first check',
   );
 
-  console.log('philosopher context: compaction note reaches the digest');
+  // D49he: each check is in the run record with the exact digest it judged.
+  const records = readRuns();
+  assert.equal(records.length, 1, 'one run record written');
+  const checks = records[0].events.filter((e) => e.type === 'observer-check');
+  assert.equal(checks.length, observerCalls.length, 'one record per check');
+  assert.ok(
+    checks.some((c) => c.digest.includes(`[note] ${NOTE}`)),
+    'the run record keeps the exact digest including the compaction note',
+  );
+  assert.deepEqual(
+    checks.map((c) => c.digest),
+    observerCalls,
+    'recorded digests are what the model was actually sent',
+  );
+  assert.ok(
+    checks.every((c) => c.name === 'Aristotle' && c.model === 'stub:stub-model'),
+    'each record names the philosopher and model',
+  );
+  assert.ok(
+    checks.every((c) => c.inputTokens > 0 && c.outputTokens > 0),
+    'each record carries the tokens that check spent',
+  );
+
+  console.log('philosopher context: compaction note reaches the digest and the run record');
 } finally {
   stub.kill();
 }

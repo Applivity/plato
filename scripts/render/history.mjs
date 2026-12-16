@@ -770,4 +770,48 @@ async function openRunRecords(p) {
   await p.close();
 }
 
+// D49he: a run record shows each philosopher check, closed by default; the
+// summary names the check and opening it shows the exact digest judged.
+{
+  const p = await page(720);
+  await p.evaluate((events) => window.dispatchEvent(new MessageEvent('message', {
+    data: { type: 'run', file: '2026-12-16T10-00-00-000Z-r1.jsonl', events },
+  })), [
+    { kind: 'header', schemaVersion: 1, runId: 'r1', startedAt: '2026-12-16T10:00:00.000Z', task: 'Fix checkout', root: '/tmp/proj' },
+    { type: 'observer-check', runId: 'r1', name: 'Aristotle', model: 'anthropic:claude-3-5-haiku-latest',
+      action: 'noop', inputTokens: 900, outputTokens: 100,
+      digest: 'TASK: Fix checkout\n[tool] read_file checkout.ts done' },
+    { type: 'observer-check', runId: 'r1', name: 'Pythagoras', model: 'anthropic:claude-3-5-haiku-latest',
+      action: 'guidance', message: 'Check the rounding in discount.', inputTokens: 900, outputTokens: 120,
+      digest: 'TASK: Fix checkout\n[tool] read_file pricing.ts done' },
+    { type: 'run-completed', runId: 'r1', reason: 'complete', turns: 2, inputTokens: 100, outputTokens: 50, costUsd: 0 },
+  ]);
+  await p.waitForTimeout(150);
+  checkPageClean(p, 'run record observer checks');
+  const view = await p.evaluate(() => {
+    const items = [...document.querySelectorAll('#hibody details.obscheck')];
+    return {
+      count: items.length,
+      open: items.map((d) => d.open),
+      summaries: items.map((d) => d.querySelector('summary')?.textContent || ''),
+      digests: items.map((d) => d.querySelector('pre')?.textContent || ''),
+    };
+  });
+  check('each philosopher check has its own entry', view.count === 2, view.count);
+  check('the entries start closed', view.open.every((o) => o === false), view.open);
+  check('the summary names who checked and what happened',
+    view.summaries[0].includes('Aristotle') && view.summaries[0].includes('no intervention')
+      && view.summaries[1].includes('Pythagoras') && view.summaries[1].includes('guidance')
+      && view.summaries[1].includes('Check the rounding in discount.'), view.summaries);
+  check('the digest is exactly what the philosopher saw',
+    view.digests[0] === 'TASK: Fix checkout\n[tool] read_file checkout.ts done', view.digests);
+  const opened = await p.evaluate(() => {
+    const d = document.querySelector('#hibody details.obscheck');
+    d.querySelector('summary').click();
+    return { open: d.open, h: d.querySelector('pre').getBoundingClientRect().height };
+  });
+  check('opening a check shows its digest', opened.open === true && opened.h > 0, opened);
+  await p.close();
+}
+
 await finish('history: empty state, per-row and delete-all, saved chats, title, fold banner');

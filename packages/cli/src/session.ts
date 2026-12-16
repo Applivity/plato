@@ -40,7 +40,7 @@ import {
   importSource,
   inboundTask,
   isWriteTool,
-  lastSummaryText,
+  conversationRecap,
   loadSkills,
   markOfferShown,
   noteSkillsPageOpened,
@@ -1739,7 +1739,7 @@ export class Session {
       home: platoHome(this.base.env),
       projectKey: projectKey(this.base.root),
     });
-    const recap = lastSummaryText(before);
+    const recap = conversationRecap(before);
     // D49cq: an inbound run already has its `↳ from …` row. The provenance
     // wrapper is what the MODEL reads; printing it again as a user turn would
     // show the receiving user words they never typed.

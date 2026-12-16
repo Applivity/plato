@@ -441,6 +441,15 @@ export function chatHtml(
                            background:var(--accent,var(--pl-muted));
                            vertical-align:middle; }
   .msg.tool code { font-family:var(--vscode-editor-font-family, monospace); }
+  /* D49he: a philosopher check in a run record — closed by default, its
+     summary names the check and its body is the exact digest it judged. */
+  .obscheck { margin:0 0 8px; font-size:11px; color:var(--pl-muted); }
+  .obscheck summary { cursor:pointer; }
+  .obscheck pre { margin:6px 0 0; padding:8px 10px;
+                  border:1px solid var(--pl-border); border-radius:6px;
+                  white-space:pre-wrap; max-height:280px; overflow:auto;
+                  font-family:var(--vscode-editor-font-family, monospace);
+                  font-size:11px; color:var(--vscode-editor-foreground); }
   .card { margin:6px 0 12px; border:1px solid var(--pl-border);
           border-radius:6px; overflow:hidden; }
   .card h3 { margin:0; padding:7px 10px; font-size:12px; font-weight:600;
@@ -3276,6 +3285,25 @@ export function chatHtml(
         case 'run-failed':
           line('bot', 'Run failed: ' + String(e.error ?? ''));
           break;
+        case 'observer-check': {
+          // D49he: what the philosopher saw. Closed by default; the body is
+          // the exact digest sent to it, in a pre element so it stays text.
+          const details = el('details', 'obscheck');
+          const summary = el('summary');
+          const action = String(e.action || 'noop');
+          const what = action === 'noop' ? 'no intervention' : action;
+          const why = typeof e.message === 'string' && e.message.length > 0
+            ? ': ' + e.message : '';
+          const tok = Number(e.inputTokens || 0) + Number(e.outputTokens || 0);
+          summary.textContent = String(e.name || 'Philosopher') + ' checked — '
+            + what + why + (tok > 0 ? ' · ' + kfmt(tok) + ' tok' : '');
+          details.appendChild(summary);
+          const digest = document.createElement('pre');
+          digest.textContent = String(e.digest || '');
+          details.appendChild(digest);
+          hbody.appendChild(details);
+          break;
+        }
         default:
           break;
       }

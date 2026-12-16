@@ -242,6 +242,11 @@ export function watchObservers(
 ): void {
   // One stop notice for the run, however many observers ask to pause.
   let pauseStopNotified = false;
+  // D49he: the run id for observer-check records, known once the loop starts.
+  let currentRunId = '';
+  options.bus.on((event) => {
+    if (event.type === 'run-started') currentRunId = event.runId;
+  });
 
   for (const handle of handles) {
     const digest: DigestEntry[] = [];
@@ -287,9 +292,23 @@ export function watchObservers(
         hex: handle.hex,
         state: 'thinking',
       });
+      const sentDigest = handle.agent.digest(options.task, digest);
+      const checkIn = handle.agent.inputTokens;
+      const checkOut = handle.agent.outputTokens;
       void handle.agent
         .observe(options.task, digest)
         .then((action) => {
+          options.bus.emit({
+            type: 'observer-check',
+            runId: currentRunId,
+            name: handle.name,
+            model: handle.ref,
+            action: action.action,
+            ...('message' in action && action.message !== undefined ? { message: action.message } : {}),
+            inputTokens: handle.agent.inputTokens - checkIn,
+            outputTokens: handle.agent.outputTokens - checkOut,
+            digest: sentDigest,
+          });
           if (handle.agent.lastError !== null && !errorNotified) {
             errorNotified = true;
             hooks.notice(`[${handle.name}] unavailable — ${handle.agent.lastError}`);

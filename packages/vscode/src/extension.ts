@@ -50,7 +50,7 @@ import {
   applyFold,
   isMessageRow,
   lastSummaryIndex,
-  lastSummaryText,
+  conversationRecap,
   COMPACTED_DIGEST_NOTE,
   planFold,
   planTrim,
@@ -9286,7 +9286,7 @@ class ChatHost {
     }
     // D49hd: a continuing conversation after a fold carries its summary to
     // each philosopher, so it knows more than the newest message.
-    const recap = lastSummaryText(this.log.slice(0, -1));
+    const recap = conversationRecap(this.log.slice(0, -1));
     const observers: { agent: ObserverAgent; name: string }[] = [];
     // A philosopher's pause ANSWER is not the pause. `pause()` only states the
     // request; the run then works on to the next safe point, and in the demo
@@ -9373,9 +9373,23 @@ class ChatHost {
         } else if (e.type === 'turn-started' && observing) {
           if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below
+            const sentDigest = agent.digest(task, digest);
+            const checkIn = agent.inputTokens;
+            const checkOut = agent.outputTokens;
             void agent
               .observe(task, digest)
               .then((a) => {
+                bus.emit({
+                  type: 'observer-check',
+                  runId: this.currentRunId,
+                  name,
+                  model: spec.ref,
+                  action: a.action,
+                  ...('message' in a && a.message !== undefined ? { message: a.message } : {}),
+                  inputTokens: agent.inputTokens - checkIn,
+                  outputTokens: agent.outputTokens - checkOut,
+                  digest: sentDigest,
+                });
                 if (agent.lastError !== null && !errNotified) {
                   errNotified = true;
                   this.send(
