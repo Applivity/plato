@@ -1,4 +1,5 @@
 import {
+  COMPACTED_DIGEST_NOTE,
   DEFAULT_MAX_INTERVENTIONS,
   DuoConfigError,
   ObserverAgent,
@@ -111,6 +112,8 @@ export interface ObserverBuildOptions {
   fetchImpl?: typeof fetch;
   /** Injected by the scripted runs. Returning null builds the real provider. */
   provider?: (spec: ObserverSpec) => ChatProvider | null;
+  /** D49hd: the newest fold summary when the run continues a compacted chat. */
+  recap?: string;
 }
 
 export async function createObservers(
@@ -165,6 +168,7 @@ export async function createObservers(
       agent: new ObserverAgent(provider, {
         model: spec.ref,
         role: spec.role,
+        ...(options.recap === undefined ? {} : { recap: options.recap }),
         guidance: spec.guidance,
         pause: spec.pause,
         cancel: spec.cancel,
@@ -263,6 +267,10 @@ export function watchObservers(
       }
       if (event.type === 'text') {
         handle.agent.noteText(event.text);
+        return;
+      }
+      if (event.type === 'context-compacted') {
+        digest.push({ kind: 'note', text: COMPACTED_DIGEST_NOTE });
         return;
       }
       if (event.type !== 'turn-started' || !observing) {

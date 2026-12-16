@@ -6,6 +6,7 @@ import {
   createProvider,
   digestToolCall,
   historyTokens,
+  lastSummaryText,
   parseModelRef,
   planFold,
   planUndo,
@@ -195,6 +196,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       home: platoHome(options.env),
       projectKey: projectKey(options.root),
     });
+    const recap = lastSummaryText(before);
     const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
     log.push(userRow);
     currentRow = userRow;
@@ -233,6 +235,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           // so no control here can resume a park.
           resumable: false,
           ...(plan.turns.length === 0 ? {} : { history: plan.turns }),
+          ...(recap === null ? {} : { recap }),
         },
         sink,
         current,

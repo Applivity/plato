@@ -17,11 +17,29 @@ export interface ObserverOptions {
   model: string;
   /** Extra role text appended to the system prompt. */
   role?: string;
+  /**
+   * D49hd: the newest fold summary of a continuing conversation. Each check
+   * is a fresh request, so without this a philosopher knows only the current
+   * message while the worker also carries the conversation's memory.
+   */
+  recap?: string;
   guidance: boolean;
   pause: boolean;
   cancel: boolean;
   maxInterventions: number;
 }
+
+/**
+ * D49hd: what a philosopher is told when Plato's own context is compacted
+ * mid-run. The digest's 40-entry window and narration tail carry no signal
+ * that earlier turns are now a summary, so a repeated action would read as a
+ * mistake instead of memory loss.
+ */
+export const COMPACTED_DIGEST_NOTE =
+  "Plato's earlier conversation was compacted into a summary; it may no longer remember earlier details.";
+
+/** D49hd: the longest fold summary one check carries, in characters. */
+export const RECAP_MAX_CHARS = 3000;
 
 export interface DigestEntry {
   kind: 'tool' | 'text' | 'note';
@@ -113,6 +131,14 @@ export class ObserverAgent {
   /** Builds the condensed run digest for the model. */
   digest(task: string, entries: DigestEntry[]): string {
     const lines = [`TASK: ${task}`];
+    const recap = this.opts.recap?.trim() ?? '';
+    if (recap.length > 0) {
+      const shown =
+        recap.length > RECAP_MAX_CHARS
+          ? `${recap.slice(0, RECAP_MAX_CHARS - 1)}…`
+          : recap;
+      lines.push(`EARLIER CONVERSATION (summary): ${shown}`);
+    }
     for (const e of entries.slice(-40)) {
       lines.push(e.kind === 'tool' ? `[tool] ${e.text}` : `[${e.kind}] ${e.text}`);
     }

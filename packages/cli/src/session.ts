@@ -40,6 +40,7 @@ import {
   importSource,
   inboundTask,
   isWriteTool,
+  lastSummaryText,
   loadSkills,
   markOfferShown,
   noteSkillsPageOpened,
@@ -1738,6 +1739,7 @@ export class Session {
       home: platoHome(this.base.env),
       projectKey: projectKey(this.base.root),
     });
+    const recap = lastSummaryText(before);
     // D49cq: an inbound run already has its `↳ from …` row. The provenance
     // wrapper is what the MODEL reads; printing it again as a user turn would
     // show the receiving user words they never typed.
@@ -1841,6 +1843,7 @@ export class Session {
       ...(origin === 'user' ? {} : { origin }),
       ...(originFrom === undefined ? {} : { originFrom }),
       ...(contextPlan.turns.length === 0 ? {} : { history: contextPlan.turns }),
+      ...(recap === null ? {} : { recap }),
       // S-C: the run's skills ride `opts.skills`; core owns the counters, the
       // listing and the tool. A typed `/name` counts as the run's first load.
       ...(skills === undefined ? {} : { skills }),

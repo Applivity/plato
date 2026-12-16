@@ -50,6 +50,8 @@ import {
   applyFold,
   isMessageRow,
   lastSummaryIndex,
+  lastSummaryText,
+  COMPACTED_DIGEST_NOTE,
   planFold,
   planTrim,
   planRequest,
@@ -9282,6 +9284,9 @@ class ChatHost {
         ).color),
       });
     }
+    // D49hd: a continuing conversation after a fold carries its summary to
+    // each philosopher, so it knows more than the newest message.
+    const recap = lastSummaryText(this.log.slice(0, -1));
     const observers: { agent: ObserverAgent; name: string }[] = [];
     // A philosopher's pause ANSWER is not the pause. `pause()` only states the
     // request; the run then works on to the next safe point, and in the demo
@@ -9322,6 +9327,7 @@ class ChatHost {
         {
           model: spec.ref,
           role: spec.role,
+          ...(recap === null ? {} : { recap }),
           guidance: spec.guidance,
           pause: spec.pause,
           cancel: spec.cancel,
@@ -9361,6 +9367,9 @@ class ChatHost {
           });
         } else if (e.type === 'text') {
           agent.noteText(e.text);
+        } else if (e.type === 'context-compacted') {
+          // D49hd: the philosopher learns that Plato's own memory was folded.
+          digest.push({ kind: 'note', text: COMPACTED_DIGEST_NOTE });
         } else if (e.type === 'turn-started' && observing) {
           if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below

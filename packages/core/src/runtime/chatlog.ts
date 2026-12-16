@@ -288,6 +288,13 @@ export function lastSummaryIndex(rows: readonly LogRow[]): number {
   return -1;
 }
 
+/** D49hd: the newest fold summary as plain text, or null when there is none. */
+export function lastSummaryText(rows: readonly LogRow[]): string | null {
+  const i = lastSummaryIndex(rows);
+  const text = i >= 0 ? (rows[i]?.text ?? '').trim() : '';
+  return text.length > 0 ? text : null;
+}
+
 /** D49ag: the heading a run of tool digests is carried under. */
 export const ACTIVITY_LABEL = '[tool activity — what Plato ran]';
 

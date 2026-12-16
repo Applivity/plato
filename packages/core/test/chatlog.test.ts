@@ -6,6 +6,7 @@ import {
   historyTokens,
   isMessageRow,
   lastSummaryIndex,
+  lastSummaryText,
   planFold,
   planRequest,
   planTrim,
@@ -745,6 +746,17 @@ describe('planTrim (D49aa amended)', () => {
     const { rows: kept, removed } = planTrim(rows, 100);
     expect(kept).toEqual(rows);
     expect(removed.tools + removed.messages + removed.other).toBe(0);
+  });
+});
+
+describe('lastSummaryText (D49hd)', () => {
+  it('returns null when no fold has happened, or the summary is blank', () => {
+    expect(lastSummaryText(conversation(2))).toBeNull();
+    expect(lastSummaryText([summary('   ')])).toBeNull();
+  });
+
+  it('returns the newest summary, trimmed', () => {
+    expect(lastSummaryText([summary('a'), you('x'), summary('  newer  ')])).toBe('newer');
   });
 });
 

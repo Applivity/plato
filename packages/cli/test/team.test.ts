@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AgentBus,
+  COMPACTED_DIGEST_NOTE,
   RunController,
   type ChatProvider,
   type TurnResponse,
@@ -399,5 +400,90 @@ describe('observer actions', () => {
 
   it('has no summary without observers', () => {
     expect(observerSummary([])).toBeUndefined();
+  });
+});
+
+describe('philosopher context (D49hd)', () => {
+  function capturing(action: object, seen: string[]): ChatProvider {
+    return {
+      id: 'openai',
+      async completeTurn(req): Promise<TurnResponse> {
+        const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+        seen.push(block?.text ?? '');
+        return {
+          content: [{ type: 'text', text: JSON.stringify(action) }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+  }
+
+  async function runOne(recap?: string): Promise<string[]> {
+    const seen: string[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+        ...(recap === undefined ? {} : { recap }),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'read_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'a.ts' },
+    });
+    bus.emit({
+      type: 'context-compacted',
+      runId: 'r',
+      turn: 1,
+      mode: 'auto',
+      beforeTokens: 1000,
+      afterTokens: 200,
+      summaryTokens: 300,
+      keptMessages: 3,
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(10);
+    return seen;
+  }
+
+  it('tells the philosopher when Plato compacts the conversation', async () => {
+    const seen = await runOne();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain(`[note] ${COMPACTED_DIGEST_NOTE}`);
+  });
+
+  it('carries the folded summary as a recap', async () => {
+    const seen = await runOne('Goal: migrate billing.');
+    expect(seen[0]).toContain('EARLIER CONVERSATION (summary): Goal: migrate billing.');
+  });
+
+  it('has no recap line for a fresh conversation', async () => {
+    const seen = await runOne();
+    expect(seen[0]).not.toContain('EARLIER CONVERSATION');
   });
 });

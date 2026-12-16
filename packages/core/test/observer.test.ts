@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ObserverAgent } from '../src/runtime/observer.js';
+import { ObserverAgent, RECAP_MAX_CHARS } from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
 
 function fakeProvider(reply: string | Error): ChatProvider {
@@ -243,6 +243,39 @@ describe('ObserverAgent', () => {
     expect(seen).toContain('TASK: fix the bug');
     expect(seen).toContain('[tool] grep done');
     expect(seen).toContain('CODER RECENT REPLY');
+  });
+
+  it('carries a folded-conversation recap above the run events', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), {
+      ...OPTS,
+      recap: 'Goal: migrate billing.\nDone: schema updated.',
+    });
+    const d = o.digest('now the tests', [{ kind: 'tool', text: 'grep done' }]);
+    expect(d.split('\n')[0]).toBe('TASK: now the tests');
+    expect(d).toContain('EARLIER CONVERSATION (summary): Goal: migrate billing.');
+    expect(d.indexOf('EARLIER CONVERSATION')).toBeLessThan(d.indexOf('[tool] grep done'));
+  });
+
+  it('omits the recap when none is given or it is blank', () => {
+    const a = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS).digest('t', []);
+    const b = new ObserverAgent(fakeProvider('{"action":"noop"}'), {
+      ...OPTS,
+      recap: '   ',
+    }).digest('t', []);
+    expect(a).not.toContain('EARLIER CONVERSATION');
+    expect(b).not.toContain('EARLIER CONVERSATION');
+  });
+
+  it('caps a long recap so one check stays bounded', () => {
+    const long = 'x'.repeat(RECAP_MAX_CHARS + 500);
+    const d = new ObserverAgent(fakeProvider('{"action":"noop"}'), {
+      ...OPTS,
+      recap: long,
+    }).digest('t', []);
+    const line = d.split('\n')[1] ?? '';
+    expect(line.startsWith('EARLIER CONVERSATION (summary): ')).toBe(true);
+    expect(line.endsWith('…')).toBe(true);
+    expect(line.length).toBeLessThanOrEqual('EARLIER CONVERSATION (summary): '.length + RECAP_MAX_CHARS);
   });
 
   it('philosopher system does NOT include project-file content (D45a invariant)', async () => {

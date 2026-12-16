@@ -175,6 +175,8 @@ export interface ExecuteOptions {
   /** Set only when the command line named one; a config model fails as config. */
   model?: string;
   history?: { role: 'user' | 'assistant'; text: string }[];
+  /** D49hd: the newest fold summary when the run continues a compacted chat. */
+  recap?: string;
   fetchImpl?: typeof fetch;
   now?: number;
   /** Injected by the scripted runs; built from the connection otherwise. */
@@ -506,6 +508,7 @@ export async function executeTask(
     env,
     fetchImpl: options.fetchImpl,
     provider: options.observerProvider,
+    ...(options.recap === undefined ? {} : { recap: options.recap }),
   });
   for (const skip of skipped) {
     sink.notice(`[${skip.name}] observer unavailable — ${skip.reason}`);
