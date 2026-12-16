@@ -11614,3 +11614,49 @@ for the round to stay in best shape. No new version numbers: the 0.31.60 / 0.5.4
   dropped from the record or summary; observer token totals in the CLI JSON
   result; cost table for new/OpenRouter ids; a pause-permission choice for
   unattended benchmark runs.
+
+**D49hf — in-flight checks settle before the record closes, observer tokens reach the lines and JSON, and prices come from the provider's model list (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-16).**
+
+The first three pre-benchmark ideas the founder approved in order. Still the
+same unpublished round (0.31.60 / 0.5.41 / 0.5.25), so no new numbers.
+
+- **Settle in-flight observer checks.** A check starts at each turn after the
+  first and was fire-and-forget; a slow check answering after the loop ended
+  could miss the run record and the closing line. `watchObservers` (CLI) now
+  returns `settle(maxMs = 5000)`, and the VS Code/Visual Studio host tracks its
+  pending check promises; both hosts wait for them (bounded) before finalising
+  the done line, the observer summary and closing the transcript writer.
+- **Observer token totals in machine-readable places.** `observerTotals()` in
+  the CLI team module sums checks, interventions, unanswered, tier-blocked,
+  input/output tokens and cost across watchers. The closing summary line now
+  appends `N tok` when any tokens were spent; the `done` observer event carries
+  the totals; and the CLI JSON result adds
+  `observer: { checks, interventions, inputTokens, outputTokens, costUsd }`
+  when watchers ran. The VS Code/Visual Studio done line adds `N tok` too.
+- **Provider-published prices.** `ModelPrice` in core cost is USD per million
+  tokens (input, output, optional cacheRead/cacheWrite). `fetchModelPool` reads
+  OpenRouter-style `pricing.prompt` / `pricing.completion` /
+  `pricing.input_cache_read` / `pricing.input_cache_write` (numbers or numeric
+  strings, per token) into per-million rates rounded to 6 decimals, stored on
+  the pool entry; the CLI model cache preserves it and the VS Code pool
+  persists/parses it. `estimateCost(model, usage, priceOverride?)` uses the
+  override when given (missing cache rates fall back to the family multipliers:
+  Anthropic 1.25× write / 0.1× read, OpenAI 1× / 0.5×) and keeps the static
+  table as fallback. `LoopOptions.price` and `ObserverOptions.price` thread
+  the worker connection's discovered prices into worker usage, compaction
+  summary cost and each philosopher's cost (a philosopher on the same
+  connection resolves its own model's price from the same discovered list).
+- **Tests.** Core: cost override with cache split and family fallback; OpenRouter
+  pricing parsed to per-million rates (including zero/free and absent). CLI:
+  `watchObservers.settle()` waits for a held check and the summary names its
+  tokens; JSON result carries observer totals; `priceFor` meters an observer
+  with the provider price. VS Code: the compaction host test proves both checks
+  answered before the run closed and the done line ends in `tok`. Existing
+  exact closing-line assertions in `intervention-budget.test.mjs` and the VS
+  `teams.test.mjs` were updated for the new ` · N tok` suffix. Verified:
+  `tsc -b --force` clean; core 63 files / 1,482 passed (1 skipped); CLI 39 files
+  / 525 passed; VS Code 46/46; VS host suite passes; ALL RENDER SUITES PASS.
+  Committed at `553a6a6`.
+- **Not changed on purpose:** the compact-model Settings tip still uses the
+  static table (`listPrice`), and the unattended pause rule stays as shipped
+  (benchmark runs configure a guidance-only Duo arm where needed).
