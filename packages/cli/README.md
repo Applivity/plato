@@ -1,8 +1,19 @@
 # Plato CLI
 
-Plato is an AI coding agent for the terminal. It shows its work, lets you steer
-mid-run, and stops at a safe point. The same engine powers the
-[VS Code extension](https://marketplace.visualstudio.com/items?itemName=applivity.plato).
+**Plato does the work. Philosophers keep it honest.**
+
+Plato is an AI coding agent for the terminal. Most coding agents work alone
+and give you finished code to inspect after the run. By then, mistakes or
+regressions may have spread across your files.
+
+Plato adds real-time oversight: independent observer agents — called
+**philosophers** — that read along as the work happens and can intervene, pause
+the run, or stop it before harmful changes touch your code.
+
+Plato plans in the open, takes your direction mid-run, and asks before it
+changes your files. The same engine powers the
+[VS Code extension](https://marketplace.visualstudio.com/items?itemName=applivity.plato)
+and [Visual Studio extension](https://marketplace.visualstudio.com/items?itemName=applivity.plato-vs).
 
 **Plan, edit, or auto. Solo, duo, or academy. You hold the switch.**
 
@@ -10,92 +21,34 @@ mid-run, and stops at a safe point. The same engine powers the
 [Authenticate](#authenticate) · [Teams](#teams) · [Commands](#commands) ·
 [Source](https://github.com/Applivity/plato)
 
-**0.5.5** uses the person's word for a run the person ended, and remembers
-approved files as files rather than as a tool. Ctrl+C now reads "Stopping at
-the next safe point. Press Ctrl+C again to exit."; a stopped run's closing line
-reads "Run ended: stopped."; and `plato doctor` reports the last run as stopped.
-Before this release those lines said "cancelling" and "cancelled", the same
-word a philosopher's own decision uses. The run record keeps `cancelled`,
-because that value is shared with that decision and cannot say who ended the
-run. The philosopher's line, `[Aristotle] cancelled the run — <reason>.`, keeps
-its word, and it is the only thing that tells the two apart. Choosing to allow
-files for the session now covers every file the request names, as it already
-does in the editors, so a request that touches only allowed files does not ask
-again. A request is answered as a whole: if it touches a file you want and one
-you do not, decline it and tell Plato what to change.
+## Who is in the room
 
-**0.5.4** makes the run's own account the true one. When a philosopher pauses
-the run, its one-sentence reason appears when the run actually pauses at a safe
-point, not when the check answers; if the run ends before it pauses, the line is
-not shown, and a cancel names the philosopher's reason in the same way. A note
-you type while paused shows as your own line and reaches the
-worker as `[user guidance]`, which the prompt says outranks the task as first
-given; a philosopher's note stays `[observer guidance]`. The philosopher's check
-has room for 2,500 output tokens instead of 300, and a check that uses its
-allowance before it answers says so, and the run continues.
+Plato is always the agent that does the work. What changes is who watches, and
+how much authority they have:
 
-**0.5.2** adds `--acp`: Plato speaks version 1 of the Agent Client Protocol, so
-an editor can run it as an agent. See [Use Plato from an
-editor](#use-plato-from-an-editor-agent-client-protocol).
+- **Solo** — Plato works alone. Nothing else looks over its shoulder. Fastest
+  and lowest cost.
+- **Duo** — One philosopher reads along, with its own role, permissions, and
+  model. It can send advice, pause the run at a safe point, or stop it.
+- **Academy** — Two to five philosophers, each watching for a different failure
+  mode. A council instead of a single opinion.
 
-**0.5.1** updates this README to the current release; no code changed.
+## The five philosophers
 
-**0.5.0** adds pause and steering to the terminal. Esc pauses a run at a safe
-point: a tool that is already running finishes, an approval card still opens,
-and the text holds where you stopped it. Typing during a run steers it: Enter
-sends the line, and the run receives it at its next safe point. `/continue`
-resumes a paused run; `/continue <text>` sends the text and then resumes. Enter
-alone never resumes. `/queue <text>` keeps a line for the next run instead.
-Alt+Enter starts a new line in the composer. During a run only `/help`,
-`/queue`, `/sessions`, `/compact` and `/continue` (while paused) act; every
-other command is refused with one line, "Finish or stop the run first.", and
-stays in the composer, so you can send it after the run. Two Esc presses within
-about 1.5 s stop a paused run; a later press does nothing. Ctrl+C stops in one
-press. A paused run does not survive Plato exiting.
+Each philosopher watches for one specific problem:
 
-**0.4.0** makes setup one screen, with the key checked before anything is saved,
-and reads the context window the provider publishes, so a 1M model no longer
-shows as 131k. A command's arguments come from one table, and the status line
-is denser. It also adds `/resume`, the full tool row behind Ctrl+O, `@`
-completion, the cold-start line, prompt history with Ctrl+R, and Ctrl+G to
-bring a line back from an editor.
+| Philosopher | Role | Watches for |
+|---|---|---|
+| **Aristotle** | Evidence & Verification | Flags claims made without verification and changes never re-checked after applying. |
+| **Heraclitus** | Regressions & Changes | Watches changes as they land; flags risky edits and direction shifts mid-run. |
+| **Diogenes** | Simplicity & Scope Creep | Blunt and concise. Calls out overcomplication, bloat, and gold-plating. |
+| **Pythagoras** | Structure, Types & Numbers | Checks types, counts, invariants, repeated patterns, and off-by-one errors. |
+| **Thales** | Fast First Pass | Conservative first-look review. Flags only clear, obvious mistakes; stays quiet when uncertain. |
 
-**0.3.0** brings long conversations to the terminal. `/compact` folds the older
-messages into a summary, and so does the history when it reaches your compaction
-threshold; `plato config set compactionIdle true` also summarises after an hour
-with no activity. Later runs receive the summary and the recent tail, together
-with the current content of the files the conversation worked on. A path outside
-the project, for a read or a write, asks first: allow once, allow for this
-session, or deny. Plato now starts knowing the operating system, the shell and
-the project root, and a very large folder listing says when it stopped. An `@`
-mention of an absolute or UNC path attaches an image or a text file.
-
-**0.2.4** tells Plato that a path, host or share it cannot find is not proof
-that it is absent: it checks the connections, mounts, known hosts, drives and
-shares the machine already has, and says what it checked.
-
-**0.2.3** adds a `read_image` tool, so Plato can look at a screenshot or a
-diagram you point it at. A search can be limited to one folder. An edit that
-would change nothing says so instead of reporting success. Project instructions
-are read from every `AGENTS.md` and `CLAUDE.md` in the project, each labelled
-with where it came from.
-
-**0.2.2** updates this README to the current version; no code changed.
-
-**0.2.1** adds the author and keywords the npm page shows; no code changed.
-
-**0.2.0** adds session messaging. A Plato session can list the other Plato
-sessions on this machine and send one a message. The receiver shows who asked,
-starts work if it is idle, and queues the message behind a run that is already
-going. One answer comes back, and the session that answered cannot send it
-onward.
-
-**0.1.5** adds the source link above; no behaviour changed.
-
-**0.1.4** adds Windows support for commands, background shells, and MCP
-servers. It also fixes four terminal defects: a reply no longer repeats down
-the scrollback, Markdown renders in the terminal, Ctrl+Left/Right/Delete and
-Ctrl+W work, and a Duo worker is told which watchers started.
+Permissions are configured per philosopher: allow a pause and refuse a stop, or
+limit interventions per run so a watcher never interrupts repeatedly.
+Philosophers come with tuned default profiles that you can override with your
+own custom personas in `~/.plato/DUO.yaml` and `~/.plato/ACADEMY.yaml`.
 
 ## Install
 

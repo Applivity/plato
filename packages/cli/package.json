@@ -1,11 +1,11 @@
 {
   "name": "@applivity/plato",
-  "version": "0.5.23",
+  "version": "0.5.24",
   "license": "Apache-2.0",
   "publishConfig": {
     "access": "public"
   },
-  "description": "An AI coding agent for the terminal that shows its work, lets you steer mid-run, and stops at a safe point — plan, edit or auto, and Solo, Duo or Academy.",
+  "description": "An AI coding agent for the terminal that plans in the open, takes your direction mid-run, and pairs with philosopher agents to catch mistakes as they happen.",
   "author": {
     "name": "Applivity",
     "url": "https://plato.applivity.com"
@@ -20,7 +20,11 @@
     "llm",
     "anthropic",
     "openai",
-    "code-assistant"
+    "code-assistant",
+    "philosopher",
+    "code-review",
+    "copilot",
+    "autonomous-agent"
   ],
   "homepage": "https://plato.applivity.com",
   "repository": {
