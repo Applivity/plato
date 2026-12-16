@@ -1,9 +1,17 @@
 # Plato
 
-Plato is an AI coding agent that works inside your VS Code project. It does not
-hide its work: every step appears as it happens — the files it reads, the
-commands it runs, the change it proposes — so you can follow the plan as it
-forms, take the wheel mid-run, or stop at a safe point.
+**Plato does the work. Philosophers keep it honest.**
+
+Plato is an AI coding agent that works inside your VS Code project. Most coding
+agents work alone and give you finished code to inspect after the run. By then,
+mistakes or regressions may have spread across your files.
+
+Plato adds real-time oversight: independent observer agents — called
+**philosophers** — that read along as the work happens and can intervene, pause
+the run, or stop it before harmful changes touch your code.
+
+Plato plans in the open, takes your direction mid-run, and asks before it
+changes your files.
 
 **Plan, edit, or auto. Solo, duo, or academy. You hold the switch.**
 
@@ -14,8 +22,32 @@ forms, take the wheel mid-run, or stop at a safe point.
 
 Plato cannot change its own mode. When the work needs more room, it asks you.
 
-Solo works alone; Duo adds one philosopher who can read along, speak, pause the
-run or stop it; Academy adds up to five.
+## Who is in the room
+
+Plato is always the agent that does the work. What changes is who watches, and
+how much authority they have:
+
+- **Solo** — Plato works alone. Nothing else looks over its shoulder. Fastest
+  and lowest cost.
+- **Duo** — One philosopher reads along, with its own role, permissions, and
+  model. It can send advice, pause the run at a safe point, or stop it.
+- **Academy** — Two to five philosophers, each watching for a different failure
+  mode. A council instead of a single opinion.
+
+## The five philosophers
+
+Each philosopher watches for one specific problem:
+
+| Philosopher | Role | Watches for |
+|---|---|---|
+| **Aristotle** | Evidence & Verification | Flags claims made without verification and changes never re-checked after applying. |
+| **Heraclitus** | Regressions & Changes | Watches changes as they land; flags risky edits and direction shifts mid-run. |
+| **Diogenes** | Simplicity & Scope Creep | Blunt and concise. Calls out overcomplication, bloat, and gold-plating. |
+| **Pythagoras** | Structure, Types & Numbers | Checks types, counts, invariants, repeated patterns, and off-by-one errors. |
+| **Thales** | Fast First Pass | Conservative first-look review. Flags only clear, obvious mistakes; stays quiet when uncertain. |
+
+Permissions are configured per philosopher: allow a pause and refuse a stop, or
+limit interventions per run so a watcher never interrupts repeatedly.
 
 Plato is pre-release.
 
@@ -136,39 +168,38 @@ code --install-extension plato-<version>.vsix
 
 ## Configure a model
 
-Run **Plato: Set API Key** for an Anthropic key. To use another provider, add a
-connection in **Settings** (a named Anthropic or OpenAI-compatible endpoint) and
-choose the model in the chat header.
+Plato supports several ways to power your agent:
 
-You supply the key and pay the model provider.
+- **Bring your own key:** Run **Plato: Set API Key** for Anthropic. For other
+  providers, add a connection in **Settings** (any named Anthropic or
+  OpenAI-compatible endpoint, including local models via Ollama) and select the
+  model in the chat header.
+- **GitHub Copilot:** If you already have a GitHub Copilot subscription, sign
+  Plato in from Settings to use Copilot models directly without setting up API keys.
+
+Solo, Duo and Academy can all use the same provider and model. Using a
+different, cheaper model for a philosopher is optional.
 
 ## What it does
 
 - Shows the agent's work as it runs, and lets you change direction mid-run.
 - Pauses at the next safe point. It cannot stop a model call already in flight.
-- `plan` is read-only. `edit` asks before writes and shell commands. `auto` runs
-  them.
-- If a mode blocks the work, Plato can ask to switch. You decide on a card; it
-  cannot switch by itself.
+- **Three approval modes:** `plan` is read-only; `edit` asks before writes and
+  shell commands; `auto` runs them.
+- If a mode blocks the work, Plato can ask to switch. You decide on an approval
+  card; it cannot switch by itself.
 - Keeps undo copies of files Plato wrote. A terminal command, or a change you
   made yourself, cannot be undone.
-- Reads protected files with their values masked. A value reaches a model only
-  through a card you answered.
-- Supports Anthropic and any OpenAI-compatible endpoint.
-- Runs MCP servers during a run, after a 20-second handshake.
-- Saves one transcript per task in `~/.plato/runs/`. Old transcripts are
-  compressed after 15 days and can be deleted from History.
-- Attaches images to a message. An image is turned upright from its
-  orientation, scaled down to 2,000 pixels on its long edge at most, and has
-  its metadata removed, before it is sent; a GIF keeps its animation and loses
-  only its comment and XMP metadata, and is never resized; a HEIC photo is
-  refused with a sentence that says to save it as JPEG; a JPEG that is cut off
-  is refused with a sentence that says to download or copy it again; and a
-  Word, Excel or PowerPoint file is refused with a sentence that says to save
-  it as PDF — or CSV for Excel — and attach that.
-
-Prompts go to the model provider you configure. A local model is possible; it is
-not the default.
+- Reads protected files with sensitive values masked. Values reach a model only
+  through a card you explicitly approve.
+- Runs Model Context Protocol (MCP) servers during runs, configured in
+  `~/.plato/mcp.json`.
+- Attaches images and documents (PNG, JPEG, GIF, and PDF) with automatic
+  normalisation and metadata stripping. Office documents (Word, Excel) are
+  refused with instructions to convert to PDF or CSV.
+- Saves local transcripts in `~/.plato/runs/`, browsable and manageable from
+  History.
+- First-class support for macOS, Linux, and 64-bit Windows (PowerShell and Git Bash).
 
 ## License
 

@@ -1,9 +1,9 @@
 {
   "name": "plato",
-  "version": "0.31.57",
+  "version": "0.31.58",
   "private": true,
   "license": "Apache-2.0",
-  "description": "An AI coding agent that plans in the open, takes your direction mid-run, and asks before it changes your code.",
+  "description": "An AI coding agent that plans in the open, takes your direction mid-run, and pairs with philosopher agents to catch mistakes as they happen.",
   "publisher": "applivity",
   "repository": { "type": "git", "url": "https://github.com/Applivity/plato.git" },
   "homepage": "https://plato.applivity.com",
@@ -13,8 +13,20 @@
   "engines": {
     "vscode": "^1.103.0"
   },
+  "keywords": [
+    "ai",
+    "coding agent",
+    "copilot",
+    "code review",
+    "autonomous agent",
+    "chat",
+    "developer tools",
+    "philosopher"
+  ],
   "categories": [
     "Machine Learning",
+    "Programming Languages",
+    "Linters",
     "Other"
   ],
   "activationEvents": [
