@@ -15,6 +15,7 @@ export * from './providers/types.js';
 export * from './providers/errors.js';
 export * from './providers/retry.js';
 export * from './providers/registry.js';
+export * from './providers/compactTip.js';
 export * from './providers/presets.js';
 export * from './providers/discover.js';
 

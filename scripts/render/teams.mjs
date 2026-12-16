@@ -183,4 +183,89 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
   await p.close();
 }
 
-await finish('teams: chip, orchestration cards, council card, observer notices');
+// E. D49hb: the compact-model tip in Settings. Shown under the model picker
+//    while a philosopher still runs on Plato's model; gone once the suggested
+//    compact model is chosen; never in Solo.
+{
+  const core = await import('../../packages/core/dist/src/index.js');
+  const tip = core.compactModelTip('anthropic:claude-sonnet-4-5', [
+    'claude-sonnet-4-5', 'claude-3-5-haiku-latest',
+  ]);
+  check('core produces the locked compact-model tip',
+    tip !== null
+      && tip.text
+        === '\u{1F4A1} Tip: Choose Claude Haiku from your model list to cut review tokens by ~75% while keeping Sonnet focused on the code.',
+    tip);
+
+  // Duo, empty philosopher model ("same as Plato"): the tip sits right under
+  // the philosopher card, in its own styled callout.
+  const duo = teamSettings('duo', 'Aristotle');
+  duo.defaultModel = 'anthropic:claude-sonnet-4-5';
+  duo.orchestration.compactTip = tip;
+  const p1 = await page(720, duo);
+  checkPageClean(p1, 'duo compact tip');
+  const shown = await p1.evaluate(() => {
+    const cards = [...document.querySelectorAll('[data-sec="orchestration"] .mrow')];
+    const tips = [...document.querySelectorAll('[data-sec="orchestration"] .modeltip')];
+    return {
+      count: tips.length,
+      text: tips[0] ? tips[0].textContent : '',
+      afterCard: tips.length === 1 && cards.length > 0
+        && !!(cards[0].compareDocumentPosition(tips[0]) & Node.DOCUMENT_POSITION_FOLLOWING),
+      border: tips[0] ? getComputedStyle(tips[0]).borderLeftWidth : '',
+    };
+  });
+  check('Duo shows the tip once, after the philosopher card',
+    shown.count === 1 && shown.afterCard && shown.text === tip.text, shown);
+  check('the tip is a styled callout, not raw text', shown.border === '3px', shown);
+  await p1.close();
+
+  const duoTaken = teamSettings('duo', 'Aristotle');
+  duoTaken.defaultModel = 'anthropic:claude-sonnet-4-5';
+  duoTaken.orchestration.compactTip = tip;
+  duoTaken.orchestration.duo.philosopher.model = 'anthropic:claude-3-5-haiku-latest';
+  const p2 = await page(720, duoTaken);
+  checkPageClean(p2, 'duo compact tip hidden');
+  const hidden = await p2.evaluate(
+    () => document.querySelectorAll('[data-sec="orchestration"] .modeltip').length);
+  check('Duo hides the tip once the philosopher uses the suggested model',
+    hidden === 0, hidden);
+  await p2.close();
+
+  // Academy: one tip under the council's pickers; hidden once every
+  // philosopher has moved off Plato's model.
+  const acad = teamSettings('academy', '', 'Lyceum');
+  acad.defaultModel = 'anthropic:claude-sonnet-4-5';
+  acad.orchestration.compactTip = tip;
+  const p3 = await page(720, acad);
+  checkPageClean(p3, 'academy compact tip');
+  const acadCount = await p3.evaluate(
+    () => document.querySelectorAll('[data-sec="orchestration"] .modeltip').length);
+  check('Academy shows the tip once', acadCount === 1, acadCount);
+  await p3.close();
+
+  const acadMoved = teamSettings('academy', '', 'Lyceum');
+  acadMoved.defaultModel = 'anthropic:claude-sonnet-4-5';
+  acadMoved.orchestration.compactTip = tip;
+  acadMoved.orchestration.academy.members = council.members.map(
+    (m) => ({ ...m, model: 'anthropic:claude-3-5-haiku-latest' }));
+  const p4 = await page(720, acadMoved);
+  checkPageClean(p4, 'academy compact tip hidden');
+  const acadHidden = await p4.evaluate(
+    () => document.querySelectorAll('[data-sec="orchestration"] .modeltip').length);
+  check('Academy hides the tip when every philosopher has moved off Plato\'s model',
+    acadHidden === 0, acadHidden);
+  await p4.close();
+
+  const solo = teamSettings('solo');
+  solo.defaultModel = 'anthropic:claude-sonnet-4-5';
+  solo.orchestration.compactTip = tip;
+  const p5 = await page(720, solo);
+  checkPageClean(p5, 'solo compact tip');
+  const soloCount = await p5.evaluate(
+    () => document.querySelectorAll('[data-sec="orchestration"] .modeltip').length);
+  check('Solo never shows the tip', soloCount === 0, soloCount);
+  await p5.close();
+}
+
+await finish('teams: chip, orchestration cards, council card, observer notices, compact tip');

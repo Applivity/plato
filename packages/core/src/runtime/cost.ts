@@ -47,6 +47,19 @@ const PRICE_PER_MTOK: Record<string, Price> = {
   'o4-mini': { input: 1.1, output: 4.4, ...OPENAI_CACHE },
 };
 
+/**
+ * D49hb: list price per million tokens for a model id, or null when the table
+ * does not know it. The compact-model tip divides two of these to quote the
+ * relative saving; an unknown id stays null and is never given a guessed price.
+ */
+export function listPrice(
+  model: string,
+): { input: number; output: number } | null {
+  const bare = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;
+  const price = PRICE_PER_MTOK[bare] ?? PRICE_PER_MTOK[model];
+  return price ? { input: price.input, output: price.output } : null;
+}
+
 export function estimateCost(model: string, usage: Usage): CostQuote {
   // Connection refs ('litellm:gpt-4o') resolve by their bare model part.
   const bare = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;

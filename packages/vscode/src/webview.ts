@@ -1012,6 +1012,14 @@ export function chatHtml(
   .duo .starter.warn { border-style:solid;
                        border-color:var(--vscode-charts-yellow,#cca700);
                        color:var(--vscode-editor-foreground); }
+  /* D49hb: the compact-model tip in Settings. A suggestion, not a warning:
+     the accent edge and body text colour keep it readable without looking
+     like an error. */
+  .duo .modeltip { margin:10px 0 0; padding:8px 10px; border-radius:6px;
+                   border:1px solid var(--pl-border);
+                   border-left:3px solid var(--pl-accent);
+                   font-size:11.5px; line-height:1.5;
+                   color:var(--vscode-editor-foreground); }
   .duo .listfoot { display:flex; align-items:center; gap:10px;
                    margin-top:12px; }
   .duo .listfoot .lcount { font-size:11.5px; color:var(--pl-muted);
@@ -4617,6 +4625,17 @@ export function chatHtml(
       members.filter((x) => x.kind === 'philosopher').forEach(pushRow);
       acBox.appendChild(listEl);
 
+      // D49hb: the compact-model tip, once under the council's model pickers.
+      // Shown while at least one philosopher still runs on Plato's model; it
+      // disappears once the user chooses the suggested model.
+      const acTip = orch.compactTip;
+      if (acTip && typeof acTip.text === 'string'
+          && defModel && defModel !== acTip.model
+          && members.some((x) => x.kind === 'philosopher'
+            && (x.model === defModel || x.model === ''))) {
+        acBox.appendChild(el('div', 'modeltip', String(acTip.text)));
+      }
+
       const foot = el('div', 'listfoot');
       const nPhil = () => members.filter((x) => x.kind === 'philosopher').length;
       const addBtn = sbtn('Add philosopher', () => {
@@ -4780,6 +4799,17 @@ export function chatHtml(
         capHelp: 'The most times this philosopher may act in one run. Guidance notes, pauses, and cancels each count as one. Lower it for a quieter guide.',
         powersHelp: 'What the philosopher is allowed to do to the run.',
       }, { lab, beh }));
+
+      // D49hb: the compact-model tip, right under the philosopher's model
+      // picker. An empty model means "same as Plato"; once the philosopher
+      // already runs on the suggested compact model the tip has done its job.
+      const defModel = String(d.defaultModel || '');
+      const duoTip = orch.compactTip;
+      if (duoTip && typeof duoTip.text === 'string'
+          && (m.model === '' || m.model === defModel)
+          && m.model !== duoTip.model) {
+        duo.appendChild(el('div', 'modeltip', String(duoTip.text)));
+      }
 
       duo.appendChild(el('div', 'note',
         'Guidance is always allowed. Editing the role or display name replaces the persona defaults; clearing them restores the persona.'));

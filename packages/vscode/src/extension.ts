@@ -40,6 +40,7 @@ import {
   resolveMaxContext,
   resolveOfferedModels,
   pickEffectiveModel,
+  compactModelTip,
   renderMarkdown,
   McpServer,
   loadMcpConfig,
@@ -6608,11 +6609,22 @@ class ChatHost {
         builtin: !userRaw.has(c.id),
       });
     }
+    const defaultModel = this.effectiveModel();
+    // D49hb: the compact-model tip. It comes from the worker's OWN connection
+    // only, and never for Copilot (its inference is the plan's, with no list
+    // price). The webview shows it in Duo and Academy when a philosopher is
+    // still on the worker's model.
+    const workerConnId = splitModelRef(defaultModel)?.connectionId;
+    const workerConn = connections.find((c) => c.id === workerConnId);
+    const compactTip =
+      workerConn && workerConn.kind !== 'copilot'
+        ? compactModelTip(defaultModel, workerConn.models)
+        : null;
     void this.panel.webview.postMessage({
       type: 'settings',
       open,
       connections,
-      defaultModel: this.effectiveModel(),
+      defaultModel,
       modelItems: this.modelItems(),
       reasoning: vscode.workspace
         .getConfiguration('plato')
@@ -6651,6 +6663,7 @@ class ChatHost {
         roleMaxChars: ROLE_MAX_CHARS,
         duo: this.duoStatus(),
         academy: this.academyStatus(),
+        compactTip,
       },
       workers: await this.workersState(),
       // D49bc: the protected-file lists, so the panel can show and edit them
