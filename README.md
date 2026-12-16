@@ -32,14 +32,15 @@ Plato is always the one doing the work. What changes is who is watching, and how
 much they are allowed to do about what they see.
 
 - **Solo** — Plato works alone. Nothing else is looking over its shoulder.
-  Fastest, and the cheapest to run.
 - **Duo** — one philosopher reads along, with its own temperament, its own
   permissions, and a model you can point anywhere. It can speak up, pause the
   run, or stop it.
 - **Academy** — two to five philosophers, each given a different thing to watch
   for. A council instead of a single opinion.
 
-![Duo in Visual Studio: Plato works, the philosopher alongside it speaks up](docs/media/vs-duo.png)
+![Academy mode: Pythagoras and Diogenes each flag a different problem in the same run](docs/media/academy-intervention.png)
+
+*Academy mode, mid-task: Pythagoras flags unverified Blob identity in a test; Diogenes flags an unnecessary module.*
 
 ## The five you can put in the room
 
@@ -47,13 +48,18 @@ Each is a full model in its own right, with a temperament written for what it is
 good at. Point one at another provider and it stops being the same model
 checking its own homework — it can catch what the working model is blind to.
 
-| Philosopher | Watches for |
-|---|---|
-| **Aristotle** | Evidence. Flags claims made without verification, and changes never re-checked after they were applied. |
-| **Heraclitus** | Change. Risky edits and regressions introduced mid-run; speaks up early when the direction turns. |
-| **Diogenes** | Bloat. Calls out overcomplication and gold-plating in one line, and prefers the simple answer. |
-| **Pythagoras** | Structure and correctness: types, counts, invariants, repeated patterns. Intervenes when the numbers do not add up. |
-| **Thales** | A light first pass. Flags only clear, obvious mistakes, and stays quiet when uncertain. |
+| Philosopher | Role | Watches for |
+|---|---|---|
+| **Aristotle** | Evidence & Verification | Flags claims made without verification, and changes never re-checked after they were applied. |
+| **Heraclitus** | Regressions & Changes | Watches changes as they land; flags risky edits and direction shifts mid-run. |
+| **Diogenes** | Simplicity & Scope Creep | Calls out overcomplication, bloat, and gold-plating, and prefers the simple answer. |
+| **Pythagoras** | Structure, Types & Numbers | Structure, types, invariants, repeated patterns. Intervenes when the numbers do not add up. |
+| **Thales** | Fast First Pass | A light first pass. Flags only clear, obvious mistakes, and stays quiet when uncertain. |
+
+Permissions are configured per philosopher: allow a pause and refuse a stop, or
+limit interventions per run so a watcher never interrupts repeatedly.
+Philosophers come with tuned default profiles that you can override with your
+own custom personas in `~/.plato/DUO.yaml` and `~/.plato/ACADEMY.yaml`.
 
 A watcher has four things it can do — leave the work alone, send one short
 correction, pause the run and hand it back to you, or stop it. Permissions are
