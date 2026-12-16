@@ -11400,3 +11400,54 @@ announcement is made yet.**
   API keys only."
 - **The standing rule is unchanged.** Plato stays the agent; nothing here
   borrows a vendor login.
+
+**D49hb — the 2026-12-16 positioning and discoverability round: the review's
+hard billing cap is declined, philosophers keep the worker's model by default
+with a dynamic compact-model tip, hooks are recorded as a future standalone
+publication, and every surface carries the philosopher-oversight message.**
+
+- **The review's scope.** A six-page external review (dated 2026-12-10) read
+  the public website only, not the product. Its presentation points were
+  adopted; its product-shape proposals were tested against the code and the
+  founder's direction.
+- **Billing / spending cap — declined.** The review proposed an arbitrary
+  per-task dollar cap (for example $2). Tasks can be long-running, an arbitrary
+  cap interrupts legitimate work, and the user does not control the cost of a
+  long task. Runaway loops are already addressed semantically by the
+  philosophers' real-time oversight and the repetition watchdog in
+  `packages/core/src/runtime/stuck.ts` (nudge at 3 identical loops, ask the
+  user at 5). No dollar cap or turn cap is added.
+- **Philosopher model default — the worker's model, with a dynamic tip.** A
+  blank philosopher model continues to resolve to the worker model
+  (`duo.ts:244`). Compact models (Claude Haiku, GPT-4o-mini) cost 73%–94% less
+  per check, but silently downgrading the default risks false alarms and
+  missed invariants. The approved direction is a dynamic settings tip shown
+  when live model discovery (`/models` on the user's configured connection)
+  finds a compact model on that same connection; it never crosses provider
+  boundaries and never changes the default silently. Locked wording (Option 1):
+  `💡 Tip: Choose Claude Haiku from your model list to cut review tokens by ~75% while keeping Sonnet focused on the code.`
+  Not built in this round — it belongs to the settings round.
+- **Philosophers as a sidecar / hooks — recorded as a future direction.**
+  Philosophers running as an external layer over other agents is not built now;
+  the hook layer is to be planned so it can later be published independently of
+  Plato as a whole.
+- **Cross-surface parity (built this round).** One tagline on every surface:
+  "Plato does the work. Philosophers keep it honest." The three team modes
+  (Solo, Duo, Academy), the five philosophers with plain roles and custom
+  persona overrides, real visual proof (`10-academy-two-voices.png`: Pythagoras
+  and Diogenes each flag a different problem in the same run; on GitHub as
+  `docs/media/academy-intervention.png`), discoverability keywords and
+  categories, and GitHub Copilot configuration. Versions: VS Code 0.31.58
+  (`a6aeb1d`), Visual Studio 0.5.39 (`a971ccd`), CLI 0.5.24 (`733a218`), root
+  README `02628d1`.
+- **Website copy rule (founder).** No robotic em dashes; do not pitch "Plato can
+  work alone too"; say "Plato offers three team modes…"; state that the
+  philosophers are independent co-observers whose default profiles a user can
+  override or replace with a custom persona. A website-wide review for the same
+  style is left for later.
+- **Publication (2026-12-16).** VS Code Marketplace 0.31.58, Visual Studio
+  Marketplace 0.5.39 (the portal's customised Overview text was pasted by the
+  founder and read back live), Open VSX 0.31.58, and website Threads 19–20 are
+  live. npm still serves `@applivity/plato` 0.5.23 (0.5.24 is committed, not
+  published); GitHub releases `vscode-v0.31.58`, `vs-v0.5.39` and `cli-v0.5.24`
+  are not created.
