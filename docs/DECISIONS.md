@@ -11512,3 +11512,48 @@ Visual Studio 0.5.40; 2026-12-16).**
 - **Correction to D49hb's publication paragraph.** npm `@applivity/plato@0.5.24`
   is `latest` and GitHub releases `cli-v0.5.24`, `vscode-v0.31.58` and
   `vs-v0.5.39` exist at `661307f` (2026-12-16); all five surfaces are live.
+
+**D49hd — philosophers learn about compaction, and continuing folded chats get a recap (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-16).**
+
+The founder asked two follow-up questions after the compact-model tip round:
+what compaction does to the philosophers, and whether the observer's positive
+effect can be shown with a benchmark. This entry records the first change; the
+benchmark brief is kept outside the repository
+(`plato-artifacts/RND-philosopher-context-and-observer-benchmark-20261216.md`).
+
+- **Why the gap existed.** A philosopher is stateless by design: each check is
+  one fresh request of the observer system prompt, the persona role, and a
+  digest of the task, the last 40 run events and the last 1,500 characters of
+  Plato's narration. There is nothing on the philosopher side to compact, and a
+  context ring for it would always read near zero. But the digest ignored the
+  `context-compacted` bus event, so after an in-run compaction the philosopher
+  was never told that Plato's memory of earlier turns had become a summary; and
+  on a follow-up after a fold, the worker's request carried the newest summary
+  while a fresh philosopher's digest carried only the new message.
+- **The change.** `COMPACTED_DIGEST_NOTE` names what happened when the worker
+  compacts mid-run: *"Plato's earlier conversation was compacted into a summary;
+  it may no longer remember earlier details."* Both hosts push it as one `note`
+  digest entry on `context-compacted` (the `note` kind already existed unused).
+  `lastSummaryText()` in core returns the newest `compact` row's text (trimmed;
+  null when none); both hosts pass it to the observer as `recap`, and the digest
+  places it on its own line after `TASK:` — `EARLIER CONVERSATION (summary): …`,
+  capped at `RECAP_MAX_CHARS` (3,000) with an ellipsis.
+- **Scope and what stays out.** Philosophers remain stateless; no context ring
+  is added. A recap is carried only when a fold row exists — a multi-message
+  chat that has not folded yet still starts a philosopher on the newest message
+  alone (recorded as an optional follow-up, not built). Recording each check's
+  digest for a "what the philosopher saw" view is an optional follow-up that can
+  ride with benchmark instrumentation.
+- **Tests.** Core (`observer.test.ts`, `chatlog.test.ts`) proves the recap line,
+  its position above the events, its omission when absent/blank, the 3,000-char
+  cap, and `lastSummaryText`. CLI (`team.test.ts`) proves `context-compacted`
+  puts the note in a check's digest and `recap` reaches the digest while a fresh
+  conversation has none. The VS Code host test
+  (`philosopher-context.test.mjs`) runs a real Duo chat against the scripted
+  model, forces compaction mid-run, and reads the stub log to prove the note
+  appears on a check after the compaction and not on the first check. Verified:
+  `tsc -b --force` clean; core 63 files / 1,473 passed (1 skipped); CLI 39 files
+  / 521 passed; VS Code 45/45; VS host suite exit 0; all render suites pass.
+- **Versions.** VS Code 0.31.60 (`EDITOR_VERSION` too), Visual Studio 0.5.41
+  (manifest and `.csproj`), CLI 0.5.25 (`version.ts` too). Committed at
+  `17b22b1`; not built into VSIXs and not published at the time of this entry.
