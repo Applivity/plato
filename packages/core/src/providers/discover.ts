@@ -11,6 +11,8 @@
  * unknown" — never a guess (D26c).
  */
 
+import type { ModelPrice } from '../runtime/cost.js';
+
 const ANTHROPIC_BASE = 'https://api.anthropic.com';
 const OPENAI_BASE = 'https://api.openai.com/v1';
 
@@ -25,6 +27,33 @@ export interface ModelPoolEntry {
   maxContext?: number;
   /** Provider-advertised max output tokens. Undefined = unknown. */
   maxOutput?: number;
+  /** D49hf: per-million prices when the provider publishes them (OpenRouter). */
+  price?: ModelPrice;
+}
+
+/** D49hf: reads OpenRouter-style `pricing` (USD per token, strings tolerated). */
+function priceFrom(rec: Record<string, unknown>): ModelPrice | undefined {
+  const raw = rec['pricing'];
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const p = raw as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  // Per-token USD to per-million USD, rounded to 6 decimals to shed float noise.
+  const perMtok = (v: number): number => Math.round(v * 1e12) / 1e6;
+  const prompt = num(p['prompt']);
+  const completion = num(p['completion']);
+  if (prompt === undefined || completion === undefined) return undefined;
+  const price: ModelPrice = {
+    input: perMtok(prompt),
+    output: perMtok(completion),
+  };
+  const cacheRead = num(p['input_cache_read']);
+  if (cacheRead !== undefined) price.cacheRead = perMtok(cacheRead);
+  const cacheWrite = num(p['input_cache_write']);
+  if (cacheWrite !== undefined) price.cacheWrite = perMtok(cacheWrite);
+  return price;
 }
 
 /** Pick the first defined finite number across a set of candidate keys. */
@@ -236,6 +265,10 @@ export async function fetchModelPool(opts: {
     }
     if (typeof labelRaw === 'string' && labelRaw.length > 0) {
       entry.label = labelRaw;
+    }
+    if (opts.kind === 'openai') {
+      const price = priceFrom(rec);
+      if (price !== undefined) entry.price = price;
     }
     entries.push(entry);
   }

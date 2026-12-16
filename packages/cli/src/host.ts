@@ -17,6 +17,8 @@ import {
   type LoopResult,
   type Mode,
   type OutsidePathCard,
+  type ModelPoolEntry,
+  type ModelPrice,
   type ReasoningConfig,
   type RunEndReason,
   type RunOrigin,
@@ -43,6 +45,7 @@ import {
   createObservers,
   observerSpecs,
   observerSummary,
+  observerTotals,
   watchObservers,
   type ObserverEvent,
   type ObserverSpec,
@@ -433,18 +436,23 @@ export async function executeTask(
   // Core cannot know a connection's limits; the discovered pool is the only
   // source (D49bf). A failed fetch is not a failed run.
   let advertised: { context?: number; maxOutput?: number } | undefined;
+  // D49hf: price read from the same discovered list (OpenRouter publishes it).
+  let workerPrice: ModelPrice | undefined;
+  let discoveredPool: ModelPoolEntry[] = [];
   try {
     const pool = await modelPool(connection, {
       env,
       fetchImpl: options.fetchImpl,
       now: options.now,
     });
+    discoveredPool = pool.pool;
     const entry = pool.pool.find((model) => model.id === parts.model);
     if (entry !== undefined) {
       advertised = {
         ...(entry.maxContext === undefined ? {} : { context: entry.maxContext }),
         ...(entry.maxOutput === undefined ? {} : { maxOutput: entry.maxOutput }),
       };
+      workerPrice = entry.price;
     }
   } catch {
     // The run proceeds with unknown limits, which core answers with 128k.
@@ -509,6 +517,11 @@ export async function executeTask(
     fetchImpl: options.fetchImpl,
     provider: options.observerProvider,
     ...(options.recap === undefined ? {} : { recap: options.recap }),
+    priceFor: (ref) => {
+      const r = parseModelRef(ref, ids);
+      if (r === null || r.connectionId !== connection.id) return undefined;
+      return discoveredPool.find((m) => m.id === r.model)?.price;
+    },
   });
   for (const skip of skipped) {
     sink.notice(`[${skip.name}] observer unavailable — ${skip.reason}`);
@@ -517,7 +530,7 @@ export async function executeTask(
   for (const handle of handles) {
     sink.notice(`[${handle.name}] watching — ${handle.ref}`);
   }
-  watchObservers(
+  const watchers = watchObservers(
     handles,
     {
       bus,
@@ -641,6 +654,7 @@ export async function executeTask(
       })(),
       model: ref,
       ...(advertised === undefined ? {} : { advertised }),
+      ...(workerPrice === undefined ? {} : { price: workerPrice }),
       ...(reasoning === undefined ? {} : { reasoning }),
       bus,
       controller,
@@ -699,13 +713,25 @@ export async function executeTask(
           }),
     });
   } finally {
+    // D49hf: a check started on the last turn can still be in flight; let it
+    // finish (bounded) before the record closes and the closing line is built.
+    await watchers.settle();
     mcp.stop();
     writer.close();
   }
 
   const observerLine = observerSummary(handles);
-  if (observerLine !== undefined) {
-    sink.observer?.({ type: 'done', text: observerLine });
+  const totals = observerTotals(handles);
+  if (observerLine !== undefined && totals !== undefined) {
+    sink.observer?.({
+      type: 'done',
+      text: observerLine,
+      checks: totals.checks,
+      interventions: totals.interventions,
+      inputTokens: totals.inputTokens,
+      outputTokens: totals.outputTokens,
+      costUsd: totals.costUsd,
+    });
   }
   return result;
 }
@@ -979,6 +1005,29 @@ export async function runTask(options: TaskOptions): Promise<number> {
   sink.attached = (attachments) => {
     stored = attachments;
   };
+  // D49hf: keep the observer totals for the machine-readable result.
+  let observerUsage:
+    | {
+        checks: number;
+        interventions: number;
+        inputTokens: number;
+        outputTokens: number;
+        costUsd: number;
+      }
+    | undefined;
+  const baseObserver = sink.observer?.bind(sink);
+  sink.observer = (event) => {
+    if (event.type === 'done') {
+      observerUsage = {
+        checks: event.checks,
+        interventions: event.interventions,
+        inputTokens: event.inputTokens,
+        outputTokens: event.outputTokens,
+        costUsd: event.costUsd,
+      };
+    }
+    baseObserver?.(event);
+  };
   try {
     // One task and exit: no control in this process can resume a park, so an
     // observer's pause must stop the run rather than strand it.
@@ -1047,6 +1096,7 @@ export async function runTask(options: TaskOptions): Promise<number> {
         outputTokens: result.outputTokens,
         costUsd: result.costUsd,
         cacheReadTokens: result.cacheReadTokens,
+        ...(observerUsage === undefined ? {} : { observer: observerUsage }),
         ...(result.truncated === true ? { truncated: true } : {}),
         ...(result.stuckNote === undefined ? {} : { stuckNote: result.stuckNote }),
       })}\n`,

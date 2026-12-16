@@ -15,6 +15,7 @@ import {
   type AgentBus,
   type ChatProvider,
   type DigestEntry,
+  type ModelPrice,
   type RunController,
 } from '@applivity/plato-core';
 import type { PlatoConfig, Team } from './config.js';
@@ -114,6 +115,8 @@ export interface ObserverBuildOptions {
   provider?: (spec: ObserverSpec) => ChatProvider | null;
   /** D49hd: the newest fold summary when the run continues a compacted chat. */
   recap?: string;
+  /** D49hf: the provider-published price for a philosopher's ref, when known. */
+  priceFor?: (ref: string) => ModelPrice | undefined;
 }
 
 export async function createObservers(
@@ -161,6 +164,7 @@ export async function createObservers(
       });
     }
 
+    const price = options.priceFor?.(spec.ref);
     handles.push({
       name: spec.name,
       ref: spec.ref,
@@ -169,6 +173,7 @@ export async function createObservers(
         model: spec.ref,
         role: spec.role,
         ...(options.recap === undefined ? {} : { recap: options.recap }),
+        ...(price === undefined ? {} : { price }),
         guidance: spec.guidance,
         pause: spec.pause,
         cancel: spec.cancel,
@@ -186,7 +191,15 @@ export type ObserverEvent =
   | { type: 'watching'; name: string; ref: string; hex: string }
   | { type: 'state'; name: string; hex: string; state: ObserverState; last?: string }
   | { type: 'unavailable'; name: string; ref: string; reason: string }
-  | { type: 'done'; text: string };
+  | {
+      type: 'done';
+      text: string;
+      checks: number;
+      interventions: number;
+      inputTokens: number;
+      outputTokens: number;
+      costUsd: number;
+    };
 
 export interface ObserverHooks {
   event(event: ObserverEvent): void;
@@ -239,9 +252,11 @@ export function watchObservers(
   handles: readonly ObserverHandle[],
   options: WatchObserverOptions,
   hooks: ObserverHooks,
-): void {
+): { settle(maxMs?: number): Promise<void> } {
   // One stop notice for the run, however many observers ask to pause.
   let pauseStopNotified = false;
+  // Checks still in flight; the host settles these before closing the record.
+  const pending = new Set<Promise<void>>();
   // D49he: the run id for observer-check records, known once the loop starts.
   let currentRunId = '';
   options.bus.on((event) => {
@@ -295,7 +310,8 @@ export function watchObservers(
       const sentDigest = handle.agent.digest(options.task, digest);
       const checkIn = handle.agent.inputTokens;
       const checkOut = handle.agent.outputTokens;
-      void handle.agent
+      let tracked: Promise<void>;
+      tracked = handle.agent
         .observe(options.task, digest)
         .then((action) => {
           options.bus.emit({
@@ -400,6 +416,7 @@ export function watchObservers(
         })
         .catch(() => undefined)
         .finally(() => {
+          pending.delete(tracked);
           observing = true;
           if (handle.agent.exhausted) {
             hooks.event({
@@ -410,38 +427,83 @@ export function watchObservers(
             });
           }
         });
+      pending.add(tracked);
     });
   }
+
+  // D49hf: wait until the in-flight checks answer (bounded), so the run record
+  // and the closing line include the last check instead of racing it.
+  return {
+    settle(maxMs = 5000): Promise<void> {
+      if (pending.size === 0) return Promise.resolve();
+      return new Promise((resolve) => {
+        const timer = setTimeout(done, maxMs);
+        function done(): void {
+          clearTimeout(timer);
+          resolve();
+        }
+        Promise.all([...pending]).then(done, done);
+      });
+    },
+  };
 }
 
-/** The closing line: checks, interventions, and the health extras. */
-export function observerSummary(handles: readonly ObserverHandle[]): string | undefined {
+export interface ObserverTotals {
+  checks: number;
+  interventions: number;
+  /** Checks that produced no usable answer (parse error or cut short). */
+  unanswered: number;
+  tierBlocked: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+/** D49hf: exact philosopher usage across all watchers, for lines and JSON. */
+export function observerTotals(handles: readonly ObserverHandle[]): ObserverTotals | undefined {
   if (handles.length === 0) {
     return undefined;
   }
-  const checks = handles.reduce((sum, handle) => sum + handle.agent.checks, 0);
-  const interventions = handles.reduce((sum, handle) => sum + handle.agent.interventions, 0);
-  // D49eo: a check that produced no usable answer, for either reason.
-  const unanswered = handles.reduce(
-    (sum, handle) => sum + handle.agent.parseErrors + handle.agent.cutShort,
-    0,
-  );
-  const degraded = handles.reduce((sum, handle) => sum + handle.agent.degraded, 0);
-  const cost = handles.reduce((sum, handle) => sum + handle.agent.costUsd, 0);
+  return {
+    checks: handles.reduce((sum, handle) => sum + handle.agent.checks, 0),
+    interventions: handles.reduce((sum, handle) => sum + handle.agent.interventions, 0),
+    // D49eo: a check that produced no usable answer, for either reason.
+    unanswered: handles.reduce(
+      (sum, handle) => sum + handle.agent.parseErrors + handle.agent.cutShort,
+      0,
+    ),
+    tierBlocked: handles.reduce((sum, handle) => sum + handle.agent.degraded, 0),
+    inputTokens: handles.reduce((sum, handle) => sum + handle.agent.inputTokens, 0),
+    outputTokens: handles.reduce((sum, handle) => sum + handle.agent.outputTokens, 0),
+    costUsd: handles.reduce((sum, handle) => sum + handle.agent.costUsd, 0),
+  };
+}
 
+/** The closing line: checks, interventions, tokens, and the health extras. */
+export function observerSummary(handles: readonly ObserverHandle[]): string | undefined {
+  const totals = observerTotals(handles);
+  if (totals === undefined) {
+    return undefined;
+  }
   const parts = [
-    `${handles.length === 1 ? 'observer' : 'observers'} ${checks} ${
-      checks === 1 ? 'check' : 'checks'
-    } · ${interventions} ${interventions === 1 ? 'intervention' : 'interventions'}`,
+    `${handles.length === 1 ? 'observer' : 'observers'} ${totals.checks} ${
+      totals.checks === 1 ? 'check' : 'checks'
+    } · ${totals.interventions} ${
+      totals.interventions === 1 ? 'intervention' : 'interventions'
+    }`,
   ];
-  if (unanswered > 0) {
-    parts.push(`${unanswered} unanswered`);
+  if (totals.unanswered > 0) {
+    parts.push(`${totals.unanswered} unanswered`);
   }
-  if (degraded > 0) {
-    parts.push(`${degraded} tier-blocked`);
+  if (totals.tierBlocked > 0) {
+    parts.push(`${totals.tierBlocked} tier-blocked`);
   }
-  if (cost > 0) {
-    parts.push(`≈$${cost.toFixed(4)} watching`);
+  const tokens = totals.inputTokens + totals.outputTokens;
+  if (tokens > 0) {
+    parts.push(`${tokens.toLocaleString('en-US')} tok`);
+  }
+  if (totals.costUsd > 0) {
+    parts.push(`≈$${totals.costUsd.toFixed(4)} watching`);
   }
   return parts.join(' · ');
 }

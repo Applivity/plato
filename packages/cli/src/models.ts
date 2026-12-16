@@ -60,6 +60,29 @@ export function readModelCache(env: Env = process.env): ModelCache {
         if (typeof row['maxOutput'] === 'number') {
           entry.maxOutput = row['maxOutput'];
         }
+        const p = row['price'];
+        if (typeof p === 'object' && p !== null) {
+          const rec = p as Record<string, unknown>;
+          if (
+            typeof rec['input'] === 'number' &&
+            typeof rec['output'] === 'number' &&
+            Number.isFinite(rec['input']) &&
+            Number.isFinite(rec['output']) &&
+            rec['input'] >= 0 &&
+            rec['output'] >= 0
+          ) {
+            entry.price = {
+              input: rec['input'],
+              output: rec['output'],
+              ...(typeof rec['cacheRead'] === 'number' && rec['cacheRead'] >= 0
+                ? { cacheRead: rec['cacheRead'] }
+                : {}),
+              ...(typeof rec['cacheWrite'] === 'number' && rec['cacheWrite'] >= 0
+                ? { cacheWrite: rec['cacheWrite'] }
+                : {}),
+            };
+          }
+        }
         entries.push(entry);
       }
       cache[id] = {

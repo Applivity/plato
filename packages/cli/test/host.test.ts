@@ -1081,4 +1081,44 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     });
     expect(checks[0]?.['digest']).toBe(seen);
   });
+
+  it('reports observer totals in the JSON result', async () => {
+    const root = tempDir('plato-cli-json-obs-root-');
+    writeFileSync(join(root, 'a.txt'), 'x');
+    const env = environment();
+    const observer: ChatProvider = {
+      id: 'openai',
+      async completeTurn(): Promise<TurnResponse> {
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 7, outputTokens: 3 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const result = await run({
+      root,
+      env,
+      mode: 'auto',
+      team: 'duo',
+      format: 'json',
+      provider: scripted([
+        { tool: { name: 'read_file', input: { path: 'a.txt' } } },
+        { text: 'Done.' },
+      ]),
+      observerProvider: () => observer,
+    });
+    expect(result.code).toBe(0);
+    const last = result.out.trim().split('\n').at(-1) ?? '';
+    const parsed = JSON.parse(last) as Record<string, unknown>;
+    expect(parsed['type']).toBe('result');
+    expect(parsed['observer']).toEqual({
+      checks: 1,
+      interventions: 0,
+      inputTokens: 7,
+      outputTokens: 3,
+      costUsd: 0,
+    });
+    expect(result.err).toContain('10 tok');
+  });
 });

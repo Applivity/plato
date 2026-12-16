@@ -346,3 +346,43 @@ describe('LiteLLM /model/info enrichment (D49t)', () => {
     expect(e!.maxContext).toBeUndefined();
   });
 });
+
+describe('fetchModelPool pricing (D49hf)', () => {
+  it('reads OpenRouter per-token pricing into per-million rates', async () => {
+    const fn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'anthropic/claude-haiku-5.5',
+              context_length: 1000000,
+              pricing: {
+                prompt: '0.0000001',
+                completion: '0.0000005',
+                input_cache_read: '0.00000001',
+                input_cache_write: '0.000000125',
+              },
+            },
+            { id: 'free/model', pricing: { prompt: '0', completion: '0' } },
+            { id: 'no/price', context_length: 8000 },
+          ],
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch;
+    const pool = await fetchModelPool({
+      kind: 'openai',
+      apiKey: 'sk',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      fetchImpl: fn,
+    });
+    expect(pool.find((e) => e.id === 'anthropic/claude-haiku-5.5')?.price).toEqual({
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
+      cacheWrite: 0.125,
+    });
+    expect(pool.find((e) => e.id === 'free/model')?.price).toEqual({ input: 0, output: 0 });
+    expect(pool.find((e) => e.id === 'no/price')?.price).toBeUndefined();
+  });
+});

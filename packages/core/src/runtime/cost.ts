@@ -22,6 +22,19 @@ export interface CostQuote {
   estimated: boolean;
 }
 
+/**
+ * D49hf: a price read from the provider's own /models list (OpenRouter
+ * publishes per-token prompt/completion/cache prices). All fields are USD per
+ * million tokens; cache rates default to the family multipliers below when
+ * the provider did not publish them.
+ */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
 interface Price {
   /** USD per million tokens. */
   input: number;
@@ -60,16 +73,13 @@ export function listPrice(
   return price ? { input: price.input, output: price.output } : null;
 }
 
-export function estimateCost(model: string, usage: Usage): CostQuote {
+export function estimateCost(
+  model: string,
+  usage: Usage,
+  priceOverride?: ModelPrice,
+): CostQuote {
   // Connection refs ('litellm:gpt-4o') resolve by their bare model part.
   const bare = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;
-  const price =
-    PRICE_PER_MTOK[bare] ??
-    PRICE_PER_MTOK[model] ?? // legacy bare ids without prefix
-    undefined;
-  if (!price) {
-    return { usd: 0, estimated: false };
-  }
   // D49g: without this the cache would UNDERSTATE the bill, because turning
   // caching on moves most of the prompt out of `inputTokens` (Anthropic reports
   // it net of cache) — the displayed cost would fall exactly when the real cost
@@ -77,6 +87,37 @@ export function estimateCost(model: string, usage: Usage): CostQuote {
   const cacheRead = Math.max(0, usage.cacheReadTokens ?? 0);
   const cacheWrite = Math.max(0, usage.cacheWriteTokens ?? 0);
   const fresh = Math.max(0, usage.inputTokens - cacheRead - cacheWrite);
+  if (
+    priceOverride !== undefined &&
+    Number.isFinite(priceOverride.input) &&
+    priceOverride.input >= 0 &&
+    Number.isFinite(priceOverride.output) &&
+    priceOverride.output >= 0
+  ) {
+    const anthropic = bare.includes('claude');
+    const readRate =
+      priceOverride.cacheRead ??
+      priceOverride.input *
+        (anthropic ? ANTHROPIC_CACHE.cacheRead : OPENAI_CACHE.cacheRead);
+    const writeRate =
+      priceOverride.cacheWrite ??
+      priceOverride.input *
+        (anthropic ? ANTHROPIC_CACHE.cacheWrite : OPENAI_CACHE.cacheWrite);
+    const usd =
+      (fresh * priceOverride.input +
+        cacheWrite * writeRate +
+        cacheRead * readRate +
+        usage.outputTokens * priceOverride.output) /
+      1_000_000;
+    return { usd, estimated: true };
+  }
+  const price =
+    PRICE_PER_MTOK[bare] ??
+    PRICE_PER_MTOK[model] ?? // legacy bare ids without prefix
+    undefined;
+  if (!price) {
+    return { usd: 0, estimated: false };
+  }
   const usd =
     (fresh * price.input +
       cacheWrite * price.input * price.cacheWrite +

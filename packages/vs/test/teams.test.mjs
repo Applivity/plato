@@ -359,7 +359,7 @@ try {
   assert.equal(guidance.length, 1, 'the guidance reaches the run once');
   assert.match(
     String(duoDone.text?.obs),
-    /^observer \d+ checks · 1 interventions$/,
+    /^observer \d+ checks · 1 interventions · \d+ tok$/,
     'the closing line reports the observer and its intervention',
   );
   assert.equal(
@@ -517,7 +517,7 @@ try {
     1,
     'every council member is watched and named',
   );
-  assert.match(String(academyDone.text?.obs), /^observer \d+ checks · 0 interventions$/);
+  assert.match(String(academyDone.text?.obs), /^observer \d+ checks · 0 interventions · \d+ tok$/);
 
   /* ================================================================== */
   /* 7. Each philosopher's own budget is the only cap                    */
@@ -556,7 +556,7 @@ try {
   );
   assert.match(
     String(capDone.text?.obs),
-    /^observer 8 checks · 8 interventions$/,
+    /^observer 8 checks · 8 interventions · \d+ tok$/,
     'the philosopher consulted eight times and each answer was applied',
   );
 

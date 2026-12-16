@@ -52,7 +52,7 @@ import {
 import { hookContextBlock } from '../skills/hooks.js';
 import { DEFAULT_RETRY, withRetry } from '../providers/retry.js';
 import type { RetryOptions } from '../providers/retry.js';
-import { estimateCost } from './cost.js';
+import { estimateCost, type ModelPrice } from './cost.js';
 import {
   resolveMaxContext,
   resolveMaxOutput,
@@ -607,6 +607,8 @@ export interface LoopOptions {
    * 8192 and summarised the conversation after a few files.
    */
   advertised?: { context?: number; maxOutput?: number };
+  /** D49hf: per-million price read from the provider's own model list. */
+  price?: ModelPrice;
   /** Composite model ref, e.g. 'anthropic:claude-sonnet-4-5'. */
   model: string;
   /** Extra system text appended for this run (D31: team coder role). */
@@ -1821,10 +1823,14 @@ async function runLoop(
         // honestly so the done-card cost is accurate — whether or not the
         // summary it produced turned out to be usable.
         inputTokens += result.summaryTokens;
-        const summaryCost = estimateCost(opts.model, {
-          inputTokens: result.summaryTokens,
-          outputTokens: 0,
-        });
+        const summaryCost = estimateCost(
+          opts.model,
+          {
+            inputTokens: result.summaryTokens,
+            outputTokens: 0,
+          },
+          opts.price,
+        );
         costUsd += summaryCost.usd;
         if (result.summary.length === 0) {
           // D49bp: `compactMessages` returned the conversation unchanged
@@ -2010,7 +2016,7 @@ async function runLoop(
       cacheReadTokens: res.usage.cacheReadTokens ?? 0,
       cacheWriteTokens: res.usage.cacheWriteTokens ?? 0,
     };
-    const quote = estimateCost(opts.model, used);
+    const quote = estimateCost(opts.model, used, opts.price);
     inputTokens += used.inputTokens;
     outputTokens += used.outputTokens;
     cacheReadTokens += used.cacheReadTokens;

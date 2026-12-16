@@ -121,7 +121,7 @@ try {
     assert.equal(done.type, 'done', JSON.stringify(done));
     assert.equal(
       done.text?.obs,
-      'observer 8 checks · 7 interventions',
+      'observer 8 checks · 7 interventions · 160 tok',
       'the philosopher is consulted on every turn, as its own budget allows',
     );
     assert.deepEqual(
@@ -189,7 +189,7 @@ try {
     assert.equal(done.type, 'done', JSON.stringify(done));
     assert.equal(
       done.text?.obs,
-      'observer 4 checks · 4 interventions',
+      'observer 4 checks · 4 interventions · 80 tok',
       'each philosopher spends its own two and no more',
     );
     assert.deepEqual(

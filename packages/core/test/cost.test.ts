@@ -120,3 +120,29 @@ describe('estimateCost', () => {
   });
 });
 
+
+describe('estimateCost with a provider-published price (D49hf)', () => {
+  it('uses the override for unknown ids and splits cache reads and writes', () => {
+    const q = estimateCost(
+      'openrouter:anthropic/claude-sonnet-5',
+      {
+        inputTokens: 1_000_000,
+        outputTokens: 200_000,
+        cacheReadTokens: 400_000,
+        cacheWriteTokens: 100_000,
+      },
+      { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+    );
+    expect(q.usd).toBeCloseTo(3.33, 9);
+    expect(q.estimated).toBe(true);
+  });
+
+  it('falls back to the family cache multipliers when the provider published none', () => {
+    const q = estimateCost(
+      'openrouter:anthropic/claude-haiku-5.5',
+      { inputTokens: 2_000_000, outputTokens: 0, cacheReadTokens: 1_000_000 },
+      { input: 1, output: 5 },
+    );
+    expect(q.usd).toBeCloseTo(1.1, 9);
+  });
+});

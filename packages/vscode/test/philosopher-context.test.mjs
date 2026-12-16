@@ -79,18 +79,23 @@ try {
   }, 'the worker request to reach the model');
   host.receive({ type: 'request-compact' });
 
-  await waitPost(
+  const done = await waitPost(
     (m) => m.type === 'done' || m.type === 'error',
     'the compacting run to finish',
     mark,
     30_000,
   );
-  await waitFor(async () => {
-    const log = (await readStubLog()).log.slice(logFrom);
-    return log.filter((e) => e.consumedStep === 'observer').length >= 2;
-  }, 'both philosopher checks');
+  // D49hf: the done line is built AFTER in-flight checks settle, and names
+  // their token spend.
+  assert.match(String(done.text?.obs || ''), /tok$/);
+  const logAfterDone = (await readStubLog()).log.slice(logFrom);
+  assert.equal(
+    logAfterDone.filter((e) => e.consumedStep === 'observer').length,
+    2,
+    'both checks answered before the run closed',
+  );
 
-  const observerCalls = (await readStubLog()).log
+  const observerCalls = logAfterDone
     .slice(logFrom)
     .filter((e) => e.consumedStep === 'observer')
     .map((e) => e.userTexts.join('\n'));

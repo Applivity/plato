@@ -333,6 +333,13 @@ interface ConnectionPoolEntry {
   /** Provider-advertised context window, if the /models payload had it. */
   maxContext?: number;
   maxOutput?: number;
+  /** D49hf: price published by the provider's /models list, USD per Mtok. */
+  price?: {
+    input: number;
+    output: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+  };
 }
 
 interface ConnectionConfig {
@@ -410,6 +417,29 @@ function rawUserConnections(): ConnectionConfig[] {
               }
               if (typeof rec['maxOutput'] === 'number') {
                 out.maxOutput = rec['maxOutput'];
+              }
+              const p = rec['price'];
+              if (typeof p === 'object' && p !== null) {
+                const pr = p as Record<string, unknown>;
+                if (
+                  typeof pr['input'] === 'number' &&
+                  typeof pr['output'] === 'number' &&
+                  Number.isFinite(pr['input']) &&
+                  Number.isFinite(pr['output']) &&
+                  pr['input'] >= 0 &&
+                  pr['output'] >= 0
+                ) {
+                  out.price = {
+                    input: pr['input'],
+                    output: pr['output'],
+                    ...(typeof pr['cacheRead'] === 'number' && pr['cacheRead'] >= 0
+                      ? { cacheRead: pr['cacheRead'] }
+                      : {}),
+                    ...(typeof pr['cacheWrite'] === 'number' && pr['cacheWrite'] >= 0
+                      ? { cacheWrite: pr['cacheWrite'] }
+                      : {}),
+                  };
+                }
               }
               return out;
             })
@@ -6781,6 +6811,22 @@ class ChatHost {
   }
 
   /** Done-card extras for philosopher health (D33+): unparseable/degraded. */
+  /** D49hf: waits for in-flight checks up to a bound, then lets the run end. */
+  private async settleObserverChecks(
+    pending: Set<Promise<void>>,
+    maxMs = 5000,
+  ): Promise<void> {
+    if (pending.size === 0) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, maxMs);
+      function done(): void {
+        clearTimeout(timer);
+        resolve();
+      }
+      Promise.all([...pending]).then(done, done);
+    });
+  }
+
   private obsExtras(
     observers: { agent: ObserverAgent; name: string }[],
   ): string {
@@ -6799,6 +6845,13 @@ class ChatHost {
     }
     if (degraded > 0) {
       parts.push(`${degraded} tier-blocked`);
+    }
+    const tokens = observers.reduce(
+      (sum, o) => sum + o.agent.inputTokens + o.agent.outputTokens,
+      0,
+    );
+    if (tokens > 0) {
+      parts.push(`${tokens.toLocaleString('en-US')} tok`);
     }
     if (cost > 0) {
       parts.push(`\u2248$${cost.toFixed(4)} watching`);
@@ -7504,6 +7557,9 @@ class ChatHost {
         }
         if (p.maxOutput !== undefined) {
           e.maxOutput = p.maxOutput;
+        }
+        if (p.price !== undefined) {
+          e.price = p.price;
         }
         return e;
       });
@@ -8812,6 +8868,7 @@ class ChatHost {
           const e: ConnectionPoolEntry = { id: p.id };
           if (p.maxContext !== undefined) e.maxContext = p.maxContext;
           if (p.maxOutput !== undefined) e.maxOutput = p.maxOutput;
+          if (p.price !== undefined) e.price = p.price;
           return e;
         });
         entry.pooledAt = Date.now();
@@ -9105,6 +9162,10 @@ class ChatHost {
     const advertised = parts
       ? this.advertisedLimits(conn, parts.model)
       : undefined;
+    // D49hf: a price the provider published in its model list (OpenRouter).
+    const workerPrice = parts
+      ? (conn.pool ?? []).find((p) => p.id === parts.model)?.price
+      : undefined;
     this.replyBuffer = '';
     // D49cb: the count is per run. A model may ask once, twice, three times at
     // most; a new request needs a new run.
@@ -9288,6 +9349,9 @@ class ChatHost {
     // each philosopher, so it knows more than the newest message.
     const recap = conversationRecap(this.log.slice(0, -1));
     const observers: { agent: ObserverAgent; name: string }[] = [];
+    // D49hf: in-flight checks; the run end waits for them (bounded) so the
+    // record and the closing line include the last check.
+    const pendingObserverChecks = new Set<Promise<void>>();
     // A philosopher's pause ANSWER is not the pause. `pause()` only states the
     // request; the run then works on to the next safe point, and in the demo
     // take that was another 90 seconds with the footer still reading "reading a
@@ -9322,12 +9386,16 @@ class ChatHost {
         );
         continue;
       }
+      const oPrice = oParts
+        ? (oConn.pool ?? []).find((p) => p.id === oParts.model)?.price
+        : undefined;
       const agent = new ObserverAgent(
         this.providerFor(oConn, oKey),
         {
           model: spec.ref,
           role: spec.role,
           ...(recap === null ? {} : { recap }),
+          ...(oPrice === undefined ? {} : { price: oPrice }),
           guidance: spec.guidance,
           pause: spec.pause,
           cancel: spec.cancel,
@@ -9376,7 +9444,8 @@ class ChatHost {
             const sentDigest = agent.digest(task, digest);
             const checkIn = agent.inputTokens;
             const checkOut = agent.outputTokens;
-            void agent
+            let tracked: Promise<void>;
+            tracked = agent
               .observe(task, digest)
               .then((a) => {
                 bus.emit({
@@ -9464,8 +9533,10 @@ class ChatHost {
               })
               .catch(() => undefined)
               .finally(() => {
+                pendingObserverChecks.delete(tracked);
                 observing = true;
               });
+            pendingObserverChecks.add(tracked);
           }
         }
       });
@@ -9795,6 +9866,7 @@ class ChatHost {
         // D49t: what the connection reported about this model. Without it the
         // run assumes 8192 and summarises far too early.
         ...(advertised ? { advertised } : {}),
+        ...(workerPrice === undefined ? {} : { price: workerPrice }),
         // D45a-3: project files (PLATO.md + AGENTS.md/CLAUDE.md) always join
         // the worker prompt when present — the includeProjectRules opt-out was
         // removed. D46: globalConfigDir feeds the ~/.plato/PLATO.md fallback.
@@ -9985,6 +10057,9 @@ class ChatHost {
       }
       const unfinished = unfinishedPlanNote(lastPlan);
       if (unfinished !== '') endNotes.push(unfinished);
+      // D49hf: let a check still in flight answer before the closing line and
+      // the record are final (bounded, so a slow observer never hangs the UI).
+      await this.settleObserverChecks(pendingObserverChecks);
       // D49ay: the run is over and nobody is waiting, so this is the other free
       // moment to age out transcripts.
       this.sweepTranscripts();
@@ -10109,6 +10184,7 @@ class ChatHost {
       // filed against the run that just ended.
       this.currentRunId = '';
       // D44d: once idle, auto-fold the conversation tail on its cadence.
+      await this.settleObserverChecks(pendingObserverChecks);
       this.scheduleAutoFold(conn, apiKey, ref);
       writer.close();
       for (const s of mcpServers) {

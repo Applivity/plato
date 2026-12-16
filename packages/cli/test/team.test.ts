@@ -510,4 +510,85 @@ describe('philosopher context (D49hd)', () => {
     const { seen } = await runOne();
     expect(seen[0]).not.toContain('EARLIER CONVERSATION');
   });
+
+  it('settles an in-flight check before the run closes, and reports its tokens', async () => {
+    let release: ((value: TurnResponse) => void) | undefined;
+    const slow: ChatProvider = {
+      id: 'openai',
+      completeTurn(): Promise<TurnResponse> {
+        return new Promise<TurnResponse>((resolve) => {
+          release = resolve;
+        });
+      },
+    };
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      { config: config(), env: { PLATO_KEY_STUB: 'sk-test' }, provider: () => slow },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const checks: unknown[] = [];
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({ type: 'run-started', runId: 'r', task: 'do the work', model: 'stub:test-model', mode: 'auto' });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    let settled = false;
+    const waiting = watchers.settle(1000).then(() => {
+      settled = true;
+    });
+    await delay(10);
+    expect(settled).toBe(false);
+    release!({
+      content: [{ type: 'text', text: '{"action":"noop"}' }],
+      usage: { inputTokens: 5, outputTokens: 2 },
+      stopReason: 'stop',
+    });
+    await waiting;
+    expect(settled).toBe(true);
+    expect(checks).toHaveLength(1);
+    expect(observerSummary(handles)).toContain('7 tok');
+  });
+
+  it('meters a philosopher with the provider-published price when one is given', async () => {
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => observerProvider({ action: 'noop' }),
+        priceFor: () => ({ input: 100, output: 200 }),
+      },
+    );
+    await handles[0]!.agent.observe('t', []);
+    expect(handles[0]!.agent.costUsd).toBeCloseTo(0.0003, 9);
+    expect(observerSummary(handles)).toContain('≈$0.0003 watching');
+  });
 });

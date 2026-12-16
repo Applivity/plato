@@ -5,7 +5,7 @@
  * are injected, so everything here is unit-testable without network.
  */
 import type { ChatProvider, TurnResponse } from '../providers/types.js';
-import { estimateCost } from './cost.js';
+import { estimateCost, type ModelPrice } from './cost.js';
 
 export type ObserverAction =
   | { action: 'noop' }
@@ -27,6 +27,8 @@ export interface ObserverOptions {
   pause: boolean;
   cancel: boolean;
   maxInterventions: number;
+  /** D49hf: per-million price read from the provider's own model list. */
+  price?: ModelPrice;
 }
 
 /**
@@ -197,7 +199,7 @@ export class ObserverAgent {
       // Philosopher cost metering (D33+): usage rides here, not the bus.
       this.inputTokens += res.usage.inputTokens;
       this.outputTokens += res.usage.outputTokens;
-      this.costUsd += estimateCost(this.opts.model, res.usage).usd;
+      this.costUsd += estimateCost(this.opts.model, res.usage, this.opts.price).usd;
       this.apiErrors = 0;
       this.lastError = null;
     } catch (e) {
