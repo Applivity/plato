@@ -11451,3 +11451,64 @@ publication, and every surface carries the philosopher-oversight message.**
   live. npm still serves `@applivity/plato` 0.5.23 (0.5.24 is committed, not
   published); GitHub releases `vscode-v0.31.58`, `vs-v0.5.39` and `cli-v0.5.24`
   are not created.
+
+**D49hc — the dynamic compact-model philosopher tip is built (VS Code 0.31.59,
+Visual Studio 0.5.40; 2026-12-16).**
+
+- **Why it was built now.** D49hb approved the tip and recorded it as belonging
+  to the settings round. The founder expected it in the 2026-12-16 parity
+  update; told it was not included, he asked for it immediately. It ships as a
+  follow-up patch: VS Code 0.31.59 and Visual Studio 0.5.40. The CLI is
+  unchanged at 0.5.24: it has no settings panel for philosopher models
+  (`DUO.yaml` / `ACADEMY.yaml` stay hand-edited files there).
+- **Where it appears.** The Settings page's Orchestration section, shared by
+  both extensions (`packages/vscode/src/webview.ts`): in Duo, directly under
+  the philosopher card; in Academy, once under the council's model pickers. It
+  is shown while a philosopher runs on Plato's model (Duo: an empty model means
+  "same as Plato", or the same ref; Academy: at least one philosopher on the
+  worker's ref). It disappears once the suggested model is chosen, and it never
+  appears in Solo. It is a callout (`.modeltip`), not a dialog, and changes no
+  setting: philosophers still default to the worker's model.
+- **How the model is chosen** (`compactModelTip` in
+  `packages/core/src/providers/compactTip.ts`). Its inputs are the worker's
+  effective ref and the models offered by the worker's OWN connection (already
+  fetched by live `/models` discovery and stored on the connection). It never
+  reads another connection's list, and the host skips Copilot connections
+  (their inference is the plan's, with no list price). Pairs: a Claude Sonnet
+  or Opus worker with an offered Claude Haiku; a GPT worker with an offered
+  mini/nano of the same base (`gpt-4o` → `gpt-4o-mini`; `gpt-5` →
+  `gpt-5-mini`/`gpt-5-nano`). A compact worker, an unknown family, or a
+  connection with no compact sibling gets no tip.
+- **The wording and the percentage.** The sentence is the founder's locked
+  Option 1: `💡 Tip: Choose Claude Haiku from your model list to cut review
+  tokens by ~75% while keeping Sonnet focused on the code.` Names and the
+  percentage are filled from discovery and the cost table. One review check is
+  estimated at 1,500 input + 20 output tokens (the R&D brief's shape); the
+  exact list prices are used when the table knows both models (`listPrice` in
+  `runtime/cost.ts`), otherwise the catalog entry for the same family supplies
+  the ratio (dated or newer Claude/GPT ids). The percentage is rounded to the
+  nearest 5 and clamped to 5–95; for Claude Sonnet 4.5 with Claude Haiku 3.5
+  the table gives 73% → "~75%", matching the locked sentence exactly. Families
+  without a table price (Gemini, local models) get no tip, so no price is
+  invented and the table itself is not extended.
+- **Payload and tests.** `sendSettings` adds
+  `orchestration.compactTip = { model, text, percent } | null`. Core has 11
+  unit tests (`compactTip.test.ts`). The VS Code host test
+  (`compact-tip.test.mjs`) proves the tip on the same connection, null when the
+  compact model exists only on another connection, and null with a one-model
+  connection. The render suite (`scripts/render/teams.mjs`) proves the locked
+  sentence from core, placement after the card, the callout style, hidden once
+  Haiku is chosen, hidden when every Academy philosopher moved off the worker
+  model, and never shown in Solo. Verified: core 63 files / 1,468 passed,
+  VS Code 44/44, full render suites pass, VS host suite exit 0.
+- **Versions and artifacts.** VS Code 0.31.59 (`EDITOR_VERSION` in `skills.ts`
+  bumped too) and Visual Studio 0.5.40.
+  `plato-artifacts/plato-0.31.59.vsix` is 803,489 B, sha256
+  `c8cc3685779a4a97575cc9eacbae7a4ed644d0e7947a043adaca549efd4b1c67`;
+  `plato-artifacts/Plato.Vs.0.5.40.vsix` is 34,099,108 B, sha256
+  `64d6fc2c45b79930871a4ecb9f8e3b0d6183b67cbf097de98c85255021201cb5`. Both were
+  inspected (manifest versions; embedded tip code) and installed into local VS
+  Code. Not yet published at the time of this entry.
+- **Correction to D49hb's publication paragraph.** npm `@applivity/plato@0.5.24`
+  is `latest` and GitHub releases `cli-v0.5.24`, `vscode-v0.31.58` and
+  `vs-v0.5.39` exist at `661307f` (2026-12-16); all five surfaces are live.
