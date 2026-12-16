@@ -11557,3 +11557,60 @@ benchmark brief is kept outside the repository
 - **Versions.** VS Code 0.31.60 (`EDITOR_VERSION` too), Visual Studio 0.5.41
   (manifest and `.csproj`), CLI 0.5.25 (`version.ts` too). Committed at
   `17b22b1`; not built into VSIXs and not published at the time of this entry.
+
+**D49he — the two follow-ups from D49hd: unfurled-chat recap for philosophers, and a per-check "what the philosopher saw" record (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-16).**
+
+The founder asked for both gaps from D49hd to be closed before benchmarking, and
+for the round to stay in best shape. No new version numbers: the 0.31.60 / 0.5.41
+/ 0.5.25 round is still unpublished, so it grows under the same numbers
+(standing rule).
+
+- **Unfurled-chat recap.** `conversationRecap(rows)` in core replaces the
+  summary-only helper on the host path: it returns the newest fold summary when
+  one exists, and otherwise builds a bounded excerpt from the message rows —
+  `User:` / `Plato:` lines, whitespace collapsed, each capped at 600 characters,
+  total at 3,000, keeping the first request and as many of the newest messages
+  as fit with `… (N older messages omitted)` in the gaps. Both hosts now call it,
+  so a follow-up before the first fold no longer starts a philosopher on the
+  newest message alone. The digest line is now `EARLIER CONVERSATION: …` (the
+  earlier `(summary)` label was wrong for an excerpt).
+- **Per-check record — what the philosopher saw.** A new bus event
+  `observer-check` is emitted by the CLI observer loop and the VS Code/Visual
+  Studio host once per check, after the model answers: the exact digest sent, the
+  philosopher's name and model, the action (`noop`/`guidance`/`pause`/`cancel`),
+  the message when there is one, and the input/output tokens the check spent.
+  The transcript writer persists it in the run record; no public surface leaves
+  the machine (records stay in `~/.plato/runs/<project-key>/`, the same local
+  folder as the rest of the transcript). Unlike tool-event args, this event
+  deliberately keeps the digest verbatim because the digest IS the evidence the
+  view exists to show: tool lines in it carry only the truncated
+  path/command/pattern hint and phases, never file contents or full args; the
+  prompt itself was already sent to the philosopher model.
+- **The view.** The History → Run Records detail view renders each
+  `observer-check` as a closed `<details class="obscheck">`: the summary reads
+  `Aristotle checked — no intervention · 1.0k tok` (or `guidance: …`), and
+  opening it shows the exact digest in a `<pre>`. This works in both extensions
+  because they share the webview; the CLI writes the same record events for
+  tooling.
+- **Tests.** Core: `conversationRecap` (fold summary precedence, message-row
+  excerpt, null with no messages, whitespace and per-message cap, overflow keeps
+  first + newest with the omission marker), digest label, transcript persistence
+  of `observer-check`. CLI: `team.test.ts` proves the observer-check event
+  carries the exact digest and token deltas and `recap` reaches the digest;
+  `host.test.ts` runs `executeTask` with a recap and a Duo observer end to end
+  and reads the run record. VS Code host: `philosopher-context.test.mjs` now
+  also reads the run record and proves one `observer-check` per check, digest
+  equal to what the model was sent, name/model/tokens present;
+  `philosopher-recap.test.mjs` (new) runs two asks in one unfurled Duo chat and
+  proves the second check carries `EARLIER CONVERSATION:` with the first request
+  and reply, while the first has none. Render: `scripts/render/history.mjs`
+  proves two check entries render closed, the summary names the speaker and
+  outcome, the digest is exact, and opening shows it. Verified: `tsc -b --force`
+  clean; core 63 files / 1,479 passed (1 skipped); CLI 39 files / 522 passed;
+  VS Code 46/46; VS host suite exit 0; ALL RENDER SUITES PASS. Committed at
+  `6d680b9`.
+- **Still not done (ideas for later, not blockers):** waiting for in-flight
+  philosopher checks before the transcript closes so a slow final check is never
+  dropped from the record or summary; observer token totals in the CLI JSON
+  result; cost table for new/OpenRouter ids; a pause-permission choice for
+  unattended benchmark runs.
