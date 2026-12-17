@@ -10,6 +10,7 @@ import {
   modelSupportsReasoning,
   outsidePathCard,
   parseModelRef,
+  createWorkspaceDiffReader,
   runAgentLoop,
   seedVault,
   type ApprovalRequest,
@@ -530,6 +531,15 @@ export async function executeTask(
   for (const handle of handles) {
     sink.notice(`[${handle.name}] watching — ${handle.ref}`);
   }
+  // D49hh: the philosopher sees the real tracked diff since this run started,
+  // so edits made through the shell are not invisible and the user's own
+  // pre-existing uncommitted work is not attributed to the run. A plain
+  // folder has no diff to read and keeps the instant check path. Captured
+  // before the worker runs so the first turn's edits are in the diff.
+  const workspaceDiff =
+    handles.length === 0
+      ? undefined
+      : await createWorkspaceDiffReader(options.root, (text) => vault.scrub(text));
   const watchers = watchObservers(
     handles,
     {
@@ -537,6 +547,7 @@ export async function executeTask(
       controller,
       task: options.task,
       resumable: options.resumable !== false,
+      ...(workspaceDiff === undefined ? {} : { workspaceDiff }),
     },
     {
       event: (event) => sink.observer?.(event),

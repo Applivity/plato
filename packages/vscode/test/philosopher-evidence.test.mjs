@@ -1,13 +1,17 @@
 /**
- * D49hg (2026-12-17): a philosopher sees bounded edit and failure evidence,
+ * D49hg/D49hh (2026-12-17): a philosopher sees bounded evidence from the run
+ * — edits since the last check, a failed command's output, the output of a
+ * later successful command, and the real working-tree diff with shell edits —
  * and the run record keeps only safe counts.
  *
  * This runs a real Duo chat against the scripted model: the worker writes a
- * file, runs a failing shell command, then answers. The stub's observer
- * requests must carry the edit excerpt and the failure tail; the run record
- * must omit both raw texts and keep the evidence stats.
+ * file, runs a failing test command, changes a tracked file through the shell,
+ * reruns the same test command (which now passes), then answers. The stub's
+ * observer requests must carry the relevant evidence at each check; the run
+ * record must omit all raw texts and keep the evidence stats.
  */
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -27,8 +31,25 @@ import {
 
 const SECRET_EDIT = 'SECRET_EDIT_BODY_49hg';
 const FAILURE_OUTPUT = 'FAILURE_OUTPUT_49hg';
+const SUCCESS_OUTPUT = 'SUCCESS_OUTPUT_49hh';
+const hasGit = spawnSync('git', ['--version']).status === 0;
+const TEST_COMMAND =
+  `node -e "const fs=require('fs');const t=fs.readFileSync('tracked.py','utf8');` +
+  `if(t.includes('new = 2')){console.log('SUCCESS_OUTPUT_'+'49hh')}` +
+  `else{console.error('FAILURE_OUTPUT_'+'49hg');process.exit(1)}"`;
+const WRITE_COMMAND = `node -e "require('fs').writeFileSync('tracked.py','new = 2\\n')"`;
 
 try {
+  // D49hh: a tracked file the worker changes through the shell, so the
+  // working-tree diff — not the edit-tool arguments — must carry the change.
+  writeFileSync(join(ROOT, 'tracked.py'), 'old = 1\n');
+  if (hasGit) {
+    execFileSync('git', ['init', '-q'], { cwd: ROOT });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: ROOT });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: ROOT });
+    execFileSync('git', ['add', 'tracked.py'], { cwd: ROOT });
+    execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: ROOT });
+  }
   settings['plato.orchestration'] = 'duo';
   writeFileSync(
     join(PLATO_HOME, 'DUO.yaml'),
@@ -53,20 +74,18 @@ try {
           { tool: 'write_file', args: { path: 'ev-a.txt', content: `${SECRET_EDIT}\n` } },
         ],
       },
-      {
-        calls: [
-          {
-            tool: 'shell',
-            args: { command: `node -e "console.error('FAILURE_OUTPUT_'+'49hg');process.exit(1)"` },
-          },
-        ],
-      },
+      { calls: [{ tool: 'shell', args: { command: TEST_COMMAND } }] },
+      { calls: [{ tool: 'shell', args: { command: WRITE_COMMAND } }] },
+      { calls: [{ tool: 'shell', args: { command: TEST_COMMAND } }] },
       { text: 'Done.' },
     ],
     [],
   );
   const logFrom = (await readStubLog()).log.length;
-  host.receive({ type: 'ask', text: 'Write the file, then run the failing command.' });
+  host.receive({
+    type: 'ask',
+    text: 'Write the file, run the failing test, change the tracked file, rerun the test.',
+  });
 
   let mark = 0;
   let done;
@@ -90,35 +109,128 @@ try {
     .slice(logFrom)
     .filter((e) => e.consumedStep === 'observer')
     .map((e) => e.userTexts.join('\n'));
-  assert.equal(observerCalls.length, 2, 'two checks ran');
+  assert.equal(observerCalls.length, 4, 'four checks ran');
+
+  // Check 1: the edit made before turn 2. In a git run the new file is
+  // untracked, so the digest lists its name as an untracked file and carries
+  // the edit-tool content separately.
+  if (hasGit) {
+    assert.match(
+      observerCalls[0],
+      /WORKING TREE DIFF \(actual files, truncated\):/,
+      'working-tree evidence header is sent',
+    );
+    assert.ok(
+      observerCalls[0].includes('UNTRACKED FILES (not in this diff): ev-a.txt'),
+      'a shell-created or new untracked file is named',
+    );
+    assert.match(
+      observerCalls[0],
+      /EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF \(truncated\):/,
+      'edit evidence is sent on the first check',
+    );
+  } else {
+    assert.match(
+      observerCalls[0],
+      /FILE CHANGES SINCE YOUR LAST CHECK \(truncated\):/,
+      'edit evidence is sent on the first check',
+    );
+  }
+  assert.ok(observerCalls[0].includes(SECRET_EDIT), 'the edit excerpt reaches the philosopher');
+
+  // Check 2: the failing test command; the first edit is not repeated.
+  assert.match(
+    observerCalls[1],
+    /LAST FAILED TOOL OUTPUT \(truncated\):/,
+    'failure evidence is sent',
+  );
+  assert.ok(observerCalls[1].includes(FAILURE_OUTPUT), 'the failure tail reaches the philosopher');
+  assert.ok(
+    !observerCalls[1].includes(SECRET_EDIT),
+    'an edit already checked is not sent again',
+  );
+
+  // Check 3: a different command changed the tracked file through the shell;
+  // the earlier test failure is still visible because that test has not rerun.
+  const mid = observerCalls[2];
+  if (hasGit) {
+    assert.match(mid, /WORKING TREE DIFF \(actual files, truncated\):/, 'real diff is sent');
+    assert.ok(mid.includes('tracked.py'), 'the shell-edited file is in the diff');
+    assert.ok(mid.includes('-old = 1'), 'the old tracked line is removed in the diff');
+    assert.ok(mid.includes('+new = 2'), 'the new tracked line is added in the diff');
+  }
+  assert.ok(mid.includes(FAILURE_OUTPUT), 'an unresolved failure stays visible');
+
+  // Check 4: the SAME test command now succeeds, which clears the failure and
+  // sends the successful output; the old edit is never repeated.
   const last = observerCalls[observerCalls.length - 1];
-  assert.match(last, /RECENT FILE CHANGES \(truncated\):/, 'edit evidence is sent');
-  assert.ok(last.includes(SECRET_EDIT), 'the edit excerpt reaches the philosopher');
-  assert.match(last, /LAST FAILED TOOL OUTPUT \(truncated\):/, 'failure evidence is sent');
-  assert.ok(last.includes(FAILURE_OUTPUT), 'the failure tail reaches the philosopher');
+  assert.match(
+    last,
+    /LAST COMMAND OUTPUT \(truncated\):/,
+    'successful command output is sent',
+  );
+  assert.ok(last.includes(SUCCESS_OUTPUT), 'the command output reaches the philosopher');
+  assert.ok(!last.includes(FAILURE_OUTPUT), 'a resolved failure is cleared');
+  assert.ok(!last.includes('LAST FAILED TOOL OUTPUT'), 'the resolved failure section is gone');
+  assert.ok(!last.includes(SECRET_EDIT), 'the old edit is not repeated');
 
   const records = readRuns();
   assert.equal(records.length, 1, 'one run record written');
   const raw = readFileSync(join(RUNS_DIR, records[0].file), 'utf8');
   assert.ok(!raw.includes(SECRET_EDIT), 'raw edit text is not written to the run record');
   assert.ok(!raw.includes(FAILURE_OUTPUT), 'raw failure output is not written to the run record');
+  assert.ok(!raw.includes(SUCCESS_OUTPUT), 'raw command output is not written to the run record');
+  assert.ok(!raw.includes('+new = 2'), 'raw diff text is not written to the run record');
   const checks = records[0].events.filter((e) => e.type === 'observer-check');
-  assert.equal(checks.length, 2, 'one record per check');
+  assert.equal(checks.length, 4, 'one record per check');
   for (const check of checks) {
     assert.equal(typeof check.digest, 'string');
     assert.match(check.digest, /\[tool\] write_file ev-a\.txt done/, 'digest keeps the tool event');
+    assert.ok(!check.digest.includes('WORKING TREE DIFF'), 'record digest omits the live diff');
   }
-  const lastCheck = checks[checks.length - 1];
-  assert.deepEqual(lastCheck.evidence, {
+  assert.deepEqual(checks[0].evidence, {
     changes: 1,
-    failure: true,
-    chars: lastCheck.evidence.chars,
+    failure: false,
+    diff: hasGit,
+    output: false,
+    chars: checks[0].evidence.chars,
   });
-  assert.ok(lastCheck.evidence.chars > 0, 'record carries the evidence size');
-  assert.ok(!lastCheck.digest.includes('RECENT FILE CHANGES'), 'record digest omits the live evidence');
-  assert.ok(!lastCheck.digest.includes('LAST FAILED TOOL OUTPUT'), 'record digest omits the live failure');
+  assert.deepEqual(checks[1].evidence, {
+    changes: 0,
+    failure: true,
+    diff: hasGit,
+    output: false,
+    chars: checks[1].evidence.chars,
+  });
+  assert.deepEqual(checks[2].evidence, {
+    changes: 0,
+    failure: true,
+    diff: hasGit,
+    output: false,
+    chars: checks[2].evidence.chars,
+  });
+  assert.deepEqual(checks[3].evidence, {
+    changes: 0,
+    failure: false,
+    diff: hasGit,
+    output: true,
+    chars: checks[3].evidence.chars,
+  });
+  assert.ok(checks[0].evidence.chars > 0, 'record carries the evidence size');
+  assert.ok(
+    !checks[0].digest.includes('FILE CHANGES SINCE YOUR LAST CHECK'),
+    'record digest omits the live evidence',
+  );
+  assert.ok(
+    !checks[1].digest.includes('LAST FAILED TOOL OUTPUT'),
+    'record digest omits the live failure',
+  );
+  assert.ok(
+    !checks[3].digest.includes('LAST COMMAND OUTPUT'),
+    'record digest omits the live output',
+  );
 
-  console.log('philosopher evidence: bounded edit and failure text reaches checks, not the record');
+  console.log('philosopher evidence: per-check edits, failure, command output and real diff reach checks, not the record');
 } finally {
   stub.kill();
 }

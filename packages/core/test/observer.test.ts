@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   EVIDENCE_CHANGE_MAX_CHARS,
   EVIDENCE_FAILURE_MAX_CHARS,
+  EVIDENCE_OUTPUT_MAX_CHARS,
+  GUIDANCE_DIGEST_MAX_CHARS,
   ObserverAgent,
   RECAP_MAX_CHARS,
   changeEvidence,
+  commandOutputEvidence,
   evidenceStats,
   failureEvidence,
+  guidanceDigestNote,
 } from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
 
@@ -310,7 +314,7 @@ describe('ObserverAgent', () => {
   });
 });
 
-describe('observer evidence (D49hg)', () => {
+describe('observer evidence (D49hg/D49hh)', () => {
   it('formats write_file, apply_diff and apply_patch edits as bounded change evidence', () => {
     expect(changeEvidence('write_file', { path: 'a.py', content: 'x = 1\n' })).toContain(
       '--- a.py\nx = 1',
@@ -339,6 +343,78 @@ describe('observer evidence (D49hg)', () => {
     expect(huge?.endsWith('…')).toBe(true);
   });
 
+  it('renders a search/replace block as a true line diff, not whole old and new blocks (D49hh)', () => {
+    const search = [
+      '    """',
+      '    than the minimal number of successive lines required.',
+      '    """',
+      '    decl_1',
+      '    decl_2',
+    ].join('\n');
+    const replace = [
+      '    """',
+      '    than the minimal number of successive lines required.',
+      '    """',
+      '    if self.min_lines == 0:',
+      '        return',
+      '    decl_1',
+      '    decl_2',
+    ].join('\n');
+    const shown = changeEvidence('apply_diff', {
+      path: 'pylint/checkers/similar.py',
+      diffs: [{ search, replace }],
+    });
+    expect(shown).toContain('+     if self.min_lines == 0:');
+    expect(shown).toContain('+         return');
+    // The unchanged docstring and declarations are context, never removed or
+    // re-added lines: that misreading caused seven false docstring alarms.
+    expect(shown).not.toContain('-     than the minimal');
+    expect(shown).not.toContain('+     than the minimal');
+    expect(shown).not.toContain('-     decl_1');
+    expect(shown).not.toContain('+     decl_1');
+    expect(shown).toContain('      than the minimal number of successive lines required.');
+
+    const changed = changeEvidence('apply_diff', {
+      path: 'c.py',
+      diffs: [{ search: 'a\nold\nc', replace: 'a\nnew\nc' }],
+    });
+    expect(changed).toContain('- old');
+    expect(changed).toContain('+ new');
+    expect(changed).toContain('  a');
+    expect(changed).toContain('  c');
+  });
+
+  it('keeps the head of both sides when a replacement block is too large for LCS (D49hh)', () => {
+    const oldLines = Array.from({ length: 400 }, (_, i) => `old-${i}`);
+    const newLines = Array.from({ length: 400 }, (_, i) => `new-${i}`);
+    const shown = changeEvidence('apply_diff', {
+      path: 'huge.py',
+      diffs: [{ search: oldLines.join('\n'), replace: newLines.join('\n') }],
+    });
+    expect(shown).not.toBeNull();
+    expect(shown!.length).toBeLessThanOrEqual(EVIDENCE_CHANGE_MAX_CHARS);
+    expect(shown).toContain('- old-0');
+    expect(shown).toContain('+ new-0');
+    expect(shown).toContain('more lines removed');
+    expect(shown).toContain('more lines added');
+  });
+
+  it('trims long context runs and keeps one divider between hunks (D49hh)', () => {
+    const search = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].join('\n');
+    const replace = ['a', 'B', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'J'].join('\n');
+    const shown = changeEvidence('apply_diff', {
+      path: 'many.py',
+      diffs: [{ search, replace }],
+    });
+    expect(shown).toContain('- b');
+    expect(shown).toContain('+ B');
+    expect(shown).toContain('- j');
+    expect(shown).toContain('+ J');
+    expect(shown).toContain('@@');
+    // Unchanged middle lines far from either change are dropped.
+    expect(shown).not.toContain('  e');
+  });
+
   it('formats failed tool output with the tail and a bound', () => {
     const failed = failureEvidence(
       'shell',
@@ -354,17 +430,79 @@ describe('observer evidence (D49hg)', () => {
     expect(body.startsWith('…')).toBe(true);
   });
 
+  it('formats shell and background command output with the tail and a bound (D49hh)', () => {
+    const ok = commandOutputEvidence(
+      'shell',
+      { command: 'pytest -q' },
+      '....\n5 passed in 0.12s',
+    );
+    expect(ok).toContain('shell pytest -q succeeded:');
+    expect(ok).toContain('5 passed in 0.12s');
+    expect(commandOutputEvidence('read_file', { path: 'a.py' }, 'file text')).toBeNull();
+    expect(commandOutputEvidence('shell', { command: 'true' }, '   ')).toBeNull();
+    // A background launch is not the command's result.
+    expect(
+      commandOutputEvidence(
+        'shell',
+        { command: 'pytest -q', run_in_background: true },
+        'started shell 1 (pid 10)',
+      ),
+    ).toBeNull();
+    const bg = commandOutputEvidence(
+      'bash_output',
+      { id: '1' },
+      'shell 1 (exited 1)\nFAILED test_x',
+    );
+    expect(bg).toBe('bash_output: shell 1 (exited 1)\nFAILED test_x');
+    // The status line survives even when the body is long.
+    const bgLong = commandOutputEvidence(
+      'bash_output',
+      { id: '1' },
+      `shell 1 (exited 0)\n${'line\n'.repeat(1000)}tail-marker`,
+    );
+    expect(bgLong).toContain('bash_output: shell 1 (exited 0)');
+    expect(bgLong).toContain('tail-marker');
+    expect(bgLong!.length).toBeLessThanOrEqual(EVIDENCE_OUTPUT_MAX_CHARS);
+    const long = commandOutputEvidence('shell', { command: 'pytest' }, 'x'.repeat(5000));
+    const body = long?.split('\n')[1] ?? '';
+    expect(body.length).toBeLessThanOrEqual(EVIDENCE_OUTPUT_MAX_CHARS);
+    expect(body.startsWith('…')).toBe(true);
+  });
+
+  it('builds a bounded previous-guidance digest note (D49hh)', () => {
+    expect(guidanceDigestNote('  Check   the diff\nnow  ')).toEqual({
+      kind: 'note',
+      text: 'YOUR PREVIOUS GUIDANCE: Check the diff now',
+    });
+    const long = guidanceDigestNote('x'.repeat(1000));
+    expect(long.text.length).toBeLessThanOrEqual(
+      'YOUR PREVIOUS GUIDANCE: '.length + GUIDANCE_DIGEST_MAX_CHARS,
+    );
+    expect(long.text.endsWith('…')).toBe(true);
+  });
+
   it('reports safe evidence counts without the evidence text', () => {
     expect(evidenceStats(undefined)).toBeUndefined();
     expect(evidenceStats({ changes: [] })).toBeUndefined();
     expect(evidenceStats({ changes: ['abc'], failure: 'def' })).toEqual({
       changes: 1,
       failure: true,
+      diff: false,
+      output: false,
       chars: 6,
+    });
+    expect(
+      evidenceStats({ changes: [], diff: 'difftext', output: 'outputtext' }),
+    ).toEqual({
+      changes: 0,
+      failure: false,
+      diff: true,
+      output: true,
+      chars: 18,
     });
   });
 
-  it('puts changes and failure evidence in the digest before the narration tail', async () => {
+  it('puts changes, real diff, failure and command output before the narration tail', async () => {
     let seen = '';
     const p: ChatProvider = {
       id: 'anthropic',
@@ -383,19 +521,83 @@ describe('observer evidence (D49hg)', () => {
       [{ kind: 'tool', text: 'shell done' }],
       {
         changes: ['--- a.py\nx = 1'],
+        diff: 'diff --git a/a.py b/a.py\n+++ b/a.py\n+ x = 1',
         failure: 'shell python3 -m unittest failed:\nAssertionError',
+        output: 'shell pytest -q succeeded:\n5 passed',
       },
     );
-    expect(seen).toContain('RECENT FILE CHANGES (truncated):\n--- a.py\nx = 1');
+    expect(seen).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen).toContain('diff --git a/a.py b/a.py');
+    // The tracked edit is in the real diff; the tool-arg copy is not repeated.
+    expect(seen).not.toContain('FILE CHANGES SINCE YOUR LAST CHECK');
+    expect(seen).not.toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF');
     expect(seen).toContain(
       'LAST FAILED TOOL OUTPUT (truncated):\nshell python3 -m unittest failed:\nAssertionError',
     );
-    expect(seen.indexOf('RECENT FILE CHANGES')).toBeLessThan(
+    expect(seen).toContain(
+      'LAST COMMAND OUTPUT (truncated):\nshell pytest -q succeeded:\n5 passed',
+    );
+    expect(seen.indexOf('WORKING TREE DIFF')).toBeLessThan(
       seen.indexOf('CODER RECENT REPLY'),
     );
     expect(seen.indexOf('LAST FAILED TOOL OUTPUT')).toBeLessThan(
       seen.indexOf('CODER RECENT REPLY'),
     );
+    expect(seen.indexOf('LAST COMMAND OUTPUT')).toBeLessThan(
+      seen.indexOf('CODER RECENT REPLY'),
+    );
+  });
+
+  it('never drops tool edits when the working-tree diff is truncated (D49hh)', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: ['--- a.py\n- old\n+ new'],
+      diff: 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n- old\n+ new\n…',
+      diffTruncated: true,
+    });
+    expect(d).toContain('EDIT TOOL CHANGES SINCE YOUR LAST CHECK (the diff above is truncated):');
+    expect(d).toContain('--- a.py\n- old\n+ new');
+    expect(evidenceStats({
+      changes: ['--- a.py\n- old\n+ new'],
+      diff: 'diff --git a/a.py b/a.py\n…',
+      diffTruncated: true,
+    })).toEqual({
+      changes: 1,
+      failure: false,
+      diff: true,
+      output: false,
+      chars: expect.any(Number),
+    });
+  });
+
+  it('says when the tracked tree is clean instead of quietly showing stale tool edits (D49hh)', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: ['--- a.py\nREVERTED = 1'],
+      diff: '',
+    });
+    expect(d).toContain('WORKING TREE DIFF: no tracked changes.');
+    expect(d).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(d).toContain('REVERTED = 1');
+    // A clean diff is not a diff in the record.
+    expect(evidenceStats({ changes: ['--- a.py\nREVERTED = 1'], diff: '' })).toEqual({
+      changes: 1,
+      failure: false,
+      diff: false,
+      output: false,
+      chars: '--- a.py\nREVERTED = 1'.length,
+    });
+  });
+
+  it('keeps tool-arg edits for files the working-tree diff does not cover', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: ['--- tracked.py\n- old\n+ new', '--- new_test.py\nTESTS = 1'],
+      diff: 'diff --git a/tracked.py b/tracked.py\n--- a/tracked.py\n+++ b/tracked.py\n- old\n+ new',
+    });
+    expect(d).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(d).toContain('--- new_test.py');
+    expect(d).not.toContain('--- tracked.py\n- old');
   });
 
   it('keeps only the newest four changes and omits empty evidence', () => {
@@ -405,8 +607,32 @@ describe('observer evidence (D49hg)', () => {
     });
     expect(d).not.toContain('--- 1');
     expect(d).toContain('--- 5');
+    expect(d).toContain('FILE CHANGES SINCE YOUR LAST CHECK (truncated):');
     const empty = o.digest('t', [], { changes: ['   '] });
-    expect(empty).not.toContain('RECENT FILE CHANGES');
+    expect(empty).not.toContain('FILE CHANGES SINCE YOUR LAST CHECK');
     expect(empty).not.toContain('LAST FAILED TOOL OUTPUT');
+  });
+
+  it('uses the narration snapshot passed to observe, not text noted later (D49hh)', async () => {
+    let seen = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req) {
+          seen = (req.messages[0]?.content[0] as { text: string }).text;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    o.noteText('at check time');
+    const snapshot = o.narrationSnapshot();
+    o.noteText('arrived during the async read');
+    await o.observe('t', [], undefined, snapshot);
+    expect(seen).toContain('CODER RECENT REPLY (truncated to last 1500 chars): at check time');
+    expect(seen).not.toContain('arrived during the async read');
   });
 });

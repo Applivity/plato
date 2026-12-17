@@ -53,6 +53,7 @@ export * from './format/markdown.js';
 export * from './mcp/client.js';
 export * from './mcp/config.js';
 export * from './runtime/observer.js';
+export * from './runtime/workspace-diff.js';
 export * from './teams/config.js';
 export * from './teams/colors.js';
 export * from './teams/personas.js';

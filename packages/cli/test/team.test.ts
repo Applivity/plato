@@ -571,7 +571,7 @@ describe('philosopher context (D49hd)', () => {
     await delay(10);
 
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain('RECENT FILE CHANGES (truncated):');
+    expect(seen[0]).toContain('FILE CHANGES SINCE YOUR LAST CHECK (truncated):');
     expect(seen[0]).toContain('CODE_LINE = 1');
     expect(seen[0]).toContain('LAST FAILED TOOL OUTPUT (truncated):');
     expect(seen[0]).toContain('FAILURE_LINE');
@@ -581,8 +581,408 @@ describe('philosopher context (D49hd)', () => {
     expect(checks[0]?.evidence).toEqual({
       changes: 1,
       failure: true,
+      diff: false,
+      output: false,
       chars: expect.any(Number),
     });
+  });
+
+  it('sends the real working-tree diff, command output, and only uncovered tool edits (D49hh)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const treeDiff = [
+      'diff --git a/a.py b/a.py',
+      '--- a/a.py',
+      '+++ b/a.py',
+      '- CODE_LINE = 0',
+      '+ CODE_LINE = 1',
+    ].join('\n');
+    watchObservers(
+      handles,
+      {
+        bus,
+        controller,
+        task: 'do the work',
+        workspaceDiff: async () => ({ text: treeDiff, truncated: false }),
+      },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'a.py', content: 'CODE_LINE = 1\n' },
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'new_test.py', content: 'NEW_TEST = 1\n' },
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: false,
+      args: { command: 'pytest -q' },
+      output: 'OLD_FAILURE_LINE',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: 'pytest -q' },
+      output: '2 passed in 0.1s',
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(20);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen[0]).toContain('+ CODE_LINE = 1');
+    // a.py is already in the real diff, so its tool-arg excerpt is not repeated.
+    expect(seen[0]).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(seen[0]).toContain('--- new_test.py');
+    expect(seen[0]).not.toContain('--- a.py\nCODE_LINE');
+    // A successful command supersedes the earlier failure.
+    expect(seen[0]).not.toContain('OLD_FAILURE_LINE');
+    expect(seen[0]).not.toContain('LAST FAILED TOOL OUTPUT');
+    expect(seen[0]).toContain('LAST COMMAND OUTPUT (truncated):');
+    expect(seen[0]).toContain('2 passed in 0.1s');
+    expect(checks).toHaveLength(1);
+    expect(checks[0]?.digest).not.toContain('WORKING TREE DIFF');
+    expect(checks[0]?.digest).not.toContain('2 passed in 0.1s');
+    expect(checks[0]?.evidence).toEqual({
+      changes: 1,
+      failure: false,
+      diff: true,
+      output: true,
+      chars: expect.any(Number),
+    });
+  });
+
+  it('sends only edits since the last check and carries the previous guidance (D49hh)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    let treeDiff = 'diff --git a/a.py b/a.py\n+ FIRST';
+    let checkNo = 0;
+    const provider: ChatProvider = {
+      id: 'openai',
+      async completeTurn(req): Promise<TurnResponse> {
+        seen.push((req.messages[0]?.content[0] as { text: string }).text);
+        checkNo += 1;
+        const action =
+          checkNo === 1
+            ? { action: 'guidance', message: 'Run the tests before reporting done.' }
+            : { action: 'noop' };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(action) }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => provider,
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const notes: string[] = [];
+    watchObservers(
+      handles,
+      {
+        bus,
+        controller,
+        task: 'do the work',
+        workspaceDiff: async () => ({ text: treeDiff, truncated: false }),
+      },
+      {
+        event: () => undefined,
+        notice: (text) => notes.push(text),
+        paused: () => undefined,
+      },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'new_test.py', content: 'FIRST_TOOL_EDIT = 1\n' },
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: 'pytest -q' },
+      output: 'FIRST_TEST_OUTPUT',
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(20);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('FIRST_TOOL_EDIT = 1');
+    expect(seen[0]).toContain('FIRST_TEST_OUTPUT');
+    expect(notes.some((line) => line.includes('Run the tests before reporting done.'))).toBe(
+      true,
+    );
+
+    // The next check sees the new tree diff, the previous guidance, and only
+    // the edit made since the last check; the first edit is not repeated.
+    treeDiff = 'diff --git a/a.py b/a.py\n+ SECOND';
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'second_test.py', content: 'SECOND_TOOL_EDIT = 1\n' },
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
+    await delay(20);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toContain('YOUR PREVIOUS GUIDANCE: Run the tests before reporting done.');
+    expect(seen[1]).toContain('+ SECOND');
+    expect(seen[1]).toContain('SECOND_TOOL_EDIT = 1');
+    expect(seen[1]).not.toContain('FIRST_TOOL_EDIT = 1');
+    expect(seen[1]).not.toContain('+ FIRST');
+    expect(checks).toHaveLength(2);
+    expect(checks[0]?.digest).not.toContain('YOUR PREVIOUS GUIDANCE');
+    expect(checks[1]?.digest).toContain('YOUR PREVIOUS GUIDANCE: Run the tests before reporting done.');
+  });
+
+  it('keeps tool edits when the diff is truncated and notes a clean tracked tree (D49hh)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    let diff = {
+      text: 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n- old\n+ new\n…',
+      truncated: true,
+    };
+    watchObservers(
+      handles,
+      { bus, controller, task: 'do the work', workspaceDiff: async () => diff },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'a.py', content: 'TRUNCATED_EDIT = 1\n' },
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(30);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen[0]).toContain(
+      'EDIT TOOL CHANGES SINCE YOUR LAST CHECK (the diff above is truncated):',
+    );
+    expect(seen[0]).toContain('--- a.py\nTRUNCATED_EDIT = 1');
+    expect(checks[0]?.evidence).toEqual({
+      changes: 1,
+      failure: false,
+      diff: true,
+      output: false,
+      chars: expect.any(Number),
+    });
+
+    diff = { text: '', truncated: false };
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
+    await delay(30);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toContain('WORKING TREE DIFF: no tracked changes.');
+    expect(seen[1]).not.toContain('WORKING TREE DIFF (actual files');
+    expect(checks[1]?.evidence).toBeUndefined();
+  });
+
+  it('orders command output and handles background shells (D49hh)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    const shell = (ok: boolean, output: string, extra: Record<string, unknown> = {}) =>
+      bus.emit({
+        type: 'tool-event',
+        runId: 'r',
+        tool: 'shell',
+        phase: 'done',
+        ok,
+        args: { command: 'pytest -q', ...extra },
+        output,
+      });
+
+    shell(true, 'FIRST_PASS');
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(30);
+    expect(seen[0]).toContain('LAST COMMAND OUTPUT (truncated):');
+    expect(seen[0]).toContain('shell pytest -q succeeded:\nFIRST_PASS');
+
+    // A newer failure clears the older pass; a background relaunch of the same
+    // command is not a result and must not clear the failure.
+    shell(false, 'SECOND_FAIL');
+    shell(true, 'started shell 1 (pid 10)', { run_in_background: true });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
+    await delay(30);
+    expect(seen[1]).toContain('LAST FAILED TOOL OUTPUT (truncated):');
+    expect(seen[1]).toContain('SECOND_FAIL');
+    expect(seen[1]).not.toContain('FIRST_PASS');
+    expect(seen[1]).not.toContain('LAST COMMAND OUTPUT');
+    expect(checks[1]?.evidence).toMatchObject({ failure: true, output: false });
+
+    // The background result arrives through bash_output with its status line.
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'bash_output',
+      phase: 'done',
+      ok: true,
+      args: { id: '1' },
+      output: 'shell 1 (exited 1)\nBG_FAILED',
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 4 });
+    await delay(30);
+    expect(seen[2]).toContain('LAST COMMAND OUTPUT (truncated):');
+    expect(seen[2]).toContain('bash_output: shell 1 (exited 1)\nBG_FAILED');
+    expect(seen[2]).toContain('SECOND_FAIL');
+
+    // The same command passing in the foreground resolves the failure.
+    shell(true, 'THIRD_PASS');
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 5 });
+    await delay(30);
+    expect(seen[3]).toContain('shell pytest -q succeeded:\nTHIRD_PASS');
+    expect(seen[3]).not.toContain('SECOND_FAIL');
+    expect(checks[3]?.evidence).toMatchObject({ failure: false, output: true });
   });
 
   it('settles an in-flight check before the run closes, and reports its tokens', async () => {

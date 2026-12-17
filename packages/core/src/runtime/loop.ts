@@ -1576,9 +1576,10 @@ async function runLoop(
       phase: 'done',
       ok: outcome.ok,
       args,
-      // D49hg: bounded tail of a failed tool's output for the observer check;
-      // the transcript strips it (D24c), so it stays in memory only.
-      ...(outcome.ok === false && outcome.output.length > 0
+      // D49hg/D49hh: bounded tail of a failed tool's output (or a successful
+      // shell command's output) for the observer check; the transcript strips
+      // it (D24c), so it stays in memory only.
+      ...(outcome.output.length > 0 && (outcome.ok === false || name === 'shell')
         ? { output: outcome.output.slice(-4000) }
         : {}),
       ...(relayDigest === undefined ? {} : { relay: relayDigest }),

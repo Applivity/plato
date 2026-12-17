@@ -110,9 +110,10 @@ export type AgentEvent =
       /** Present for bridge parity; transcripts strip it (D24c). */
       args?: unknown;
       /**
-       * D49hg: tail of a failed tool's output, in memory only so an observer
-       * can see why a command failed. Transcripts strip it (D24c); raw tool
-       * output never reaches the run record.
+       * D49hg/D49hh: tail of a failed tool's output, or a successful shell
+       * command's output, in memory only so an observer can see why a command
+       * failed or what a test run reported. Transcripts strip it (D24c); raw
+       * tool output never reaches the run record.
        */
       output?: string;
       /** D49aq: set only on phase 'refused'. */
@@ -225,10 +226,16 @@ export type AgentEvent =
       outputTokens: number;
       digest: string;
       /**
-       * D49hg: safe counts for the edit/failure evidence attached to the live
-       * check. The excerpts themselves are never written to the run record.
+       * D49hg/D49hh: safe counts for the evidence attached to the live check.
+       * The excerpts themselves are never written to the run record.
        */
-      evidence?: { changes: number; failure: boolean; chars: number };
+      evidence?: {
+        changes: number;
+        failure: boolean;
+        diff: boolean;
+        output: boolean;
+        chars: number;
+      };
     }
   | {
       type: 'run-completed';

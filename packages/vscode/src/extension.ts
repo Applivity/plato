@@ -54,8 +54,12 @@ import {
   COMPACTED_DIGEST_NOTE,
   EVIDENCE_MAX_CHANGES,
   changeEvidence,
+  commandOutputEvidence,
   evidenceStats,
   failureEvidence,
+  guidanceDigestNote,
+  createWorkspaceDiffReader,
+  type WorkspaceDiff,
   planFold,
   planTrim,
   planRequest,
@@ -9372,6 +9376,14 @@ class ChatHost {
       note?: string;
       by?: string;
     }[] = [];
+    // D49hh: only a git work tree has a real working-tree diff to read; plain
+    // folders and the scripted tests keep the old, instant check path. The
+    // baseline is captured before the worker starts, and the session vault
+    // scrubs any known secret value out of the diff before it reaches a check.
+    const workspaceDiff =
+      root === undefined || obsSpecs.length === 0
+        ? undefined
+        : await createWorkspaceDiffReader(root, (text) => this.secretVault.scrub(text));
     for (const spec of obsSpecs) {
       const oParts = splitModelRef(spec.ref);
       const oConn = oParts
@@ -9410,7 +9422,14 @@ class ChatHost {
       const noticeMeta = { color: spec.hex }; // D47f: colour-tag every notice
       observers.push({ agent, name });
       const digest: DigestEntry[] = [];
-      const evidence: { changes: string[]; failure?: string } = { changes: [] };
+      const evidence: {
+        changes: string[];
+        failure?: string;
+        failureCommand?: string;
+        output?: string;
+      } = {
+        changes: [],
+      };
       let observing = true;
       let errNotified = false;
       let parseErrNotified = false;
@@ -9447,10 +9466,42 @@ class ChatHost {
                   evidence.changes.shift();
                 }
               }
+              // D49hh: keep the latest shell output. When the SAME command
+              // fails and later succeeds, the failure is resolved; a different
+              // command succeeding leaves the earlier failure visible. A
+              // background launch is not a result: it arrives via bash_output.
+              const args =
+                typeof e.args === 'object' && e.args !== null
+                  ? (e.args as Record<string, unknown>)
+                  : undefined;
+              if (e.tool === 'shell' && args?.['run_in_background'] !== true) {
+                const command = typeof args?.['command'] === 'string' ? args['command'] : undefined;
+                if (command !== undefined && command === evidence.failureCommand) {
+                  evidence.failure = undefined;
+                  evidence.failureCommand = undefined;
+                }
+                const out = commandOutputEvidence(e.tool, e.args, e.output);
+                evidence.output = out ?? undefined;
+              } else if (e.tool === 'bash_output') {
+                const out = commandOutputEvidence(e.tool, e.args, e.output);
+                if (out !== null) {
+                  evidence.output = out;
+                }
+              }
             } else {
               const failure = failureEvidence(e.tool, e.args, e.output);
               if (failure !== null) {
                 evidence.failure = failure;
+                const args =
+                  typeof e.args === 'object' && e.args !== null
+                    ? (e.args as Record<string, unknown>)
+                    : undefined;
+                evidence.failureCommand =
+                  typeof args?.['command'] === 'string' ? args['command'] : undefined;
+                // A newer shell failure supersedes an older success output.
+                if (e.tool === 'shell') {
+                  evidence.output = undefined;
+                }
               }
             }
           }
@@ -9462,22 +9513,40 @@ class ChatHost {
         } else if (e.type === 'turn-started' && observing) {
           if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below
-            const sentEvidence: ObserverEvidence | undefined =
-              evidence.changes.length > 0 || evidence.failure !== undefined
-                ? {
-                    changes: [...evidence.changes],
-                    ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
-                  }
-                : undefined;
-            const stats = evidenceStats(sentEvidence);
-            const recordDigest = agent.digest(task, digest);
-            const checkIn = agent.inputTokens;
-            const checkOut = agent.outputTokens;
-            let tracked: Promise<void>;
-            tracked = agent
-              .observe(task, digest, sentEvidence)
-              .then((a) => {
-                bus.emit({
+            // D49hh: snapshot turn-start state before the async working-tree
+            // read, and send only edits made since the previous check.
+            const entriesSnapshot = digest.slice();
+            const narrationSnapshot = agent.narrationSnapshot();
+            const snapshot: { changes: string[]; failure?: string; output?: string } = {
+              changes: [...evidence.changes],
+              ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+              ...(evidence.output === undefined ? {} : { output: evidence.output }),
+            };
+            evidence.changes = [];
+            const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
+              const assembled: ObserverEvidence = {
+                ...snapshot,
+                ...(diff === undefined
+                  ? {}
+                  : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+              };
+              const stats = evidenceStats(assembled);
+              // A clean working tree has no counts; still pass it so the
+              // check is told the tracked tree is clean instead of seeing nothing.
+              const sentEvidence =
+                assembled.diff === undefined && stats === undefined ? undefined : assembled;
+              const recordDigest = agent.digest(
+                task,
+                entriesSnapshot,
+                undefined,
+                narrationSnapshot,
+              );
+              const checkIn = agent.inputTokens;
+              const checkOut = agent.outputTokens;
+              return agent
+                .observe(task, entriesSnapshot, sentEvidence, narrationSnapshot)
+                .then((a) => {
+                  bus.emit({
                   type: 'observer-check',
                   runId: this.currentRunId,
                   name,
@@ -9515,6 +9584,9 @@ class ChatHost {
                 }
                 if (a.action === 'guidance') {
                   this.controller.sendGuidance(a.message);
+                  // D49hh: the next check sees what this one already asked, so
+                  // a resolved point is not repeated turn after turn.
+                  digest.push(guidanceDigestNote(a.message));
                   // The notice goes on the bus, like the pause and cancel lines,
                   // so the run record keeps it and the chat log can restore it
                   // after a reload. A guidance is immediate — it is not a park.
@@ -9560,7 +9632,13 @@ class ChatHost {
                     color: noticeMeta.color,
                   });
                 }
-              })
+                });
+            };
+            let tracked: Promise<void>;
+            tracked = (workspaceDiff === undefined
+              ? observeWith(undefined)
+              : workspaceDiff().catch(() => undefined).then((diff) => observeWith(diff))
+            )
               .catch(() => undefined)
               .finally(() => {
                 pendingObserverChecks.delete(tracked);

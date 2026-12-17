@@ -3308,7 +3308,9 @@ export function chatHtml(
               const n = Number(ev.changes);
               bits.push(n + ' file change' + (n === 1 ? '' : 's'));
             }
+            if (ev.diff === true) bits.push('working-tree diff');
             if (ev.failure === true) bits.push('failed tool output');
+            if (ev.output === true) bits.push('command output');
             if (bits.length > 0) {
               shown += '\\n\\n[Attached to the live check and not stored in the run record: '
                 + bits.join(', ')

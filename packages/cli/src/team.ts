@@ -7,12 +7,14 @@ import {
   TeamConfigError,
   changeEvidence,
   colorHex,
+  commandOutputEvidence,
   createProvider,
   defaultAcademyMembers,
   defaultDuoPhilosopher,
   duoObserverSpec,
   evidenceStats,
   failureEvidence,
+  guidanceDigestNote,
   loadDuoConfig,
   loadTeamConfig,
   splitModelRef,
@@ -22,6 +24,7 @@ import {
   type ModelPrice,
   type ObserverEvidence,
   type RunController,
+  type WorkspaceDiff,
 } from '@applivity/plato-core';
 import type { PlatoConfig, Team } from './config.js';
 import { HostError } from './errors.js';
@@ -230,6 +233,12 @@ export interface WatchObserverOptions {
    * so. The interactive terminal and both extensions leave this true.
    */
   resumable?: boolean;
+  /**
+   * D49hh: reads the actual tracked working-tree diff at check time. Hosts
+   * with a workspace pass this; without it the check falls back to the
+   * edit-tool arguments.
+   */
+  workspaceDiff?: () => Promise<WorkspaceDiff | undefined>;
 }
 
 /** A short hint about which file, command, or pattern a tool call touched. */
@@ -270,7 +279,14 @@ export function watchObservers(
 
   for (const handle of handles) {
     const digest: DigestEntry[] = [];
-    const evidence: { changes: string[]; failure?: string } = { changes: [] };
+    const evidence: {
+      changes: string[];
+      failure?: string;
+      failureCommand?: string;
+      output?: string;
+    } = {
+      changes: [],
+    };
     let observing = true;
     let errorNotified = false;
     let parseErrorNotified = false;
@@ -298,10 +314,34 @@ export function watchObservers(
                 evidence.changes.shift();
               }
             }
+            // D49hh: keep the latest shell output. When the SAME command fails
+            // and later succeeds, the failure is resolved; a different command
+            // succeeding leaves the earlier failure visible. A background
+            // launch is not a result: its output arrives through bash_output.
+            if (event.tool === 'shell' && args?.['run_in_background'] !== true) {
+              const command = typeof args?.['command'] === 'string' ? args['command'] : undefined;
+              if (command !== undefined && command === evidence.failureCommand) {
+                evidence.failure = undefined;
+                evidence.failureCommand = undefined;
+              }
+              const out = commandOutputEvidence(event.tool, event.args, event.output);
+              evidence.output = out ?? undefined;
+            } else if (event.tool === 'bash_output') {
+              const out = commandOutputEvidence(event.tool, event.args, event.output);
+              if (out !== null) {
+                evidence.output = out;
+              }
+            }
           } else {
             const failure = failureEvidence(event.tool, event.args, event.output);
             if (failure !== null) {
               evidence.failure = failure;
+              evidence.failureCommand =
+                typeof args?.['command'] === 'string' ? args['command'] : undefined;
+              // A newer shell failure supersedes an older success output.
+              if (event.tool === 'shell') {
+                evidence.output = undefined;
+              }
             }
           }
         }
@@ -329,22 +369,40 @@ export function watchObservers(
         hex: handle.hex,
         state: 'thinking',
       });
-      const sentEvidence: ObserverEvidence | undefined =
-        evidence.changes.length > 0 || evidence.failure !== undefined
-          ? {
-              changes: [...evidence.changes],
-              ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
-            }
-          : undefined;
-      const stats = evidenceStats(sentEvidence);
-      const recordDigest = handle.agent.digest(options.task, digest);
-      const checkIn = handle.agent.inputTokens;
-      const checkOut = handle.agent.outputTokens;
-      let tracked: Promise<void>;
-      tracked = handle.agent
-        .observe(options.task, digest, sentEvidence)
-        .then((action) => {
-          options.bus.emit({
+      // D49hh: snapshot turn-start state before the async working-tree read,
+      // and send only edits made since the previous check.
+      const entriesSnapshot = digest.slice();
+      const narrationSnapshot = handle.agent.narrationSnapshot();
+      const snapshot: { changes: string[]; failure?: string; output?: string } = {
+        changes: [...evidence.changes],
+        ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+        ...(evidence.output === undefined ? {} : { output: evidence.output }),
+      };
+      evidence.changes = [];
+      const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
+        const assembled: ObserverEvidence = {
+          ...snapshot,
+          ...(diff === undefined
+            ? {}
+            : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+        };
+        const stats = evidenceStats(assembled);
+        // A clean working tree has no counts; still pass it so the check is
+        // told the tracked tree is clean instead of silently seeing nothing.
+        const sentEvidence =
+          assembled.diff === undefined && stats === undefined ? undefined : assembled;
+        const recordDigest = handle.agent.digest(
+          options.task,
+          entriesSnapshot,
+          undefined,
+          narrationSnapshot,
+        );
+        const checkIn = handle.agent.inputTokens;
+        const checkOut = handle.agent.outputTokens;
+        return handle.agent
+          .observe(options.task, entriesSnapshot, sentEvidence, narrationSnapshot)
+          .then((action) => {
+            options.bus.emit({
             type: 'observer-check',
             runId: currentRunId,
             name: handle.name,
@@ -375,6 +433,9 @@ export function watchObservers(
 
           if (action.action === 'guidance') {
             options.controller.sendGuidance(action.message);
+            // D49hh: the next check sees what this one already asked, so a
+            // resolved point is not repeated turn after turn.
+            digest.push(guidanceDigestNote(action.message));
             hooks.notice(`[${handle.name}] guidance: ${action.message}`);
             hooks.event({
               type: 'state',
@@ -444,7 +505,16 @@ export function watchObservers(
               state: handle.agent.exhausted ? 'exhausted' : 'watching',
             });
           }
-        })
+          });
+      };
+      let tracked: Promise<void>;
+      tracked = (
+        options.workspaceDiff === undefined
+          ? observeWith(undefined)
+          : options.workspaceDiff()
+              .catch(() => undefined)
+              .then((diff) => observeWith(diff))
+      )
         .catch(() => undefined)
         .finally(() => {
           pending.delete(tracked);

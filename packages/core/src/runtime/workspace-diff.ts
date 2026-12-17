@@ -1,0 +1,195 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { isSecretPath } from '../security/secrets.js';
+import { EVIDENCE_DIFF_MAX_CHARS } from './observer.js';
+
+/** D49hh: bounded working-tree diff text and whether it was cut short. */
+export interface WorkspaceDiff {
+  text: string;
+  truncated: boolean;
+}
+
+export interface WorkspaceDiffOptions {
+  /** Git ref to diff against; the run's start baseline when one was captured. */
+  baseline?: string;
+  /** Replaces known secret values (the session vault) before any clipping. */
+  scrub?: (text: string) => string;
+  /** Untracked paths already present before the run; not listed as new. */
+  untrackedBaseline?: ReadonlySet<string>;
+}
+
+const MAX_UNTRACKED_NAMES = 8;
+
+/**
+ * D49hh: avoids one process spawn per check in a folder that is not a git work
+ * tree (the common case for plain workspaces and the scripted host tests). A
+ * worktree's `.git` may be a file or a directory; both satisfy existsSync.
+ */
+export function isGitWorkTree(root: string): boolean {
+  let dir = root;
+  for (let depth = 0; depth < 64; depth++) {
+    if (existsSync(join(dir, '.git'))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return false;
+}
+
+function runGit(
+  root: string,
+  args: string[],
+  maxBuffer = 512 * 1024,
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd: root,
+        timeout: 1500,
+        maxBuffer,
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        resolve(error !== null ? undefined : String(stdout));
+      },
+    );
+  });
+}
+
+/** Drops whole diff sections for protected files (local.properties, .env, ...). */
+function filterProtectedFiles(diff: string): string {
+  if (diff.length === 0) {
+    return diff;
+  }
+  const parts = diff.split(/(?=^diff --git )/m);
+  const kept: string[] = [];
+  for (const part of parts) {
+    if (part.length === 0) continue;
+    const match = /^diff --git a\/(.+?) b\/(.+)$/m.exec(part);
+    if (match !== null && (isSecretPath(match[1]!) || isSecretPath(match[2]!))) {
+      continue;
+    }
+    kept.push(part);
+  }
+  return kept.join('');
+}
+
+/**
+ * D49hh: the actual tracked working-tree diff at check time. Edit-tool
+ * arguments miss edits made through the shell and print only the edit block,
+ * not what the file now holds; this is the ground truth the worker's own tests
+ * see. Returns undefined when the folder is not a git work tree or git fails,
+ * so the caller keeps the tool-argument evidence instead. An empty text means
+ * git answered and nothing tracked has changed since the baseline.
+ *
+ * Protected files are dropped whole and the session vault scrubs any known
+ * secret value before the text is clipped, so a raw secret cannot leave the
+ * machine inside the evidence.
+ */
+async function listUntracked(root: string): Promise<string[]> {
+  const out = await runGit(
+    root,
+    ['ls-files', '--others', '--exclude-standard', '--', '.'],
+    64 * 1024,
+  );
+  if (out === undefined) {
+    return [];
+  }
+  return out
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export async function readWorkspaceDiff(
+  root: string,
+  options: WorkspaceDiffOptions = {},
+): Promise<WorkspaceDiff | undefined> {
+  if (!isGitWorkTree(root)) {
+    return undefined;
+  }
+  const baseline = options.baseline ?? 'HEAD';
+  const [out, untrackedNow] = await Promise.all([
+    runGit(root, [
+      'diff',
+      baseline,
+      '--no-color',
+      '--no-ext-diff',
+      '--unified=2',
+      '--relative',
+      '--',
+      '.',
+    ]),
+    listUntracked(root),
+  ]);
+  if (out === undefined) {
+    return undefined;
+  }
+  let text = filterProtectedFiles(out.trimEnd());
+  // `git diff` never shows new untracked files, and a file created through
+  // the shell has no edit-tool excerpt either. Names alone tell the check
+  // that something new exists; protected and baseline-untracked paths are
+  // left out.
+  const fresh = untrackedNow
+    .filter(
+      (name) =>
+        !isSecretPath(name) && options.untrackedBaseline?.has(name) !== true,
+    )
+    .slice(0, MAX_UNTRACKED_NAMES);
+  if (fresh.length > 0) {
+    const line = `UNTRACKED FILES (not in this diff): ${fresh.join(', ')}`;
+    text = text.length > 0 ? `${text}\n${line}` : line;
+  }
+  if (options.scrub !== undefined) {
+    text = options.scrub(text);
+  }
+  text = text.trimEnd();
+  if (text.length === 0) {
+    return { text: '', truncated: false };
+  }
+  if (text.length <= EVIDENCE_DIFF_MAX_CHARS) {
+    return { text, truncated: false };
+  }
+  return {
+    text: `${text.slice(0, EVIDENCE_DIFF_MAX_CHARS - 1)}…`,
+    truncated: true,
+  };
+}
+
+/**
+ * D49hh: builds the per-run diff reader. The baseline is captured before the
+ * worker starts, so pre-existing uncommitted changes (the user's own work in
+ * progress) are not attributed to this run or sent to the observer. `git stash
+ * create` writes a dangling commit object of the current tracked state and
+ * changes neither the index nor the working tree; on a clean tree it prints
+ * nothing, and HEAD is already the right baseline.
+ */
+export async function createWorkspaceDiffReader(
+  root: string,
+  scrub?: (text: string) => string,
+): Promise<(() => Promise<WorkspaceDiff | undefined>) | undefined> {
+  if (!isGitWorkTree(root)) {
+    return undefined;
+  }
+  const [stash, untracked] = await Promise.all([
+    runGit(root, ['stash', 'create'], 64 * 1024),
+    listUntracked(root),
+  ]);
+  let baseline = stash?.trim() ?? '';
+  if (baseline.length === 0) {
+    // Pin HEAD by SHA: if the worker commits during the run, a moving HEAD
+    // would otherwise make its committed work vanish from the diff.
+    baseline = (await runGit(root, ['rev-parse', 'HEAD'], 16 * 1024))?.trim() ?? 'HEAD';
+  }
+  const untrackedBaseline = new Set(untracked);
+  return () =>
+    readWorkspaceDiff(root, {
+      baseline,
+      untrackedBaseline,
+      ...(scrub === undefined ? {} : { scrub }),
+    });
+}

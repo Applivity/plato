@@ -49,21 +49,33 @@ export interface DigestEntry {
 }
 
 /**
- * D49hg: bounded evidence from the run's own tool calls, sent to the
- * philosopher with the digest. A philosopher never reads the workspace itself;
- * code and test output are therefore attached per check and are NOT written
- * to the run record (the record keeps only `evidenceStats`).
+ * D49hg/D49hh: bounded evidence from the run's own tool calls and working
+ * tree, sent to the philosopher with the digest. A philosopher never reads the
+ * workspace itself; code and command output are therefore attached per check
+ * and are NOT written to the run record (the record keeps only
+ * `evidenceStats`).
  */
 export interface ObserverEvidence {
-  /** Recent successful edit excerpts, already bounded. */
+  /** Successful edit excerpts since the previous check, already bounded. */
   changes: string[];
   /** The latest failed tool/command output excerpt, already bounded. */
   failure?: string;
+  /**
+   * D49hh: the actual working-tree diff the host read at check time, against
+   * the run-start baseline. An empty string means the tracked tree is clean.
+   */
+  diff?: string;
+  /** D49hh: true when `diff` was cut short by its size bound. */
+  diffTruncated?: boolean;
+  /** D49hh: the tail of the latest shell output, or a background read. */
+  output?: string;
 }
 
 export interface ObserverEvidenceStats {
   changes: number;
   failure: boolean;
+  diff: boolean;
+  output: boolean;
   chars: number;
 }
 
@@ -71,6 +83,9 @@ export interface ObserverEvidenceStats {
 export const EVIDENCE_MAX_CHANGES = 4;
 export const EVIDENCE_CHANGE_MAX_CHARS = 900;
 export const EVIDENCE_FAILURE_MAX_CHARS = 1200;
+export const EVIDENCE_DIFF_MAX_CHARS = 1800;
+export const EVIDENCE_OUTPUT_MAX_CHARS = 1200;
+export const GUIDANCE_DIGEST_MAX_CHARS = 400;
 
 function clipHead(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -94,10 +109,126 @@ function evidenceTarget(args: unknown): string {
   return '';
 }
 
+type DiffOp = { op: ' ' | '-' | '+'; line: string };
+
+/** Longest common subsequence over lines, bounded so a large block stays cheap. */
+function lcsOps(a: string[], b: string[]): DiffOp[] {
+  const n = a.length;
+  const m = b.length;
+  if (n === 0) return b.map((line) => ({ op: '+' as const, line }));
+  if (m === 0) return a.map((line) => ({ op: '-' as const, line }));
+  // Bound an unusually large replacement: show the head of BOTH sides, so
+  // clipping cannot leave only `-` lines visible. It is truthful, just not a
+  // minimal diff.
+  if (n * m > 120_000) {
+    const edge = 4;
+    const ops: DiffOp[] = [];
+    for (let i = 0; i < Math.min(n, edge); i++) {
+      ops.push({ op: '-', line: a[i]! });
+    }
+    if (n > edge) {
+      ops.push({ op: '-', line: `… (${n - edge} more lines removed)` });
+    }
+    for (let j = 0; j < Math.min(m, edge); j++) {
+      ops.push({ op: '+', line: b[j]! });
+    }
+    if (m > edge) {
+      ops.push({ op: '+', line: `… (${m - edge} more lines added)` });
+    }
+    return ops;
+  }
+  const width = m + 1;
+  const dp = new Uint32Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * width + j] =
+        a[i] === b[j]
+          ? dp[(i + 1) * width + j + 1]! + 1
+          : Math.max(dp[(i + 1) * width + j]!, dp[i * width + j + 1]!);
+    }
+  }
+  const ops: DiffOp[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      ops.push({ op: ' ', line: a[i]! });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * width + j]! >= dp[i * width + j + 1]!) {
+      ops.push({ op: '-', line: a[i]! });
+      i++;
+    } else {
+      ops.push({ op: '+', line: b[j]! });
+      j++;
+    }
+  }
+  while (i < n) {
+    ops.push({ op: '-', line: a[i++]! });
+  }
+  while (j < m) {
+    ops.push({ op: '+', line: b[j++]! });
+  }
+  return ops;
+}
+
+const DIFF_CONTEXT = 2;
+
+/**
+ * D49hh: a true line diff of one search/replace block. The D49hg format
+ * printed the whole search block then the whole replace block, so unchanged
+ * context lines looked removed and re-added; observers read that as moved code
+ * and raised false alarms (11 of 39 nudges in the SWE-bench pilot). This keeps
+ * only changed lines and up to two context lines around them.
+ */
+function lineDiff(search: string, replace: string): string[] {
+  if (search === replace) return [];
+  const a = search.split('\n');
+  const b = replace.split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const before = a
+    .slice(Math.max(0, start - DIFF_CONTEXT), start)
+    .map((line): DiffOp => ({ op: ' ', line }));
+  const middle = lcsOps(a.slice(start, endA), b.slice(start, endB));
+  const after = a
+    .slice(endA, Math.min(a.length, endA + DIFF_CONTEXT))
+    .map((line): DiffOp => ({ op: ' ', line }));
+  const ops = [...before, ...middle, ...after];
+  // Keep only changes and their context; a gap between two hunks is one @@.
+  const keep = new Set<number>();
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i]!.op === ' ') continue;
+    for (
+      let k = Math.max(0, i - DIFF_CONTEXT);
+      k <= Math.min(ops.length - 1, i + DIFF_CONTEXT);
+      k++
+    ) {
+      keep.add(k);
+    }
+  }
+  const lines: string[] = [];
+  let last = -2;
+  for (let i = 0; i < ops.length; i++) {
+    if (!keep.has(i)) continue;
+    if (last >= 0 && i > last + 1) lines.push('@@');
+    const o = ops[i]!;
+    lines.push(`${o.op} ${o.line}`);
+    last = i;
+  }
+  return lines;
+}
+
 function formatDiffEntries(
   entries: { path: string; diffs: unknown }[],
   max: number,
-): string {
+): string | null {
   const parts: string[] = [];
   for (const entry of entries) {
     const blocks: string[] = [];
@@ -108,13 +239,15 @@ function formatDiffEntries(
         const search = block['search'];
         const replace = block['replace'];
         if (typeof search !== 'string' || typeof replace !== 'string') continue;
-        blocks.push(
-          `- ${search.replace(/\n/g, '\n  ')}\n+ ${replace.replace(/\n/g, '\n  ')}`,
-        );
+        const lines = lineDiff(search, replace);
+        if (lines.length > 0) blocks.push(lines.join('\n'));
       }
     }
-    parts.push(`--- ${entry.path}\n${blocks.join('\n')}`);
+    if (blocks.length > 0) {
+      parts.push(`--- ${entry.path}\n${blocks.join('\n@@\n')}`);
+    }
   }
+  if (parts.length === 0) return null;
   return clipHead(parts.join('\n'), max);
 }
 
@@ -167,6 +300,134 @@ export function failureEvidence(
   return `${header}\n${clipTail(output.trim(), EVIDENCE_FAILURE_MAX_CHARS)}`;
 }
 
+/**
+ * D49hh: formats a shell command's output as bounded evidence. A background
+ * launch returns at once with a "started shell" note, not the command's
+ * result, so it adds nothing here; the result arrives through `bash_output`,
+ * whose status line (`shell N (exited X)`) is kept in front of the tail.
+ */
+export function commandOutputEvidence(
+  tool: string,
+  args: unknown,
+  output: unknown,
+): string | null {
+  if (typeof output !== 'string' || output.trim().length === 0) {
+    return null;
+  }
+  if (tool === 'bash_output') {
+    const trimmed = output.trim();
+    const lines = trimmed.split('\n');
+    const status = lines[0] ?? '';
+    const body = lines.slice(1).join('\n').trim();
+    const header = `bash_output: ${status}`;
+    if (body.length === 0) {
+      return clipHead(header, EVIDENCE_OUTPUT_MAX_CHARS);
+    }
+    const room = EVIDENCE_OUTPUT_MAX_CHARS - header.length - 1;
+    if (room <= 1) {
+      return clipHead(header, EVIDENCE_OUTPUT_MAX_CHARS);
+    }
+    return `${header}\n${clipTail(body, room)}`;
+  }
+  if (tool !== 'shell') {
+    return null;
+  }
+  if (
+    typeof args === 'object' &&
+    args !== null &&
+    (args as Record<string, unknown>)['run_in_background'] === true
+  ) {
+    return null;
+  }
+  const target = evidenceTarget(args);
+  const header = `${tool}${target.length > 0 ? ` ${target}` : ''} succeeded:`;
+  return `${header}\n${clipTail(output.trim(), EVIDENCE_OUTPUT_MAX_CHARS)}`;
+}
+
+/**
+ * D49hh: the philosopher's own previous nudge as a digest note. A check is
+ * stateless, so without this the next check cannot tell it already asked, and
+ * the same point went out on five to seven consecutive turns in the pilot.
+ */
+export function guidanceDigestNote(message: string): DigestEntry {
+  const one = message.replace(/\s+/g, ' ').trim();
+  const shown =
+    one.length > GUIDANCE_DIGEST_MAX_CHARS
+      ? `${one.slice(0, GUIDANCE_DIGEST_MAX_CHARS - 1)}…`
+      : one;
+  return { kind: 'note', text: `YOUR PREVIOUS GUIDANCE: ${shown}` };
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+/** Paths a unified diff touches, so tool-arg edits already in it can be skipped. */
+function diffPaths(diff: string): Set<string> {
+  const paths = new Set<string>();
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ b/')) {
+      paths.add(normalizePath(line.slice(6).replace(/\t.*$/, '')));
+    } else if (line.startsWith('--- a/')) {
+      paths.add(normalizePath(line.slice(6).replace(/\t.*$/, '')));
+    } else if (line.startsWith('diff --git ')) {
+      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      if (match !== null) {
+        paths.add(normalizePath(match[1]!));
+        paths.add(normalizePath(match[2]!));
+      }
+    }
+  }
+  return paths;
+}
+
+function changePath(change: string): string | null {
+  const first = change.split('\n', 1)[0] ?? '';
+  if (!first.startsWith('--- ')) return null;
+  return normalizePath(first.slice(4).trim());
+}
+
+/**
+ * The evidence actually shown for a change section: the real working-tree
+ * diff when the host has one, plus only tool-arg edits whose file that diff
+ * does not cover. A truncated diff can hide a later hunk of a file whose
+ * header is already visible, so while truncated NO tool-arg edit is dropped.
+ * Used by both the digest and the stats so the record's counts match what the
+ * philosopher received.
+ */
+function shownChanges(evidence: ObserverEvidence): {
+  changes: string[];
+  diff: string;
+  clean: boolean;
+  truncated: boolean;
+} {
+  const changes = (evidence.changes ?? [])
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0)
+    .slice(-EVIDENCE_MAX_CHANGES);
+  const diff = evidence.diff?.trim() ?? '';
+  const hasDiff = evidence.diff !== undefined;
+  const truncated = evidence.diffTruncated === true;
+  if (diff.length === 0 || truncated) {
+    return {
+      changes,
+      diff,
+      clean: hasDiff && diff.length === 0,
+      truncated,
+    };
+  }
+  const covered = diffPaths(diff);
+  return {
+    changes: changes.filter((change) => {
+      const path = changePath(change);
+      return path === null || !covered.has(path);
+    }),
+    diff,
+    clean: false,
+    truncated: false,
+  };
+}
+
 /** Small safe metadata stored in the run record instead of the evidence text. */
 export function evidenceStats(
   evidence: ObserverEvidence | undefined,
@@ -174,14 +435,30 @@ export function evidenceStats(
   if (evidence === undefined) {
     return undefined;
   }
-  const changes = evidence.changes.filter((c) => c.trim().length > 0);
+  const { changes, diff } = shownChanges(evidence);
   const failure = evidence.failure?.trim() ?? '';
-  if (changes.length === 0 && failure.length === 0) {
+  // `diff` is '' for a clean tree, which still has no diff characters sent.
+  const output = evidence.output?.trim() ?? '';
+  if (
+    changes.length === 0 &&
+    failure.length === 0 &&
+    diff.length === 0 &&
+    output.length === 0
+  ) {
     return undefined;
   }
   const chars =
-    changes.reduce((sum, c) => sum + c.length, 0) + failure.length;
-  return { changes: changes.length, failure: failure.length > 0, chars };
+    changes.reduce((sum, c) => sum + c.length, 0) +
+    failure.length +
+    diff.length +
+    output.length;
+  return {
+    changes: changes.length,
+    failure: failure.length > 0,
+    diff: diff.length > 0,
+    output: output.length > 0,
+    chars,
+  };
 }
 
 /**
@@ -216,6 +493,12 @@ const SYSTEM =
   'and must stop after the current tool call. Be ' +
   'conservative: intervene only when clearly warranted; never try to ' +
   'approve or execute anything yourself. ' +
+  'Trust the actual working-tree diff and command output when they are shown ' +
+  'over a summary of them. The working-tree diff shows changes to tracked ' +
+  'files made since this run started. If a ' +
+  'YOUR PREVIOUS GUIDANCE line is in the ' +
+  'digest, the coder has already seen that point: do not repeat it unless ' +
+  'new evidence shows it is still unaddressed. ' +
   'The message on a pause or a cancel is read by the user exactly as you ' +
   'write it, with no other explanation, so it must say what you saw in the ' +
   'run and what the user should check or do next, in one plain sentence. ' +
@@ -267,7 +550,12 @@ export class ObserverAgent {
   }
 
   /** Builds the condensed run digest for the model. */
-  digest(task: string, entries: DigestEntry[], evidence?: ObserverEvidence): string {
+  digest(
+    task: string,
+    entries: DigestEntry[],
+    evidence?: ObserverEvidence,
+    narration: string = this.lastText,
+  ): string {
     const lines = [`TASK: ${task}`];
     const recap = this.opts.recap?.trim() ?? '';
     if (recap.length > 0) {
@@ -280,13 +568,25 @@ export class ObserverAgent {
     for (const e of entries.slice(-40)) {
       lines.push(e.kind === 'tool' ? `[tool] ${e.text}` : `[${e.kind}] ${e.text}`);
     }
-    const changes = (evidence?.changes ?? [])
-      .map((c) => c.trim())
-      .filter((c) => c.length > 0)
-      .slice(-EVIDENCE_MAX_CHANGES);
-    if (changes.length > 0) {
-      lines.push('RECENT FILE CHANGES (truncated):');
-      for (const change of changes) {
+    const shown =
+      evidence === undefined
+        ? { changes: [], diff: '', clean: false, truncated: false }
+        : shownChanges(evidence);
+    if (shown.diff.length > 0) {
+      lines.push('WORKING TREE DIFF (actual files, truncated):');
+      lines.push(shown.diff);
+    } else if (shown.clean) {
+      lines.push('WORKING TREE DIFF: no tracked changes.');
+    }
+    if (shown.changes.length > 0) {
+      lines.push(
+        evidence?.diff === undefined
+          ? 'FILE CHANGES SINCE YOUR LAST CHECK (truncated):'
+          : shown.truncated
+            ? 'EDIT TOOL CHANGES SINCE YOUR LAST CHECK (the diff above is truncated):'
+            : 'EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):',
+      );
+      for (const change of shown.changes) {
         lines.push(change);
       }
     }
@@ -295,12 +595,17 @@ export class ObserverAgent {
       lines.push('LAST FAILED TOOL OUTPUT (truncated):');
       lines.push(failure);
     }
+    const output = evidence?.output?.trim() ?? '';
+    if (output.length > 0) {
+      lines.push('LAST COMMAND OUTPUT (truncated):');
+      lines.push(output);
+    }
     // The coder's recent narration is the strongest steering signal: it says
     // what the coder believes it is doing. Keep the tail (most recent), not
     // the head (D33+ enrichment: was a 600-char cap).
-    if (this.lastText.length > 0) {
+    if (narration.length > 0) {
       lines.push(
-        `CODER RECENT REPLY (truncated to last 1500 chars): ${this.lastText.slice(-1500)}`,
+        `CODER RECENT REPLY (truncated to last 1500 chars): ${narration.slice(-1500)}`,
       );
     }
     return lines.join('\n');
@@ -312,11 +617,17 @@ export class ObserverAgent {
     }
   }
 
+  /** D49hh: freeze the narration at check time before an async evidence read. */
+  narrationSnapshot(): string {
+    return this.lastText;
+  }
+
   /** Asks the observer for one action; permission tiers are enforced. */
   async observe(
     task: string,
     entries: DigestEntry[],
     evidence?: ObserverEvidence,
+    narration: string = this.lastText,
   ): Promise<ObserverAction> {
     if (this.exhausted) {
       return { action: 'noop' };
@@ -335,7 +646,7 @@ export class ObserverAgent {
           {
             role: 'user',
             content: [
-              { type: 'text', text: this.digest(task, entries, evidence) },
+              { type: 'text', text: this.digest(task, entries, evidence, narration) },
             ],
           },
         ],

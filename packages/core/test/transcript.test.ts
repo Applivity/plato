@@ -287,7 +287,7 @@ describe('TranscriptWriter', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('strips failed tool output and keeps only evidence counts (D49hg)', () => {
+  it('strips failed and successful tool output and keeps only evidence counts (D49hg/D49hh)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'plato-t-obs-ev-'));
     const runsDir = join(dir, 'runs');
     const bus = new AgentBus();
@@ -310,6 +310,15 @@ describe('TranscriptWriter', () => {
       output: 'OUTPUTMUSTNOTLEAK AssertionError',
     });
     bus.emit({
+      type: 'tool-event',
+      runId: 'obs2',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: 'pytest -q' },
+      output: 'SUCCESSMUSTNOTLEAK 5 passed',
+    });
+    bus.emit({
       type: 'observer-check',
       runId: 'obs2',
       name: 'Aristotle',
@@ -318,7 +327,7 @@ describe('TranscriptWriter', () => {
       inputTokens: 10,
       outputTokens: 2,
       digest: 'TASK: fix bugs',
-      evidence: { changes: 1, failure: true, chars: 1200 },
+      evidence: { changes: 1, failure: true, diff: true, output: true, chars: 1200 },
     });
     writer.close();
 
@@ -326,8 +335,11 @@ describe('TranscriptWriter', () => {
     expect(name).toBeDefined();
     const raw = readFileSync(join(runsDir, name!), 'utf8');
     expect(raw).not.toContain('OUTPUTMUSTNOTLEAK');
-    expect(raw).not.toContain('"output"');
-    expect(raw).toContain('"evidence":{"changes":1,"failure":true,"chars":1200}');
+    expect(raw).not.toContain('SUCCESSMUSTNOTLEAK');
+    expect(raw).not.toMatch(/"type":"tool-event"[^\n]*"output"/);
+    expect(raw).toContain(
+      '"evidence":{"changes":1,"failure":true,"diff":true,"output":true,"chars":1200}',
+    );
     rmSync(dir, { recursive: true, force: true });
   });
 });

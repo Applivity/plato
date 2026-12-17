@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -797,6 +798,82 @@ describe('the worker is told about its team', () => {
   });
 });
 
+const hasGit = spawnSync('git', ['--version']).status === 0;
+
+describe('the observer sees the real working-tree diff from a CLI run (D49hh)', () => {
+  it.skipIf(!hasGit)(
+    'passes a shell-made edit to the philosopher and keeps the raw diff out of the record',
+    async () => {
+      const root = tempDir('plato-cli-diff-root-');
+      const env = environment();
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+      writeFileSync(join(root, 'a.py'), 'old = 1\n');
+      execFileSync('git', ['add', 'a.py'], { cwd: root });
+      execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
+
+      const seen: string[] = [];
+      const observer: ChatProvider = {
+        id: 'openai',
+        async completeTurn(request): Promise<TurnResponse> {
+          const block = request.messages[0]?.content[0] as { text?: string } | undefined;
+          seen.push(block?.text ?? '');
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const worker = scripted([
+        {
+          tool: {
+            name: 'shell',
+            input: { command: `node -e "require('fs').writeFileSync('a.py','new = 2\\n')"` },
+          },
+        },
+        { text: 'Done.' },
+      ]);
+      await executeTask(
+        {
+          root,
+          task: 'change a.py',
+          mode: 'auto',
+          config: { ...config(), team: 'duo' },
+          env,
+          provider: worker,
+          observerProvider: () => observer,
+          fetchImpl: offline,
+        },
+        testSink(),
+      );
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+      expect(seen[0]).toContain('-old = 1');
+      expect(seen[0]).toContain('+new = 2');
+
+      const events = transcript(root, env);
+      const check = events.find((e) => e['type'] === 'observer-check');
+      expect(check).toBeDefined();
+      expect(check?.['evidence']).toEqual({
+        changes: 0,
+        failure: false,
+        diff: true,
+        output: false,
+        chars: expect.any(Number),
+      });
+      expect(String(check?.['digest'] ?? '')).not.toContain('WORKING TREE DIFF');
+      const dir = runsDir(root, env);
+      const file = readdirSync(dir).find((name) => name.endsWith('.jsonl'));
+      const raw = readFileSync(join(dir, file ?? ''), 'utf8');
+      expect(raw).not.toContain('+new = 2');
+      expect(raw).not.toContain('-old = 1');
+    },
+  );
+});
+
 describe('an observer pause in a one-shot run', () => {
   it('stops cleanly instead of stranding the run', async () => {
     const root = tempDir('plato-cli-pause-root-');
@@ -820,8 +897,10 @@ describe('an observer pause in a one-shot run', () => {
       id: 'openai',
       async completeTurn(): Promise<TurnResponse> {
         calls += 1;
-        // Let the observer's decision land while this turn is in flight.
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Let the observer's decision land while this turn is in flight. The
+        // check reads the working-tree diff before it asks (D49hh), so allow
+        // more than one process spawn.
+        await new Promise((resolve) => setTimeout(resolve, 120));
         if (calls === 1) {
           return {
             content: [
