@@ -3312,6 +3312,12 @@ export function chatHtml(
             if (ev.diff === true) bits.push('working-tree diff');
             if (ev.failure === true) bits.push('failed tool output');
             if (ev.output === true) bits.push('command output');
+            if (Number(ev.commands || 0) > 0) {
+              const n = Number(ev.commands);
+              bits.push(n + ' recent command' + (n === 1 ? '' : 's'));
+            }
+            if (typeof ev.commandContext === 'string') bits.push('tree-state note');
+            if (ev.commandTruncated === true) bits.push('long command truncated');
             if (bits.length > 0) {
               shown += '\\n\\n[Attached to the live check and not stored in the run record: '
                 + bits.join(', ')

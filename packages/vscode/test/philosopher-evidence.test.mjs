@@ -145,6 +145,15 @@ try {
     'failure evidence is sent',
   );
   assert.ok(observerCalls[1].includes(FAILURE_OUTPUT), 'the failure tail reaches the philosopher');
+  assert.match(
+    observerCalls[1],
+    /RECENT SHELL COMMANDS \(most recent last, truncated\):/,
+    'recent shell command history is sent',
+  );
+  assert.ok(
+    observerCalls[1].includes(TEST_COMMAND),
+    'the command history shows the full command, not a 120-char head',
+  );
   assert.ok(
     !observerCalls[1].includes(SECRET_EDIT),
     'an edit already checked is not sent again',
@@ -160,6 +169,10 @@ try {
     assert.ok(mid.includes('+new = 2'), 'the new tracked line is added in the diff');
   }
   assert.ok(mid.includes(FAILURE_OUTPUT), 'an unresolved failure stays visible');
+  assert.ok(
+    mid.includes(WRITE_COMMAND),
+    'a newer command is in the recent command history',
+  );
 
   // Check 4: the SAME test command now succeeds, which clears the failure and
   // sends the successful output; the old edit is never repeated.
@@ -196,6 +209,10 @@ try {
     assert.equal(typeof check.digest, 'string');
     assert.match(check.digest, /\[tool\] write_file ev-a\.txt done/, 'digest keeps the tool event');
     assert.ok(!check.digest.includes('WORKING TREE DIFF'), 'record digest omits the live diff');
+    assert.ok(
+      !check.digest.includes('RECENT SHELL COMMANDS'),
+      'record digest omits the live command history',
+    );
   }
   assert.deepEqual(checks[0].evidence, {
     changes: 1,
@@ -209,6 +226,7 @@ try {
     failure: true,
     diff: hasGit,
     output: false,
+    commands: 1,
     chars: checks[1].evidence.chars,
   });
   assert.deepEqual(checks[2].evidence, {
@@ -216,6 +234,7 @@ try {
     failure: true,
     diff: hasGit,
     output: false,
+    commands: 2,
     chars: checks[2].evidence.chars,
   });
   assert.deepEqual(checks[3].evidence, {
@@ -223,6 +242,7 @@ try {
     failure: false,
     diff: hasGit,
     output: true,
+    commands: 3,
     chars: checks[3].evidence.chars,
   });
   assert.equal(checks[4].final, true, 'the last check is marked as the completion gate');
@@ -231,6 +251,7 @@ try {
     failure: false,
     diff: hasGit,
     output: true,
+    commands: 3,
     chars: checks[4].evidence.chars,
   });
   assert.ok(

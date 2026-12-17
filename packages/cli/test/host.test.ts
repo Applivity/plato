@@ -867,6 +867,7 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         failure: false,
         diff: true,
         output: false,
+        commands: 1,
         chars: expect.any(Number),
       });
       expect(checks[1]?.['final']).toBe(true);
@@ -875,6 +876,7 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         failure: false,
         diff: true,
         output: false,
+        commands: 1,
         chars: expect.any(Number),
       });
       expect(String(check?.['digest'] ?? '')).not.toContain('WORKING TREE DIFF');

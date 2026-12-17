@@ -54,6 +54,7 @@ import {
   COMPACTED_DIGEST_NOTE,
   COMPLETION_GATE_TIMEOUT_MS,
   EVIDENCE_MAX_CHANGES,
+  EVIDENCE_MAX_COMMANDS,
   changeEvidence,
   commandOutputEvidence,
   evidenceStats,
@@ -9361,7 +9362,9 @@ class ChatHost {
     // D49hf: in-flight checks; the run end waits for them (bounded) so the
     // record and the closing line include the last check.
     const pendingObserverChecks = new Set<Promise<void>>();
-    // D49hi: one final-answer reviewer per started philosopher.
+    // D49hj: live reviewer at each tool-turn boundary, and D49hi: one
+    // final-answer reviewer per started philosopher.
+    const liveReviewers: Array<() => Promise<void>> = [];
     const finalReviewers: Array<(answer: string) => Promise<void>> = [];
     const bounded = async (p: Promise<void>, ms: number): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -9441,15 +9444,14 @@ class ChatHost {
       const digest: DigestEntry[] = [];
       const evidence: {
         changes: string[];
+        commands: string[];
         failure?: string;
         failureCommand?: string;
         output?: string;
       } = {
         changes: [],
+        commands: [],
       };
-      let observing = true;
-      let inflight: Promise<void> | null = null;
-      let inflightIntervened = false;
       let errNotified = false;
       let parseErrNotified = false;
       let cutShortNotified = false;
@@ -9469,12 +9471,18 @@ class ChatHost {
         return '';
       };
       const launchCheck = (finalAnswer?: string): Promise<void> => {
-        // D49hh: snapshot turn-start state before the async working-tree read,
-        // and send only edits made since the previous check.
+        // D49hh: snapshot turn-boundary state before the async working-tree
+        // read, and send only edits made since the previous check.
         const entriesSnapshot = digest.slice();
         const narrationSnapshot = agent.narrationSnapshot();
-        const snapshot: { changes: string[]; failure?: string; output?: string } = {
+        const snapshot: {
+          changes: string[];
+          recentCommands: string[];
+          failure?: string;
+          output?: string;
+        } = {
           changes: [...evidence.changes],
+          recentCommands: [...evidence.commands],
           ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
           ...(evidence.output === undefined ? {} : { output: evidence.output }),
         };
@@ -9500,11 +9508,8 @@ class ChatHost {
           );
           const checkIn = agent.inputTokens;
           const checkOut = agent.outputTokens;
-          const gate = finalAnswer === undefined ? null : new AbortController();
-          const timer =
-            gate === null
-              ? null
-              : setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
+          const gate = new AbortController();
+          const timer = setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
           return agent
             .observe(
               task,
@@ -9512,13 +9517,10 @@ class ChatHost {
               sentEvidence,
               narrationSnapshot,
               finalAnswer,
-              gate?.signal,
+              gate.signal,
             )
             .then((a) => {
-              if (gate?.signal.aborted) return;
-              if (finalAnswer === undefined) {
-                inflightIntervened = a.action !== 'noop';
-              }
+              if (gate.signal.aborted) return;
               bus.emit({
                 type: 'observer-check',
                 runId: this.currentRunId,
@@ -9624,6 +9626,24 @@ class ChatHost {
             }${e.ok === false ? ' (error)' : ''}`,
           });
           if (e.phase === 'done') {
+            const argsForCommand =
+              typeof e.args === 'object' && e.args !== null
+                ? (e.args as Record<string, unknown>)
+                : undefined;
+            // D49hj: keep the last few foreground shell commands in full
+            // bounded form for the live check; never recorded raw.
+            if (e.tool === 'shell' && argsForCommand?.['run_in_background'] !== true) {
+              const command =
+                typeof argsForCommand?.['command'] === 'string'
+                  ? argsForCommand['command'].trim()
+                  : '';
+              if (command.length > 0 && evidence.commands.at(-1) !== command) {
+                evidence.commands.push(command);
+                if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
+                  evidence.commands.shift();
+                }
+              }
+            }
             if (e.ok !== false) {
               const change = changeEvidence(e.tool, e.args);
               if (change !== null) {
@@ -9676,42 +9696,27 @@ class ChatHost {
         } else if (e.type === 'context-compacted') {
           // D49hd: the philosopher learns that Plato's own memory was folded.
           digest.push({ kind: 'note', text: COMPACTED_DIGEST_NOTE });
-        } else if (e.type === 'turn-started' && observing) {
-          if (e.turn > 1 && !agent.exhausted) {
-            observing = false; // one decision at a time; re-armed below
-            inflightIntervened = false;
-            let tracked: Promise<void>;
-            tracked = launchCheck()
-              .catch(() => undefined)
-              .finally(() => {
-                pendingObserverChecks.delete(tracked);
-                if (inflight === tracked) inflight = null;
-                observing = true;
-              });
-            inflight = tracked;
-            pendingObserverChecks.add(tracked);
-          }
         }
       });
 
-      finalReviewers.push(async (answer: string): Promise<void> => {
-        if (agent.exhausted) return;
-        const live = inflight;
-        if (live !== null) {
-          await bounded(live.catch(() => undefined), COMPLETION_GATE_TIMEOUT_MS);
-          if (inflightIntervened) return;
-        }
-        if (agent.exhausted || inflight !== null) return;
-        observing = false;
+      const runTracked = async (finalAnswer?: string): Promise<void> => {
         let tracked: Promise<void>;
-        tracked = launchCheck(answer)
+        tracked = launchCheck(finalAnswer)
           .catch(() => undefined)
           .finally(() => {
             pendingObserverChecks.delete(tracked);
-            observing = true;
           });
         pendingObserverChecks.add(tracked);
         await bounded(tracked, COMPLETION_GATE_TIMEOUT_MS);
+      };
+
+      liveReviewers.push(async () => {
+        if (agent.exhausted) return;
+        await runTracked();
+      });
+      finalReviewers.push(async (answer: string): Promise<void> => {
+        if (agent.exhausted) return;
+        await runTracked(answer);
       });
     }
     // D49bm: the park edges come from the LOOP, not from the click. `pause()`
@@ -10008,6 +10013,19 @@ class ChatHost {
         // continue it. Off by default in core, so a run nobody pauses is
         // unchanged; the terminal sets the same flag (packages/cli/src/host.ts).
         pauseFinalAnswer: true,
+        // D49hj: live review at the turn boundary, awaited before the next
+        // worker turn so guidance is current when it arrives.
+        ...(liveReviewers.length === 0
+          ? {}
+          : {
+              turnReview: async (_completedTurn: number) => {
+                await Promise.all(
+                  liveReviewers.map((review) =>
+                    review().catch(() => undefined),
+                  ),
+                );
+              },
+            }),
         // D49hi: the completion gate. Each philosopher reviews the final answer
         // against the working-tree diff and latest command output before done.
         ...(finalReviewers.length === 0

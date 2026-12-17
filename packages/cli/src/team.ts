@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_INTERVENTIONS,
   DuoConfigError,
   EVIDENCE_MAX_CHANGES,
+  EVIDENCE_MAX_COMMANDS,
   ObserverAgent,
   TeamConfigError,
   changeEvidence,
@@ -270,6 +271,12 @@ export function watchObservers(
 ): {
   settle(maxMs?: number): Promise<void>;
   /**
+   * D49hj: live review at a turn boundary. Called by the loop after a tool
+   * turn and awaited before the next model call, so every decision sees the
+   * current digest and guidance arrives before the worker acts again.
+   */
+  reviewTurn(): Promise<void>;
+  /**
    * D49hi: the completion gate. Runs each philosopher's final check with the
    * coder's final answer, bounded so a slow observer never hangs the run.
    */
@@ -279,6 +286,7 @@ export function watchObservers(
   let pauseStopNotified = false;
   // Checks still in flight; the host settles these before closing the record.
   const pending = new Set<Promise<void>>();
+  const liveReviewers: Array<() => Promise<void>> = [];
   const finalReviewers: Array<(answer: string) => Promise<void>> = [];
   // D49he: the run id for observer-check records, known once the loop starts.
   let currentRunId = '';
@@ -305,15 +313,14 @@ export function watchObservers(
     const digest: DigestEntry[] = [];
     const evidence: {
       changes: string[];
+      commands: string[];
       failure?: string;
       failureCommand?: string;
       output?: string;
     } = {
       changes: [],
+      commands: [],
     };
-    let observing = true;
-    let inflight: Promise<void> | null = null;
-    let inflightIntervened = false;
     let errorNotified = false;
     let parseErrorNotified = false;
     let cutShortNotified = false;
@@ -326,12 +333,18 @@ export function watchObservers(
         hex: handle.hex,
         state: 'thinking',
       });
-      // D49hh: snapshot turn-start state before the async working-tree read,
+      // D49hh: snapshot turn-boundary state before the async working-tree read,
       // and send only edits made since the previous check.
       const entriesSnapshot = digest.slice();
       const narrationSnapshot = handle.agent.narrationSnapshot();
-      const snapshot: { changes: string[]; failure?: string; output?: string } = {
+      const snapshot: {
+        changes: string[];
+        recentCommands: string[];
+        failure?: string;
+        output?: string;
+      } = {
         changes: [...evidence.changes],
+        recentCommands: [...evidence.commands],
         ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
         ...(evidence.output === undefined ? {} : { output: evidence.output }),
       };
@@ -357,11 +370,8 @@ export function watchObservers(
         );
         const checkIn = handle.agent.inputTokens;
         const checkOut = handle.agent.outputTokens;
-        const gate = finalAnswer === undefined ? null : new AbortController();
-        const timer =
-          gate === null
-            ? null
-            : setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
+        const gate = new AbortController();
+        const timer = setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
         return handle.agent
           .observe(
             options.task,
@@ -369,14 +379,11 @@ export function watchObservers(
             sentEvidence,
             narrationSnapshot,
             finalAnswer,
-            gate?.signal,
+            gate.signal,
           )
           .then((action) => {
-            // A timed-out final check never reports or acts on a late reply.
-            if (gate?.signal.aborted) return;
-            if (finalAnswer === undefined) {
-              inflightIntervened = action.action !== 'noop';
-            }
+            // A timed-out check never reports or acts on a late reply.
+            if (gate.signal.aborted) return;
             options.bus.emit({
               type: 'observer-check',
               runId: currentRunId,
@@ -485,7 +492,7 @@ export function watchObservers(
             }
           })
           .finally(() => {
-            if (timer !== null) clearTimeout(timer);
+            clearTimeout(timer);
           });
       };
       return options.workspaceDiff === undefined
@@ -493,6 +500,25 @@ export function watchObservers(
         : options.workspaceDiff()
             .catch(() => undefined)
             .then((diff) => observeWith(diff));
+    };
+
+    const runTracked = async (finalAnswer?: string): Promise<void> => {
+      let tracked: Promise<void>;
+      tracked = launchCheck(finalAnswer)
+        .catch(() => undefined)
+        .finally(() => {
+          pending.delete(tracked);
+          if (handle.agent.exhausted) {
+            hooks.event({
+              type: 'state',
+              name: handle.name,
+              hex: handle.hex,
+              state: 'exhausted',
+            });
+          }
+        });
+      pending.add(tracked);
+      await bounded(tracked, COMPLETION_GATE_TIMEOUT_MS);
     };
 
     options.bus.on((event) => {
@@ -508,6 +534,18 @@ export function watchObservers(
           }`,
         });
         if (event.phase === 'done') {
+          // D49hj: keep the last few foreground shell commands in full bounded
+          // form for the live check; they are context, never recorded raw.
+          if (event.tool === 'shell' && args?.['run_in_background'] !== true) {
+            const command =
+              typeof args?.['command'] === 'string' ? args['command'].trim() : '';
+            if (command.length > 0 && evidence.commands.at(-1) !== command) {
+              evidence.commands.push(command);
+              if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
+                evidence.commands.shift();
+              }
+            }
+          }
           if (event.ok !== false) {
             const change = changeEvidence(event.tool, event.args);
             if (change !== null) {
@@ -555,68 +593,21 @@ export function watchObservers(
       }
       if (event.type === 'context-compacted') {
         digest.push({ kind: 'note', text: COMPACTED_DIGEST_NOTE });
-        return;
       }
-      if (event.type !== 'turn-started' || !observing) {
-        return;
-      }
-      if (event.turn <= 1 || handle.agent.exhausted) {
-        return;
-      }
-
-      observing = false;
-      inflightIntervened = false;
-      let tracked: Promise<void>;
-      tracked = launchCheck()
-        .catch(() => undefined)
-        .finally(() => {
-          pending.delete(tracked);
-          if (inflight === tracked) inflight = null;
-          observing = true;
-          if (handle.agent.exhausted) {
-            hooks.event({
-              type: 'state',
-              name: handle.name,
-              hex: handle.hex,
-              state: 'exhausted',
-            });
-          }
-        });
-      inflight = tracked;
-      pending.add(tracked);
     });
 
-    finalReviewers.push(async (answer: string): Promise<void> => {
+    liveReviewers.push(async () => {
       if (handle.agent.exhausted) return;
-      const live = inflight;
-      if (live !== null) {
-        await bounded(live.catch(() => undefined), COMPLETION_GATE_TIMEOUT_MS);
-        if (inflightIntervened) return;
-      }
-      if (handle.agent.exhausted || inflight !== null) return;
-      observing = false;
-      let tracked: Promise<void>;
-      tracked = launchCheck(answer)
-        .catch(() => undefined)
-        .finally(() => {
-          pending.delete(tracked);
-          observing = true;
-          if (handle.agent.exhausted) {
-            hooks.event({
-              type: 'state',
-              name: handle.name,
-              hex: handle.hex,
-              state: 'exhausted',
-            });
-          }
-        });
-      pending.add(tracked);
-      await bounded(tracked, COMPLETION_GATE_TIMEOUT_MS);
+      await runTracked();
+    });
+    finalReviewers.push(async (answer: string) => {
+      if (handle.agent.exhausted) return;
+      await runTracked(answer);
     });
   }
 
-  // D49hf: wait until the in-flight checks answer (bounded), so the run record
-  // and the closing line include the last check instead of racing it.
+  // D49hf: wait until any abandoned check settles (bounded), so the record and
+  // closing line do not race it.
   return {
     settle(maxMs = 5000): Promise<void> {
       if (pending.size === 0) return Promise.resolve();
@@ -628,6 +619,11 @@ export function watchObservers(
         }
         Promise.all([...pending]).then(done, done);
       });
+    },
+    async reviewTurn(): Promise<void> {
+      await Promise.all(
+        liveReviewers.map((review) => review().catch(() => undefined)),
+      );
     },
     async reviewFinal(answer: string): Promise<void> {
       await Promise.all(

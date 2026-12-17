@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -219,5 +219,94 @@ describe('completion gate (finalAnswerReview)', () => {
     });
     expect(result.reason).toBe('complete');
     expect(result.finalText).toContain('the answer');
+  });
+});
+
+describe('live turn review (turnReview)', () => {
+  it('runs after tool results and injects its guidance into the next worker turn', async () => {
+    const root = tempDir();
+    const controller = new RunController();
+    const provider = recording([
+      toolTurn([{ id: 'c1', name: 'write_file', input: { path: 'a.txt', content: 'body' } }], 'working'),
+      answerTurn('done'),
+    ]);
+    const reviewedTurns: number[] = [];
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus: new AgentBus(),
+      controller,
+      provider,
+      turnReview: async (completedTurn) => {
+        reviewedTurns.push(completedTurn);
+        controller.sendGuidance('check the file you wrote');
+      },
+    });
+    expect(reviewedTurns).toEqual([1]);
+    expect(provider.requests).toHaveLength(2);
+    const second = JSON.stringify(provider.requests[1]!.messages);
+    expect(second).toContain('body'); // tool result already in the transcript
+    expect(second).toContain('[observer guidance] check the file you wrote');
+    expect(result.reason).toBe('complete');
+    expect(result.turns).toBe(2);
+  });
+
+  it('resets the stuck watch when live review delivers guidance', async () => {
+    const root = tempDir();
+    writeFileSync(join(root, 'note.txt'), 'same note\n', 'utf8');
+    const controller = new RunController();
+    const reads = Array.from({ length: 5 }, (_, i) =>
+      toolTurn([{ id: `c${i}`, name: 'read_file', input: { path: 'note.txt' } }]),
+    );
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus: new AgentBus(),
+      controller,
+      provider: recording([...reads, answerTurn('finished')]),
+      turnReview: async () => {
+        controller.sendGuidance('check something else');
+      },
+    });
+    expect(result.reason).toBe('complete');
+    expect(result.turns).toBe(6);
+  });
+
+  it('is not called on the final-answer turn and a callback error never ends the run', async () => {
+    const root = tempDir();
+    let reviews = 0;
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus: new AgentBus(),
+      controller: new RunController(),
+      provider: recording([answerTurn('the answer')]),
+      turnReview: async () => {
+        reviews += 1;
+        throw new Error('live review exploded');
+      },
+    });
+    expect(reviews).toBe(0);
+    expect(result.reason).toBe('complete');
+    expect(result.finalText).toContain('the answer');
+  });
+
+  it('a throwing live review after a tool turn leaves the ordinary run intact', async () => {
+    const root = tempDir();
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus: new AgentBus(),
+      controller: new RunController(),
+      provider: recording([
+        toolTurn([{ id: 'c1', name: 'write_file', input: { path: 'a.txt', content: 'body' } }]),
+        answerTurn('finished'),
+      ]),
+      turnReview: async () => {
+        throw new Error('live review exploded');
+      },
+    });
+    expect(result.reason).toBe('complete');
+    expect(result.finalText).toContain('finished');
   });
 });

@@ -222,7 +222,7 @@ describe('observer actions', () => {
     const events: string[] = [];
     const notices: string[] = [];
     const pauses: string[] = [];
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work', resumable },
       {
@@ -236,16 +236,15 @@ describe('observer actions', () => {
         paused: (text) => pauses.push(text),
       },
     );
-    return { handles, bus, controller, events, notices, pauses };
+    return { handles, bus, controller, events, notices, pauses, watchers };
   }
 
   it('queues guidance for the next turn', async () => {
-    const { bus, controller, events, notices } = await setup({
+    const { controller, events, notices, watchers } = await setup({
       action: 'guidance',
       message: 'check the nulls',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
 
     expect(controller.drainGuidance()).toEqual([
       { text: 'check the nulls', from: 'observer' },
@@ -255,9 +254,8 @@ describe('observer actions', () => {
   });
 
   it('parks the run on pause and resumes it', async () => {
-    const { bus, controller } = await setup({ action: 'pause' });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    const { controller, watchers } = await setup({ action: 'pause' });
+    await watchers.reviewTurn();
 
     const gate = controller.gate();
     const outcome = await Promise.race([
@@ -270,12 +268,11 @@ describe('observer actions', () => {
   });
 
   it('gives the philosopher’s reason to the host, not to the run’s notices', async () => {
-    const { bus, notices, pauses } = await setup({
+    const { notices, pauses, watchers } = await setup({
       action: 'pause',
       message: 'The coder is about to write checkout.js, and price rules live in pricing.js.',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
 
     // The answer only asks for a pause. The host says it when the park lands,
     // so it must not arrive here as a notice while the run may still be busy.
@@ -286,9 +283,8 @@ describe('observer actions', () => {
   });
 
   it('cancels the run', async () => {
-    const { bus, controller, notices } = await setup({ action: 'cancel' });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    const { controller, notices, watchers } = await setup({ action: 'cancel' });
+    await watchers.reviewTurn();
 
     expect(await controller.gate()).toBe(false);
     // No message from the model: the plain line, with no dangling dash.
@@ -296,12 +292,11 @@ describe('observer actions', () => {
   });
 
   it('carries the philosopher’s reason on the cancel notice', async () => {
-    const { bus, notices } = await setup({
+    const { notices, watchers } = await setup({
       action: 'cancel',
       message: 'The schema change would drop the audit trail...',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
 
     // The sentence arrives as written, and its own trailing punctuation is
     // replaced by the one full stop the line ends on — never both.
@@ -311,9 +306,8 @@ describe('observer actions', () => {
   });
 
   it('stops instead of parking when the host cannot resume', async () => {
-    const { bus, controller, notices } = await setup({ action: 'pause' }, 5, false);
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    const { controller, notices, watchers } = await setup({ action: 'pause' }, 5, false);
+    await watchers.reviewTurn();
 
     const outcome = await Promise.race([
       controller.gate().then((ok) => (ok ? 'resumed' : 'stopped')),
@@ -325,13 +319,12 @@ describe('observer actions', () => {
   });
 
   it('lets one philosopher intervene up to its own limit, not a shared five', async () => {
-    const { bus, controller, handles } = await setup(
+    const { controller, handles, watchers } = await setup(
       { action: 'guidance', message: 'again' },
       99,
     );
-    for (let turn = 2; turn <= 8; turn += 1) {
-      bus.emit({ type: 'turn-started', runId: 'r', turn });
-      await delay(10);
+    for (let n = 0; n < 7; n += 1) {
+      await watchers.reviewTurn();
     }
 
     expect(handles[0]?.agent.checks).toBe(7);
@@ -371,7 +364,7 @@ describe('observer actions', () => {
     const bus = new AgentBus();
     const controller = new RunController();
     const notices: string[] = [];
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work' },
       {
@@ -380,9 +373,8 @@ describe('observer actions', () => {
         paused: () => undefined,
       },
     );
-    for (let turn = 2; turn <= 7; turn += 1) {
-      bus.emit({ type: 'turn-started', runId: 'r', turn });
-      await delay(10);
+    for (let n = 0; n < 6; n += 1) {
+      await watchers.reviewTurn();
     }
 
     expect(handles.map((handle) => handle.agent.checks)).toEqual([2, 2]);
@@ -392,9 +384,8 @@ describe('observer actions', () => {
   });
 
   it('summarises checks and interventions for the closing line', async () => {
-    const { bus, handles } = await setup({ action: 'guidance', message: 'x' });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    const { handles, watchers } = await setup({ action: 'guidance', message: 'x' });
+    await watchers.reviewTurn();
 
     expect(observerSummary(handles)).toContain('observer 1 check · 1 intervention');
   });
@@ -450,7 +441,7 @@ describe('philosopher context (D49hd)', () => {
     bus.on((event) => {
       if (event.type === 'observer-check') checks.push(event);
     });
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work' },
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
@@ -480,8 +471,7 @@ describe('philosopher context (D49hd)', () => {
       summaryTokens: 300,
       keptMessages: 3,
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
     return { seen, checks };
   }
 
@@ -538,7 +528,7 @@ describe('philosopher context (D49hd)', () => {
     bus.on((event) => {
       if (event.type === 'observer-check') checks.push(event);
     });
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work' },
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
@@ -567,8 +557,7 @@ describe('philosopher context (D49hd)', () => {
       args: { command: 'python3 -m unittest' },
       output: 'AssertionError: FAILURE_LINE',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
 
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('FILE CHANGES SINCE YOUR LAST CHECK (truncated):');
@@ -583,6 +572,7 @@ describe('philosopher context (D49hd)', () => {
       failure: true,
       diff: false,
       output: false,
+      commands: 1,
       chars: expect.any(Number),
     });
   });
@@ -621,7 +611,7 @@ describe('philosopher context (D49hd)', () => {
       '- CODE_LINE = 0',
       '+ CODE_LINE = 1',
     ].join('\n');
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       {
         bus,
@@ -672,8 +662,7 @@ describe('philosopher context (D49hd)', () => {
       args: { command: 'pytest -q' },
       output: '2 passed in 0.1s',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(20);
+    await watchers.reviewTurn();
 
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
@@ -695,6 +684,7 @@ describe('philosopher context (D49hd)', () => {
       failure: false,
       diff: true,
       output: true,
+      commands: 1,
       chars: expect.any(Number),
     });
   });
@@ -745,7 +735,7 @@ describe('philosopher context (D49hd)', () => {
       if (event.type === 'observer-check') checks.push(event);
     });
     const notes: string[] = [];
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       {
         bus,
@@ -783,8 +773,7 @@ describe('philosopher context (D49hd)', () => {
       args: { command: 'pytest -q' },
       output: 'FIRST_TEST_OUTPUT',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(20);
+    await watchers.reviewTurn();
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('FIRST_TOOL_EDIT = 1');
     expect(seen[0]).toContain('FIRST_TEST_OUTPUT');
@@ -803,8 +792,7 @@ describe('philosopher context (D49hd)', () => {
       ok: true,
       args: { path: 'second_test.py', content: 'SECOND_TOOL_EDIT = 1\n' },
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
-    await delay(20);
+    await watchers.reviewTurn();
     expect(seen).toHaveLength(2);
     expect(seen[1]).toContain('YOUR PREVIOUS GUIDANCE: Run the tests before reporting done.');
     expect(seen[1]).toContain('+ SECOND');
@@ -847,7 +835,7 @@ describe('philosopher context (D49hd)', () => {
       text: 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n- old\n+ new\n…',
       truncated: true,
     };
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work', workspaceDiff: async () => diff },
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
@@ -867,8 +855,7 @@ describe('philosopher context (D49hd)', () => {
       ok: true,
       args: { path: 'a.py', content: 'TRUNCATED_EDIT = 1\n' },
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
     expect(seen[0]).toContain(
@@ -884,8 +871,7 @@ describe('philosopher context (D49hd)', () => {
     });
 
     diff = { text: '', truncated: false };
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen).toHaveLength(2);
     expect(seen[1]).toContain('WORKING TREE DIFF: no tracked changes.');
     expect(seen[1]).not.toContain('WORKING TREE DIFF (actual files');
@@ -919,7 +905,7 @@ describe('philosopher context (D49hd)', () => {
     bus.on((event) => {
       if (event.type === 'observer-check') checks.push(event);
     });
-    watchObservers(
+    const watchers = watchObservers(
       handles,
       { bus, controller, task: 'do the work' },
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
@@ -943,8 +929,7 @@ describe('philosopher context (D49hd)', () => {
       });
 
     shell(true, 'FIRST_PASS');
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen[0]).toContain('LAST COMMAND OUTPUT (truncated):');
     expect(seen[0]).toContain('shell pytest -q succeeded:\nFIRST_PASS');
 
@@ -952,8 +937,7 @@ describe('philosopher context (D49hd)', () => {
     // command is not a result and must not clear the failure.
     shell(false, 'SECOND_FAIL');
     shell(true, 'started shell 1 (pid 10)', { run_in_background: true });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 3 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen[1]).toContain('LAST FAILED TOOL OUTPUT (truncated):');
     expect(seen[1]).toContain('SECOND_FAIL');
     expect(seen[1]).not.toContain('FIRST_PASS');
@@ -970,19 +954,85 @@ describe('philosopher context (D49hd)', () => {
       args: { id: '1' },
       output: 'shell 1 (exited 1)\nBG_FAILED',
     });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 4 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen[2]).toContain('LAST COMMAND OUTPUT (truncated):');
     expect(seen[2]).toContain('bash_output: shell 1 (exited 1)\nBG_FAILED');
     expect(seen[2]).toContain('SECOND_FAIL');
 
     // The same command passing in the foreground resolves the failure.
     shell(true, 'THIRD_PASS');
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 5 });
-    await delay(30);
+    await watchers.reviewTurn();
     expect(seen[3]).toContain('shell pytest -q succeeded:\nTHIRD_PASS');
     expect(seen[3]).not.toContain('SECOND_FAIL');
     expect(checks[3]?.evidence).toMatchObject({ failure: false, output: true });
+  });
+
+  it('sends recent shell command history in full with a tree-state note and safe markers (D49hj)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({ type: 'run-started', runId: 'r', task: 'do the work', model: 'stub:test-model', mode: 'auto' });
+    const stash = 'git stash push -q -- a.py; python -m pytest -q; git stash pop -q';
+    const long = 'python -m pytest tests/test_a.py -k "' + 'flag_'.repeat(120) + '" --maxfail=1';
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: stash },
+      output: 'STASH_OUTPUT',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: long },
+      output: '2 passed',
+    });
+    await watchers.reviewTurn();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('RECENT SHELL COMMANDS (most recent last, truncated):');
+    expect(seen[0]).toContain(stash);
+    expect(seen[0]).toContain('NOTE: this command uses git stash;');
+    expect(seen[0]).toContain('flag_');
+    expect(seen[0]).toContain('--maxfail=1');
+    expect(checks[0]?.digest).not.toContain('RECENT SHELL COMMANDS');
+    expect(checks[0]?.evidence).toMatchObject({
+      commands: 2,
+      commandContext: 'stash',
+      commandTruncated: true,
+    });
   });
 
   it('settles an in-flight check before the run closes, and reports its tokens', async () => {
@@ -1022,7 +1072,7 @@ describe('philosopher context (D49hd)', () => {
       { event: () => undefined, notice: () => undefined, paused: () => undefined },
     );
     bus.emit({ type: 'run-started', runId: 'r', task: 'do the work', model: 'stub:test-model', mode: 'auto' });
-    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    const review = watchers.reviewTurn();
     let settled = false;
     const waiting = watchers.settle(1000).then(() => {
       settled = true;
@@ -1035,6 +1085,7 @@ describe('philosopher context (D49hd)', () => {
       stopReason: 'stop',
     });
     await waiting;
+    await review;
     expect(settled).toBe(true);
     expect(checks).toHaveLength(1);
     expect(observerSummary(handles)).toContain('7 tok');
@@ -1148,7 +1199,7 @@ describe('completion gate (reviewFinal)', () => {
 
   it('does not run a final check after the philosopher has spent its budget', async () => {
     let calls = 0;
-    const { bus, handles, events, watchers } = await setupObserver(
+    const { handles, events, watchers } = await setupObserver(
       () => ({
         id: 'openai',
         async completeTurn() {
@@ -1162,21 +1213,20 @@ describe('completion gate (reviewFinal)', () => {
       }),
       1,
     );
-    bus.emit({ type: 'turn-started', runId: 'r1', turn: 2 });
-    await delay(10);
+    await watchers.reviewTurn();
     expect(handles[0]?.agent.exhausted).toBe(true);
     await watchers.reviewFinal('done');
     expect(calls).toBe(1);
     expect(events.filter((e) => e.type === 'observer-check')).toHaveLength(1);
   });
 
-  it('skips the final check when the in-flight live check already intervened', async () => {
+  it('reviewTurn awaits the live check before returning its guidance', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     let calls = 0;
-    const { bus, controller, events, watchers } = await setupObserver(() => ({
+    const { controller, events, watchers } = await setupObserver(() => ({
       id: 'openai',
       async completeTurn() {
         calls += 1;
@@ -1190,11 +1240,16 @@ describe('completion gate (reviewFinal)', () => {
         };
       },
     }));
-    bus.emit({ type: 'turn-started', runId: 'r1', turn: 2 });
-    const review = watchers.reviewFinal('final answer');
+    let done = false;
+    const review = watchers.reviewTurn().then(() => {
+      done = true;
+    });
+    await delay(10);
+    expect(calls).toBe(1);
+    expect(done).toBe(false);
     release();
     await review;
-    expect(calls).toBe(1);
+    expect(done).toBe(true);
     const checks = events.filter((e) => e.type === 'observer-check');
     expect(checks).toHaveLength(1);
     expect(checks[0]).not.toHaveProperty('final');

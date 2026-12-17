@@ -69,6 +69,12 @@ export interface ObserverEvidence {
   diffTruncated?: boolean;
   /** D49hh: the tail of the latest shell output, or a background read. */
   output?: string;
+  /**
+   * D49hj: the last few foreground shell commands (full bounded text), so a
+   * compound patch-and-check command older than the latest evidence is still
+   * visible to the observer. Never written to the run record.
+   */
+  recentCommands?: string[];
 }
 
 export interface ObserverEvidenceStats {
@@ -77,6 +83,10 @@ export interface ObserverEvidenceStats {
   diff: boolean;
   output: boolean;
   chars: number;
+  /** D49hj: safe audit markers for recent shell-command context. */
+  commands?: number;
+  commandContext?: CommandContextKind;
+  commandTruncated?: boolean;
 }
 
 /** Keep the four most recent changes; each is bounded to about 900 chars. */
@@ -87,6 +97,10 @@ export const EVIDENCE_DIFF_MAX_CHARS = 1800;
 export const EVIDENCE_OUTPUT_MAX_CHARS = 1200;
 /** Full shell command kept in evidence headers, head+tail if longer. */
 export const EVIDENCE_COMMAND_MAX_CHARS = 600;
+/** How many recent foreground shell commands reach one check. */
+export const EVIDENCE_MAX_COMMANDS = 3;
+/** Most guidance text kept from one observer reply; clipped at a boundary. */
+export const GUIDANCE_MESSAGE_MAX_CHARS = 500;
 /** The final answer shown to a completion-gate check, head+tail if longer. */
 export const EVIDENCE_FINAL_ANSWER_MAX_CHARS = 3000;
 export const GUIDANCE_DIGEST_MAX_CHARS = 400;
@@ -123,16 +137,30 @@ function evidenceTarget(args: unknown): string {
   return '';
 }
 
+export type CommandContextKind = 'stash' | 'other' | 'both';
+
+/** Classifies a command that may read or change a different tree state. */
+export function commandContextKind(command: string): CommandContextKind | null {
+  const stash = /\bgit\s+(?:-[^\s]+\s+)*stash(?!\s+(?:list|show)\b)/i.test(command);
+  const other = /\bgit\s+(?:-[^\s]+\s+)*(?:checkout|restore|archive)\b/i.test(command);
+  if (!stash && !other) return null;
+  return stash && other ? 'both' : stash ? 'stash' : 'other';
+}
+
 /**
  * D49hi: a command that may read or change a different tree state makes its
  * output a misleading answer to "what does the current working tree do now".
  * The observer gets a plain warning rather than having to parse the command.
  */
 export function commandContextNote(command: string): string | null {
-  const stash = /\bgit\s+(?:-[^\s]+\s+)*stash(?!\s+(?:list|show)\b)/i.test(command);
-  const other = /\bgit\s+(?:-[^\s]+\s+)*(?:checkout|restore|archive)\b/i.test(command);
-  if (!stash && !other) return null;
-  const which = stash && other ? 'git stash/checkout/restore/archive' : stash ? 'git stash' : 'git checkout/restore/archive';
+  const kind = commandContextKind(command);
+  if (kind === null) return null;
+  const which =
+    kind === 'both'
+      ? 'git stash/checkout/restore/archive'
+      : kind === 'stash'
+        ? 'git stash'
+        : 'git checkout/restore/archive';
   return (
     `NOTE: this command uses ${which}; its output may come from a stashed, ` +
     'saved, or different tree state, not the current working tree.'
@@ -477,25 +505,45 @@ export function evidenceStats(
   const failure = evidence.failure?.trim() ?? '';
   // `diff` is '' for a clean tree, which still has no diff characters sent.
   const output = evidence.output?.trim() ?? '';
+  const commands = (evidence.recentCommands ?? [])
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
   if (
     changes.length === 0 &&
     failure.length === 0 &&
     diff.length === 0 &&
-    output.length === 0
+    output.length === 0 &&
+    commands.length === 0
   ) {
     return undefined;
   }
+  const shownCommands = commands.map((c) => clipMiddle(c, EVIDENCE_COMMAND_MAX_CHARS));
   const chars =
     changes.reduce((sum, c) => sum + c.length, 0) +
     failure.length +
     diff.length +
-    output.length;
+    output.length +
+    shownCommands.reduce((sum, c) => sum + c.length, 0);
+  const kinds = commands
+    .map(commandContextKind)
+    .filter((k): k is CommandContextKind => k !== null);
+  const commandContext: CommandContextKind | undefined =
+    kinds.length === 0
+      ? undefined
+      : kinds.includes('both') || (kinds.includes('stash') && kinds.includes('other'))
+        ? 'both'
+        : kinds[0];
   return {
     changes: changes.length,
     failure: failure.length > 0,
     diff: diff.length > 0,
     output: output.length > 0,
     chars,
+    ...(shownCommands.length === 0 ? {} : { commands: shownCommands.length }),
+    ...(commandContext === undefined ? {} : { commandContext }),
+    ...(commands.some((c) => c.length > EVIDENCE_COMMAND_MAX_CHARS)
+      ? { commandTruncated: true }
+      : {}),
   };
 }
 
@@ -515,6 +563,33 @@ function userFacing(text: string | undefined): string | undefined {
     return undefined;
   }
   return one.length > 240 ? `${one.slice(0, 239)}…` : one;
+}
+
+/** Clips one guidance reply without cutting a word or short sentence in half. */
+function clipGuidanceMessage(text: string): string {
+  if (text.length <= GUIDANCE_MESSAGE_MAX_CHARS) return text;
+  const limit = GUIDANCE_MESSAGE_MAX_CHARS - 1;
+  const cut = text.slice(0, limit);
+  const sentenceEnd = Math.max(
+    cut.lastIndexOf('. '),
+    cut.lastIndexOf('! '),
+    cut.lastIndexOf('? '),
+    cut.lastIndexOf('.\n'),
+    cut.lastIndexOf('!\n'),
+    cut.lastIndexOf('?\n'),
+  );
+  let end: number;
+  if (sentenceEnd >= Math.floor(limit * 0.5)) {
+    end = sentenceEnd + 1;
+  } else {
+    const lastSpace = Math.max(
+      cut.lastIndexOf(' '),
+      cut.lastIndexOf('\n'),
+      cut.lastIndexOf('\t'),
+    );
+    end = lastSpace > 0 ? lastSpace : limit;
+  }
+  return `${text.slice(0, end).replace(/\s+$/, '')}…`;
 }
 
 const SYSTEM =
@@ -633,6 +708,17 @@ export class ObserverAgent {
       );
       for (const change of shown.changes) {
         lines.push(change);
+      }
+    }
+    const recent = (evidence?.recentCommands ?? [])
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0);
+    if (recent.length > 0) {
+      lines.push('RECENT SHELL COMMANDS (most recent last, truncated):');
+      for (let i = 0; i < recent.length; i++) {
+        const shown = clipMiddle(recent[i]!, EVIDENCE_COMMAND_MAX_CHARS);
+        const note = commandContextNote(recent[i]!);
+        lines.push(`${i + 1}. ${shown}${note === null ? '' : ` ${note}`}`);
       }
     }
     const failure = evidence?.failure?.trim() ?? '';
@@ -786,7 +872,9 @@ export class ObserverAgent {
         message?: unknown;
       };
       const msg =
-        typeof obj.message === 'string' ? obj.message.slice(0, 500) : undefined;
+        typeof obj.message === 'string'
+          ? clipGuidanceMessage(obj.message)
+          : undefined;
       switch (obj.action) {
         case 'noop':
           return { action: 'noop' };

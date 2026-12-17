@@ -349,7 +349,20 @@ const server = createServer(async (req, res) => {
         ? observerSteps[observerCursor]
         : { action: 'noop' };
     observerCursor += 1;
-    const text = typeof step === 'string' ? step : JSON.stringify(step);
+    // D49hj: an observer step may be held like a worker step, so a test can
+    // cancel while the turn-boundary review is still waiting for its answer.
+    const observerWait =
+      step !== null && typeof step === 'object' ? Number(step.delayMs) || 0 : 0;
+    if (observerWait > 0) {
+      await new Promise((r) => setTimeout(r, observerWait));
+      if (res.writableEnded || res.destroyed) return;
+    }
+    let action = step;
+    if (step !== null && typeof step === 'object' && 'delayMs' in step) {
+      const { delayMs: _delayMs, ...rest } = step;
+      action = rest;
+    }
+    const text = typeof action === 'string' ? action : JSON.stringify(action);
     if (body.stream === true) return textFrames(res, text, 'stop');
     return json(res, 200, {
       choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],

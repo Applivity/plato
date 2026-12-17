@@ -672,6 +672,11 @@ export async function executeTask(
       // D49bm (terminal): Esc pauses even while the closing answer streams, so
       // the run parks before that answer lands and Enter can continue it.
       pauseFinalAnswer: true,
+      // D49hj: live review at the turn boundary, awaited before the next
+      // worker turn so guidance is current when it arrives.
+      ...(handles.length === 0
+        ? {}
+        : { turnReview: (_completedTurn: number) => watchers.reviewTurn() }),
       // D49hi: the completion gate. Each philosopher reviews the final answer
       // against the working-tree diff and latest command output before done.
       ...(handles.length === 0

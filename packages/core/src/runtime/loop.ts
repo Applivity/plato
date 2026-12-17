@@ -598,6 +598,14 @@ export interface LoopOptions {
    */
   pauseFinalAnswer?: boolean;
   /**
+   * D49hj: live philosopher review at a safe point. Called after a tool turn's
+   * results are appended and before the next model turn is requested. The host
+   * awaits its live checks here (bounded), so guidance is based on the current
+   * digest and arrives before the worker's next action. A callback error never
+   * ends the run; pause and cancel are honoured at the next gate.
+   */
+  turnReview?: (completedTurn: number) => Promise<void>;
+  /**
    * D49hi: the completion gate. Called once for a non-empty, non-truncated
    * final answer after it is committed and shown, before the run is reported
    * complete. The host runs each philosopher's final check here (with the
@@ -1757,6 +1765,10 @@ async function runLoop(
     // loop only reaches here with a user turn last unless the run is ending.
     const turnGuidance = ctrl.drainGuidance();
     if (turnGuidance.length > 0) {
+      // D49hj: guidance from the turn-boundary review is drained here rather
+      // than inside the tool call, so it must reset the repetition watch here
+      // too — new direction earns the model a fresh chance.
+      stuck.reset();
       const blocks = turnGuidance.map(guidanceBlock);
       const last = messages[messages.length - 1];
       if (last?.role === 'user') {
@@ -2244,6 +2256,17 @@ async function runLoop(
       userContent.push({ type: 'text', text: n });
     }
     messages.push({ role: 'user', content: userContent });
+    // D49hj: live review now runs here, after the tool results are in the
+    // transcript and before the next worker turn. The old turn-started launch
+    // ran concurrently with the worker, so a fast turn could make guidance
+    // stale before it arrived (two of the four mixed messages in the gate run).
+    if (opts.turnReview !== undefined) {
+      try {
+        await opts.turnReview(turn);
+      } catch {
+        // A review failure never ends or alters the run.
+      }
+    }
   }
 
   if (capNote) {

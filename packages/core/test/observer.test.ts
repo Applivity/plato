@@ -745,3 +745,66 @@ describe('observer command context and completion gate (D49hi)', () => {
     expect(o.lastError).toBeNull();
   });
 });
+
+describe('recent command history and guidance clipping (D49hj)', () => {
+  it('shows recent shell commands in full bounded form with tree-state notes', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const first = 'python - <<\'E\' p="sympy/polys/densetools.py"; /tmp/t.py';
+    const second = 'git stash push -q; python -m pytest tests/test_a.py; git stash pop -q';
+    const d = o.digest('t', [], { changes: [], recentCommands: [first, second] });
+    expect(d).toContain('RECENT SHELL COMMANDS (most recent last, truncated):');
+    expect(d).toContain(`1. ${first}`);
+    expect(d).toContain(`2. ${second} NOTE: this command uses git stash;`);
+  });
+
+  it('bounds each recent command head and tail and reports safe audit markers', () => {
+    const long = 'git stash push -q -- a.py; echo ' + 'a'.repeat(EVIDENCE_COMMAND_MAX_CHARS + 100) + ' --tail-flag';
+    const stats = evidenceStats({
+      changes: [],
+      recentCommands: [long, 'git checkout -- a.py'],
+    });
+    expect(stats).toMatchObject({
+      commands: 2,
+      commandContext: 'both',
+      commandTruncated: true,
+    });
+    const d = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS).digest(
+      't',
+      [],
+      { changes: [], recentCommands: [long] },
+    );
+    expect(d).toContain('echo ');
+    expect(d).toContain('--tail-flag');
+    expect(d).toContain('…');
+  });
+
+  it('clips a long guidance reply at a sentence then word boundary, never mid-word', async () => {
+    const sentences = 'Check the failing test before you report completion. '.repeat(20);
+    const o = new ObserverAgent(
+      fakeProvider(JSON.stringify({ action: 'guidance', message: sentences })),
+      OPTS,
+    );
+    const a = await o.observe('t', []);
+    const message = a.action === 'guidance' ? a.message : '';
+    expect(message.length).toBeLessThanOrEqual(500);
+    expect(message.endsWith('…')).toBe(true);
+    expect(message.slice(0, -1).trimEnd().endsWith('completion.')).toBe(true);
+
+    const words = 'alpha beta gamma delta '.repeat(60);
+    const o2 = new ObserverAgent(
+      fakeProvider(JSON.stringify({ action: 'guidance', message: words })),
+      OPTS,
+    );
+    const b = await o2.observe('t', []);
+    const message2 = b.action === 'guidance' ? b.message : '';
+    expect(message2.length).toBeLessThanOrEqual(500);
+    expect(message2.endsWith('…')).toBe(true);
+    expect(
+      message2
+        .slice(0, -1)
+        .trimEnd()
+        .split(/\s+/)
+        .every((word) => ['alpha', 'beta', 'gamma', 'delta'].includes(word)),
+    ).toBe(true);
+  });
+});

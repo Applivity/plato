@@ -1138,7 +1138,7 @@ describe('Duo', () => {
     ).toBe(true);
   });
 
-  it('says the philosopher paused only once the run really parks', async () => {
+  it('parks before the next worker turn when the philosopher pauses', async () => {
     const root = tempDir('plato-cli-session-root-');
     writeFileSync(join(root, 'a.txt'), 'hello');
     const env = environment();
@@ -1155,23 +1155,14 @@ describe('Duo', () => {
         '  maxInterventions: 3',
       ].join('\n'),
     );
-    let turn = 0;
-    let releaseTurn = (): void => {};
-    const held = new Promise<void>((resolve) => {
-      releaseTurn = resolve;
-    });
+    let turns = 0;
     const worker: ChatProvider = {
       id: 'openai',
       async completeTurn(): Promise<TurnResponse> {
-        turn += 1;
-        // Turn two is in flight while the philosopher answers, and the pause
-        // cannot land until the run next reaches a safe point.
-        if (turn === 2) {
-          await held;
-        }
+        turns += 1;
         return {
           content: [
-            { type: 'tool_use', id: `call-${turn}`, name: 'read_file', input: { path: 'a.txt' } },
+            { type: 'tool_use', id: `call-${turns}`, name: 'read_file', input: { path: 'a.txt' } },
           ],
           usage: { inputTokens: 10, outputTokens: 5 },
           stopReason: 'tool_use',
@@ -1203,20 +1194,11 @@ describe('Duo', () => {
     });
 
     const run = active.submit('read the file');
-    // The philosopher has answered, but the run is still working: nothing is
-    // parked yet, so saying "paused" here would be a claim that is not true.
-    await waitUntil(
-      () => active.getSnapshot().observers.some((entry) => entry.last === 'paused the run'),
-      'the philosopher to answer',
-    );
-    expect(
-      active
-        .getSnapshot()
-        .rows.filter((row) => row.text.includes('paused the run')),
-    ).toEqual([]);
-
-    releaseTurn();
+    // The live check runs at the turn boundary and is awaited: the pause lands
+    // before the worker's next turn is requested, and the notice is spoken
+    // only once the run has really parked.
     await waitUntil(() => active.getSnapshot().pause === 'parked', 'the run to park');
+    expect(turns).toBe(1);
     const lines = active
       .getSnapshot()
       .rows.filter((row) => row.text.includes('paused the run'));
@@ -1227,7 +1209,7 @@ describe('Duo', () => {
     await run;
   });
 
-  it('says nothing for a pause that is cancelled before the run parks', async () => {
+  it('says nothing for a pause that arrives after the run was cancelled', async () => {
     const root = tempDir('plato-cli-session-root-');
     writeFileSync(join(root, 'a.txt'), 'hello');
     const env = environment();
@@ -1244,21 +1226,17 @@ describe('Duo', () => {
         '  maxInterventions: 3',
       ].join('\n'),
     );
-    let turn = 0;
-    let releaseTurn = (): void => {};
-    const held = new Promise<void>((resolve) => {
-      releaseTurn = resolve;
+    let releaseObserver = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseObserver = resolve;
     });
+    let observerStarted = false;
     const worker: ChatProvider = {
       id: 'openai',
       async completeTurn(): Promise<TurnResponse> {
-        turn += 1;
-        if (turn === 2) {
-          await held;
-        }
         return {
           content: [
-            { type: 'tool_use', id: `call-${turn}`, name: 'read_file', input: { path: 'a.txt' } },
+            { type: 'tool_use', id: 'call-1', name: 'read_file', input: { path: 'a.txt' } },
           ],
           usage: { inputTokens: 10, outputTokens: 5 },
           stopReason: 'tool_use',
@@ -1268,6 +1246,8 @@ describe('Duo', () => {
     const observer: ChatProvider = {
       id: 'openai',
       async completeTurn(): Promise<TurnResponse> {
+        observerStarted = true;
+        await gate;
         return {
           content: [
             { type: 'text', text: '{"action":"pause","message":"price rules live in pricing.js."}' },
@@ -1287,14 +1267,11 @@ describe('Duo', () => {
     });
 
     const run = active.submit('read the file');
-    await waitUntil(
-      () => active.getSnapshot().observers.some((entry) => entry.last === 'paused the run'),
-      'the philosopher to answer',
-    );
-    // Stop before the run reaches a safe point: the request never becomes a
+    await waitUntil(() => observerStarted, 'the philosopher check to start');
+    // Cancel before the philosopher answers: its late pause never becomes a
     // park, so the run must not claim that a philosopher paused it.
     active.cancel();
-    releaseTurn();
+    releaseObserver();
     await run;
 
     expect(

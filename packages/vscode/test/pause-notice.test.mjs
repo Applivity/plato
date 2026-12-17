@@ -55,13 +55,12 @@ try {
   writeDuo();
   const host = await startHost();
 
-  // The second turn's model call is held for two seconds. The observer is
-  // consulted when that turn starts, so its answer lands while the run is
-  // unmistakably still working — and the run cannot park until the model
-  // replies. A line posted at the answer is therefore drawn about two seconds
-  // before the park; a line posted at the park is drawn with it.
+  // The observer is consulted and awaited at the turn boundary after the first
+  // tool turn. Its pause answer therefore lands at a safe point, and the line
+  // is held until the park speaks it. The timing check below still witnesses
+  // that the line is drawn with the park, not earlier.
   await setScript(
-    [read(), read(2_000), read(), { text: 'Resumed and done.' }],
+    [read(), read(), read(), { text: 'Resumed and done.' }],
     [{ action: 'pause', message: PAUSE_REASON }],
   );
 
@@ -184,16 +183,23 @@ try {
   );
 
   // A run stopped before it parks never speaks the held line: the request ran
-  // out of run. The observer answers pause while the second turn's model call
-  // is held, and Stop lands before that call returns, so the run ends cancelled
-  // with no park to speak at.
+  // out of run. The observer is consulted at the first turn boundary and held
+  // for 600ms; Stop lands while that live review is still waiting, so the run
+  // ends cancelled with no park to speak at.
   await setScript(
-    [read(), read(1_000), { text: 'Never reached.' }],
-    [{ action: 'pause', message: PAUSE_REASON }],
+    [read(), { text: 'Never reached.' }],
+    [{ action: 'pause', message: PAUSE_REASON, delayMs: 600 }],
   );
   const mark2 = posts.length;
   host.receive({ type: 'ask', text: 'Read note.txt and let me stop it.' });
-  await new Promise((r) => setTimeout(r, 250));
+  let observerStarted = false;
+  const observerDeadline = Date.now() + 5_000;
+  while (!observerStarted && Date.now() < observerDeadline) {
+    const current = await readStubLog();
+    observerStarted = current.log.some((entry) => entry.consumedStep === 'observer');
+    if (!observerStarted) await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(observerStarted, 'the philosopher check started before Stop');
   host.receive({ type: 'cancel' });
   const stopped = await waitPost(
     (m) => m.type === 'done' || m.type === 'error',

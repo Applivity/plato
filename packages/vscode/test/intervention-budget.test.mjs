@@ -10,12 +10,12 @@
  * Two witnesses, each of which fails on the shared-cap build:
  *
  *   1. ONE philosopher with a budget of 99, guidance on every turn, seven
- *      turns → seven guidance notices, seven interventions, and a check on the
- *      closing turn (the scripted philosopher has nothing left to say there).
- *      The run is not stopped by any count: the shared cap used to stop it at
- *      five. The closing check is real — a guidance answer at the final-answer
- *      gate earns the run another turn, so the philosopher is consulted once
- *      more before the run can end.
+ *      turns → seven guidance notices, seven interventions, and one final
+ *      check at the completion gate (the scripted philosopher has nothing
+ *      left to say there). The run is not stopped by any count: the shared
+ *      cap used to stop it at five. Live checks now run at the turn boundary
+ *      before the next worker turn, so the seventh guidance is already in the
+ *      final-answer request instead of racing it.
  *   2. TWO philosophers with a budget of two each, guidance on every turn →
  *      each exactly two checks and two guidance notices, four in total. On
  *      the shared cap the pair takes a third turn together (six), because
@@ -121,7 +121,7 @@ try {
     assert.equal(done.type, 'done', JSON.stringify(done));
     assert.equal(
       done.text?.obs,
-      'observer 9 checks · 7 interventions · 180 tok',
+      'observer 8 checks · 7 interventions · 160 tok',
       'the philosopher is consulted on every turn and at the completion gate',
     );
     assert.deepEqual(
@@ -131,8 +131,8 @@ try {
     );
     assert.equal(
       await observerCalls(logFrom),
-      9,
-      'the model was asked nine times, not five; the last is the completion-gate no-op',
+      8,
+      'the model was asked eight times, not five; the last is the completion-gate no-op',
     );
     await host.panel().disposeAsync();
   }

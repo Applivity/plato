@@ -240,6 +240,10 @@ export type AgentEvent =
         diff: boolean;
         output: boolean;
         chars: number;
+        /** D49hj: safe counts/markers for recent shell-command context. */
+        commands?: number;
+        commandContext?: 'stash' | 'other' | 'both';
+        commandTruncated?: boolean;
       };
     }
   | {
