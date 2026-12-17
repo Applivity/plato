@@ -11699,3 +11699,82 @@ access and without writing raw code or output to the run record.
 - **Not changed on purpose:** philosophers still do not read the workspace;
   evidence is derived only from tool calls already in the run. Versions stay
   0.31.60 / 0.5.41 / 0.5.25 because the round is unpublished.
+
+**D49hh — observer evidence made truthful: real line diffs, the working-tree diff since run start, command output, per-check edits and previous guidance (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-17).**
+
+Re-reading the SWE-bench pilot records showed the D49hg evidence input was blind
+and sometimes misleading. Edit evidence reached only 37 of 143 checks because
+workers edit through `shell` and only edit-tool arguments were read. The
+`apply_diff` format printed the whole search block then the whole replace
+block, so unchanged context looked removed and re-added: 11 of 39 nudges were
+false alarms about a moved line (requests Academy) or a corrupted docstring
+(pylint Academy), repeated on consecutive turns because the same last edit
+stayed in the buffer and a stateless check never saw its own previous answer.
+The observer also never saw a successful test run, and a stale failure or
+success could sit beside newer evidence.
+
+- **True line diff.** `changeEvidence` now runs `lineDiff` on each search /
+  replace block: common prefix and suffix are trimmed, a bounded LCS
+  (120,000-cell cap; a larger replacement shows the head of both sides plus
+  counts) finds changed lines, up to two context lines are kept, and hunks are
+  separated by `@@`. Unchanged lines are never presented as removed. The
+  900-character edit bound is unchanged.
+- **Working-tree diff since run start.** New core `runtime/workspace-diff.ts`
+  exports `isGitWorkTree`, `readWorkspaceDiff(root, options)` and
+  `createWorkspaceDiffReader(root, scrub?)`. The reader captures a baseline
+  before the worker starts: `git stash create` (a dangling commit of the
+  tracked working state; a clean tree prints nothing) or the pinned HEAD SHA
+  when clean, plus the untracked-file list. Each check runs `git diff
+  <baseline> --no-color --no-ext-diff --unified=2 --relative -- .`, drops
+  whole sections for `isSecretPath` files, names up to eight new untracked
+  files (`UNTRACKED FILES (not in this diff): …` — shell-created new files
+  were otherwise invisible), applies the host's vault scrub, then bounds the
+  text to 1,800 characters with an explicit `truncated` flag. When the diff
+  is truncated, no tool-argument edit is suppressed: a file header can be
+  visible while a later hunk falls past the cut. An empty diff text means
+  git answered and the tracked tree is clean; the digest says `WORKING TREE
+  DIFF: no tracked changes.` and labels tool-argument edits as not in the
+  diff instead of presenting reverted edits as current. Hosts pass the reader
+  only when observers exist (CLI `host.ts`; VS Code `extension.ts` with
+  `this.secretVault`), so plain folders and the scripted tests keep the old
+  instant check path. Pre-existing uncommitted user work is baseline and is
+  neither attributed to the run nor sent to the observer.
+- **Command output.** The loop attaches the tail of successful `shell` output
+  as well as failed tool output (`tool-event.output`, in memory only;
+  transcripts still strip it). `commandOutputEvidence` formats a foreground
+  shell result (`shell <command> succeeded:` + 1,200-char tail) and a
+  `bash_output` read (its `shell N (exited X)` status line plus tail). A
+  `shell` call with `run_in_background: true` is a launch, not a result, and
+  is ignored. A newer shell failure clears older success output; a failure
+  stays visible until the same command later succeeds (`failureCommand`); a
+  different command succeeding leaves it visible. Digest section:
+  `LAST COMMAND OUTPUT (truncated):` after `LAST FAILED TOOL OUTPUT`.
+- **Per-check evidence and previous guidance.** `watchObservers` and the VS
+  Code host snapshot the digest entries and narration at turn start (new
+  `ObserverAgent.narrationSnapshot()`; `digest` / `observe` accept that frozen
+  narration), clear `evidence.changes` after each check so old edits are not
+  re-sent, and pass the workspace diff only after the snapshot. After a
+  guidance action, `guidanceDigestNote` pushes `YOUR PREVIOUS GUIDANCE: …`
+  (400 characters) into that philosopher's digest so the next stateless check
+  sees what it already asked. The system prompt says the working-tree diff
+  shows tracked changes made since the run started and not to repeat an
+  addressed point.
+- **Record safety and UI.** `observer-check.evidence` is now
+  `{ changes, failure, diff, output, chars }`; `evidenceStats` uses the same
+  filtering as the digest so counts match what was sent. Raw diff, edit and
+  command text never enter the record; transcript redaction strips
+  `tool-event.output` for successes and failures. History → Run Records notes
+  working-tree diff and command output in its attached-evidence line.
+- **Verification.** `tsc -b` clean; core 64 files / 1,502 passed (1 skipped;
+  new `workspace-diff.test.ts`, diff / truncation / clean / background /
+  guidance cases); CLI 39 files / 531 passed (new real-diff host run and edge
+  cases); VS Code 48/48 (new `philosopher-guidance.test.mjs`;
+  `philosopher-evidence.test.mjs` runs a real git repo with a shell edit,
+  untracked file, failure and success across four checks); VS host suite exit
+  0; ALL RENDER SUITES PASS (1,234 assertions). Committed at `efe6c1b`.
+  Versions stay 0.31.60 / 0.5.41 / 0.5.25 because the round is unpublished.
+- **Known limits:** a real diff needs git; an untracked file that already
+  existed at run start is not listed if the worker later changes it (names
+  are not contents); a check waits one git read in a git work tree before
+  asking (~20–40 ms), and the prior one-decision-at-a-time rule for
+  overlapping turn boundaries is unchanged.
