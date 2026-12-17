@@ -109,7 +109,7 @@ try {
     .slice(logFrom)
     .filter((e) => e.consumedStep === 'observer')
     .map((e) => e.userTexts.join('\n'));
-  assert.equal(observerCalls.length, 4, 'four checks ran');
+  assert.equal(observerCalls.length, 5, 'four live checks and the completion gate ran');
 
   // Check 1: the edit made before turn 2. In a git run the new file is
   // untracked, so the digest lists its name as an untracked file and carries
@@ -163,7 +163,7 @@ try {
 
   // Check 4: the SAME test command now succeeds, which clears the failure and
   // sends the successful output; the old edit is never repeated.
-  const last = observerCalls[observerCalls.length - 1];
+  const last = observerCalls[3];
   assert.match(
     last,
     /LAST COMMAND OUTPUT \(truncated\):/,
@@ -174,6 +174,15 @@ try {
   assert.ok(!last.includes('LAST FAILED TOOL OUTPUT'), 'the resolved failure section is gone');
   assert.ok(!last.includes(SECRET_EDIT), 'the old edit is not repeated');
 
+  // Check 5 is the completion gate reviewing the final answer against the same
+  // final evidence; the old edit is still not repeated.
+  const gate = observerCalls[4];
+  assert.match(gate, /FINAL ANSWER REVIEW/, 'the completion gate sends the final answer');
+  assert.ok(gate.includes('Done.'), 'the final answer text reaches the philosopher');
+  assert.match(gate, /LAST COMMAND OUTPUT \(truncated\):/, 'the latest output reaches the gate');
+  assert.ok(gate.includes(SUCCESS_OUTPUT), 'the command output reaches the gate');
+  assert.ok(!gate.includes(SECRET_EDIT), 'the old edit is not repeated at the gate');
+
   const records = readRuns();
   assert.equal(records.length, 1, 'one run record written');
   const raw = readFileSync(join(RUNS_DIR, records[0].file), 'utf8');
@@ -182,7 +191,7 @@ try {
   assert.ok(!raw.includes(SUCCESS_OUTPUT), 'raw command output is not written to the run record');
   assert.ok(!raw.includes('+new = 2'), 'raw diff text is not written to the run record');
   const checks = records[0].events.filter((e) => e.type === 'observer-check');
-  assert.equal(checks.length, 4, 'one record per check');
+  assert.equal(checks.length, 5, 'one record per check, including the completion gate');
   for (const check of checks) {
     assert.equal(typeof check.digest, 'string');
     assert.match(check.digest, /\[tool\] write_file ev-a\.txt done/, 'digest keeps the tool event');
@@ -216,6 +225,18 @@ try {
     output: true,
     chars: checks[3].evidence.chars,
   });
+  assert.equal(checks[4].final, true, 'the last check is marked as the completion gate');
+  assert.deepEqual(checks[4].evidence, {
+    changes: 0,
+    failure: false,
+    diff: hasGit,
+    output: true,
+    chars: checks[4].evidence.chars,
+  });
+  assert.ok(
+    checks[4].digest.includes('FINAL ANSWER REVIEW'),
+    'the gate record keeps the final answer review digest',
+  );
   assert.ok(checks[0].evidence.chars > 0, 'record carries the evidence size');
   assert.ok(
     !checks[0].digest.includes('FILE CHANGES SINCE YOUR LAST CHECK'),

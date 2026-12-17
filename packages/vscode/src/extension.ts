@@ -52,6 +52,7 @@ import {
   lastSummaryIndex,
   conversationRecap,
   COMPACTED_DIGEST_NOTE,
+  COMPLETION_GATE_TIMEOUT_MS,
   EVIDENCE_MAX_CHANGES,
   changeEvidence,
   commandOutputEvidence,
@@ -9360,6 +9361,22 @@ class ChatHost {
     // D49hf: in-flight checks; the run end waits for them (bounded) so the
     // record and the closing line include the last check.
     const pendingObserverChecks = new Set<Promise<void>>();
+    // D49hi: one final-answer reviewer per started philosopher.
+    const finalReviewers: Array<(answer: string) => Promise<void>> = [];
+    const bounded = async (p: Promise<void>, ms: number): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          p,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, ms);
+            (timer as { unref?: () => void }).unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     // A philosopher's pause ANSWER is not the pause. `pause()` only states the
     // request; the run then works on to the next safe point, and in the demo
     // take that was another 90 seconds with the footer still reading "reading a
@@ -9431,6 +9448,8 @@ class ChatHost {
         changes: [],
       };
       let observing = true;
+      let inflight: Promise<void> | null = null;
+      let inflightIntervened = false;
       let errNotified = false;
       let parseErrNotified = false;
       let cutShortNotified = false;
@@ -9448,6 +9467,153 @@ class ChatHost {
           return ` /${String(args['pattern']).slice(0, 80)}/`;
         }
         return '';
+      };
+      const launchCheck = (finalAnswer?: string): Promise<void> => {
+        // D49hh: snapshot turn-start state before the async working-tree read,
+        // and send only edits made since the previous check.
+        const entriesSnapshot = digest.slice();
+        const narrationSnapshot = agent.narrationSnapshot();
+        const snapshot: { changes: string[]; failure?: string; output?: string } = {
+          changes: [...evidence.changes],
+          ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+          ...(evidence.output === undefined ? {} : { output: evidence.output }),
+        };
+        evidence.changes = [];
+        const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
+          const assembled: ObserverEvidence = {
+            ...snapshot,
+            ...(diff === undefined
+              ? {}
+              : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+          };
+          const stats = evidenceStats(assembled);
+          // A clean working tree has no counts; still pass it so the check is
+          // told the tracked tree is clean instead of seeing nothing.
+          const sentEvidence =
+            assembled.diff === undefined && stats === undefined ? undefined : assembled;
+          const recordDigest = agent.digest(
+            task,
+            entriesSnapshot,
+            undefined,
+            narrationSnapshot,
+            finalAnswer,
+          );
+          const checkIn = agent.inputTokens;
+          const checkOut = agent.outputTokens;
+          const gate = finalAnswer === undefined ? null : new AbortController();
+          const timer =
+            gate === null
+              ? null
+              : setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
+          return agent
+            .observe(
+              task,
+              entriesSnapshot,
+              sentEvidence,
+              narrationSnapshot,
+              finalAnswer,
+              gate?.signal,
+            )
+            .then((a) => {
+              if (gate?.signal.aborted) return;
+              if (finalAnswer === undefined) {
+                inflightIntervened = a.action !== 'noop';
+              }
+              bus.emit({
+                type: 'observer-check',
+                runId: this.currentRunId,
+                name,
+                model: spec.ref,
+                action: a.action,
+                ...('message' in a && a.message !== undefined ? { message: a.message } : {}),
+                inputTokens: agent.inputTokens - checkIn,
+                outputTokens: agent.outputTokens - checkOut,
+                digest: recordDigest,
+                ...(finalAnswer === undefined ? {} : { final: true as const }),
+                ...(stats === undefined ? {} : { evidence: stats }),
+              });
+              if (agent.lastError !== null && !errNotified) {
+                errNotified = true;
+                this.send(
+                  'notice',
+                  `[${name}] unavailable — ${agent.lastError}`,
+                  noticeMeta,
+                );
+              }
+              if (agent.cutShort > 0 && !cutShortNotified) {
+                cutShortNotified = true;
+                this.send(
+                  'notice',
+                  `[${name}] could not finish this check. The run continues.`,
+                  noticeMeta,
+                );
+              }
+              if (agent.parseErrors > 0 && !parseErrNotified) {
+                parseErrNotified = true;
+                this.send(
+                  'notice',
+                  `[${name}] gave an answer Plato could not read. The run continues.`,
+                  noticeMeta,
+                );
+              }
+              if (a.action === 'guidance') {
+                this.controller.sendGuidance(a.message);
+                // D49hh: the next check sees what this one already asked, so
+                // a resolved point is not repeated turn after turn.
+                digest.push(guidanceDigestNote(a.message));
+                // The notice goes on the bus, like the pause and cancel lines,
+                // so the run record keeps it and the chat log can restore it
+                // after a reload. A guidance is immediate — it is not a park.
+                bus.emit({
+                  type: 'notice',
+                  runId: this.currentRunId,
+                  text: `[${name}] guidance: ${a.message}`,
+                  color: noticeMeta.color,
+                });
+              } else if (a.action === 'pause') {
+                // The philosopher's one sentence is the only account the user
+                // gets of WHY the run stopped, so it rides on the notice. A
+                // model that wrote none gets the plain line, not a dumb dash.
+                const reason =
+                  a.message === undefined
+                    ? undefined
+                    : a.message.replace(/[.!?]+$/, '');
+                const why = reason === undefined ? '' : ` — ${reason}`;
+                this.controller.pause();
+                heldPauseNotices.push({
+                  text: `[${name}] paused the run${why}.`,
+                  meta: noticeMeta,
+                  ...(reason === undefined ? {} : { note: reason, by: name }),
+                });
+              } else if (a.action === 'cancel') {
+                // D49bi: release the parked cards BEFORE cancelling, exactly as
+                // the user's own Cancel does. Without this the abort flag was
+                // set while the run stayed parked on a card the observer could
+                // not answer, so an observer's cancel only took effect once the
+                // user answered it themselves.
+                this.releaseParkedCards();
+                this.controller.cancel();
+                const why =
+                  a.message === undefined
+                    ? ''
+                    : ` — ${a.message.replace(/[.!?]+$/, '')}`;
+                // On the bus, so the cancel reason is in the run record too.
+                // It is immediate — the run is already stopping.
+                bus.emit({
+                  type: 'notice',
+                  runId: this.currentRunId,
+                  text: `[${name}] cancelled the run${why}.`,
+                  color: noticeMeta.color,
+                });
+              }
+            })
+            .finally(() => {
+              if (timer !== null) clearTimeout(timer);
+            });
+        };
+        return workspaceDiff === undefined
+          ? observeWith(undefined)
+          : workspaceDiff().catch(() => undefined).then((diff) => observeWith(diff));
       };
       bus.on((e) => {
         if (e.type === 'tool-event') {
@@ -9513,140 +9679,39 @@ class ChatHost {
         } else if (e.type === 'turn-started' && observing) {
           if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below
-            // D49hh: snapshot turn-start state before the async working-tree
-            // read, and send only edits made since the previous check.
-            const entriesSnapshot = digest.slice();
-            const narrationSnapshot = agent.narrationSnapshot();
-            const snapshot: { changes: string[]; failure?: string; output?: string } = {
-              changes: [...evidence.changes],
-              ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
-              ...(evidence.output === undefined ? {} : { output: evidence.output }),
-            };
-            evidence.changes = [];
-            const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
-              const assembled: ObserverEvidence = {
-                ...snapshot,
-                ...(diff === undefined
-                  ? {}
-                  : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
-              };
-              const stats = evidenceStats(assembled);
-              // A clean working tree has no counts; still pass it so the
-              // check is told the tracked tree is clean instead of seeing nothing.
-              const sentEvidence =
-                assembled.diff === undefined && stats === undefined ? undefined : assembled;
-              const recordDigest = agent.digest(
-                task,
-                entriesSnapshot,
-                undefined,
-                narrationSnapshot,
-              );
-              const checkIn = agent.inputTokens;
-              const checkOut = agent.outputTokens;
-              return agent
-                .observe(task, entriesSnapshot, sentEvidence, narrationSnapshot)
-                .then((a) => {
-                  bus.emit({
-                  type: 'observer-check',
-                  runId: this.currentRunId,
-                  name,
-                  model: spec.ref,
-                  action: a.action,
-                  ...('message' in a && a.message !== undefined ? { message: a.message } : {}),
-                  inputTokens: agent.inputTokens - checkIn,
-                  outputTokens: agent.outputTokens - checkOut,
-                  digest: recordDigest,
-                  ...(stats === undefined ? {} : { evidence: stats }),
-                });
-                if (agent.lastError !== null && !errNotified) {
-                  errNotified = true;
-                  this.send(
-                    'notice',
-                    `[${name}] unavailable — ${agent.lastError}`,
-                    noticeMeta,
-                  );
-                }
-                if (agent.cutShort > 0 && !cutShortNotified) {
-                  cutShortNotified = true;
-                  this.send(
-                    'notice',
-                    `[${name}] could not finish this check. The run continues.`,
-                    noticeMeta,
-                  );
-                }
-                if (agent.parseErrors > 0 && !parseErrNotified) {
-                  parseErrNotified = true;
-                  this.send(
-                    'notice',
-                    `[${name}] gave an answer Plato could not read. The run continues.`,
-                    noticeMeta,
-                  );
-                }
-                if (a.action === 'guidance') {
-                  this.controller.sendGuidance(a.message);
-                  // D49hh: the next check sees what this one already asked, so
-                  // a resolved point is not repeated turn after turn.
-                  digest.push(guidanceDigestNote(a.message));
-                  // The notice goes on the bus, like the pause and cancel lines,
-                  // so the run record keeps it and the chat log can restore it
-                  // after a reload. A guidance is immediate — it is not a park.
-                  bus.emit({
-                    type: 'notice',
-                    runId: this.currentRunId,
-                    text: `[${name}] guidance: ${a.message}`,
-                    color: noticeMeta.color,
-                  });
-                } else if (a.action === 'pause') {
-                  // The philosopher's one sentence is the only account the user
-                  // gets of WHY the run stopped, so it rides on the notice. A
-                  // model that wrote none gets the plain line, not a dumb dash.
-                  const reason =
-                    a.message === undefined
-                      ? undefined
-                      : a.message.replace(/[.!?]+$/, '');
-                  const why = reason === undefined ? '' : ` — ${reason}`;
-                  this.controller.pause();
-                  heldPauseNotices.push({
-                    text: `[${name}] paused the run${why}.`,
-                    meta: noticeMeta,
-                    ...(reason === undefined ? {} : { note: reason, by: name }),
-                  });
-                } else if (a.action === 'cancel') {
-                  // D49bi: release the parked cards BEFORE cancelling, exactly as
-                  // the user's own Cancel does. Without this the abort flag was
-                  // set while the run stayed parked on a card the observer could
-                  // not answer, so an observer's cancel only took effect once the
-                  // user answered it themselves.
-                  this.releaseParkedCards();
-                  this.controller.cancel();
-                  const why =
-                    a.message === undefined
-                      ? ''
-                      : ` — ${a.message.replace(/[.!?]+$/, '')}`;
-                  // On the bus, so the cancel reason is in the run record too.
-                  // It is immediate — the run is already stopping.
-                  bus.emit({
-                    type: 'notice',
-                    runId: this.currentRunId,
-                    text: `[${name}] cancelled the run${why}.`,
-                    color: noticeMeta.color,
-                  });
-                }
-                });
-            };
+            inflightIntervened = false;
             let tracked: Promise<void>;
-            tracked = (workspaceDiff === undefined
-              ? observeWith(undefined)
-              : workspaceDiff().catch(() => undefined).then((diff) => observeWith(diff))
-            )
+            tracked = launchCheck()
               .catch(() => undefined)
               .finally(() => {
                 pendingObserverChecks.delete(tracked);
+                if (inflight === tracked) inflight = null;
                 observing = true;
               });
+            inflight = tracked;
             pendingObserverChecks.add(tracked);
           }
         }
+      });
+
+      finalReviewers.push(async (answer: string): Promise<void> => {
+        if (agent.exhausted) return;
+        const live = inflight;
+        if (live !== null) {
+          await bounded(live.catch(() => undefined), COMPLETION_GATE_TIMEOUT_MS);
+          if (inflightIntervened) return;
+        }
+        if (agent.exhausted || inflight !== null) return;
+        observing = false;
+        let tracked: Promise<void>;
+        tracked = launchCheck(answer)
+          .catch(() => undefined)
+          .finally(() => {
+            pendingObserverChecks.delete(tracked);
+            observing = true;
+          });
+        pendingObserverChecks.add(tracked);
+        await bounded(tracked, COMPLETION_GATE_TIMEOUT_MS);
       });
     }
     // D49bm: the park edges come from the LOOP, not from the click. `pause()`
@@ -9943,6 +10008,19 @@ class ChatHost {
         // continue it. Off by default in core, so a run nobody pauses is
         // unchanged; the terminal sets the same flag (packages/cli/src/host.ts).
         pauseFinalAnswer: true,
+        // D49hi: the completion gate. Each philosopher reviews the final answer
+        // against the working-tree diff and latest command output before done.
+        ...(finalReviewers.length === 0
+          ? {}
+          : {
+              finalAnswerReview: async (answer: string) => {
+                await Promise.all(
+                  finalReviewers.map((review) =>
+                    review(answer).catch(() => undefined),
+                  ),
+                );
+              },
+            }),
         askUser: async (req) => {
           const answer = await this.askUser(req);
           return answer;

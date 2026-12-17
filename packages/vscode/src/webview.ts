@@ -3296,8 +3296,9 @@ export function chatHtml(
           const why = typeof e.message === 'string' && e.message.length > 0
             ? ': ' + e.message : '';
           const tok = Number(e.inputTokens || 0) + Number(e.outputTokens || 0);
-          summary.textContent = String(e.name || 'Philosopher') + ' checked — '
-            + what + why + (tok > 0 ? ' · ' + kfmt(tok) + ' tok' : '');
+          summary.textContent = String(e.name || 'Philosopher')
+            + (e.final === true ? ' checked the final answer' : ' checked')
+            + ' — ' + what + why + (tok > 0 ? ' · ' + kfmt(tok) + ' tok' : '');
           details.appendChild(summary);
           const digest = document.createElement('pre');
           let shown = String(e.digest || '');

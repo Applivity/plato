@@ -121,8 +121,8 @@ try {
     assert.equal(done.type, 'done', JSON.stringify(done));
     assert.equal(
       done.text?.obs,
-      'observer 8 checks · 7 interventions · 160 tok',
-      'the philosopher is consulted on every turn, as its own budget allows',
+      'observer 9 checks · 7 interventions · 180 tok',
+      'the philosopher is consulted on every turn and at the completion gate',
     );
     assert.deepEqual(
       guidanceBy(mark),
@@ -131,8 +131,8 @@ try {
     );
     assert.equal(
       await observerCalls(logFrom),
-      8,
-      'the model was asked eight times, not five; the eighth is the closing no-op',
+      9,
+      'the model was asked nine times, not five; the last is the completion-gate no-op',
     );
     await host.panel().disposeAsync();
   }

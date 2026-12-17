@@ -849,13 +849,18 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         testSink(),
       );
 
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(2);
       expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
       expect(seen[0]).toContain('-old = 1');
       expect(seen[0]).toContain('+new = 2');
+      expect(seen[1]).toContain('FINAL ANSWER REVIEW');
+      expect(seen[1]).toContain('Done.');
+      expect(seen[1]).toContain('-old = 1');
 
       const events = transcript(root, env);
-      const check = events.find((e) => e['type'] === 'observer-check');
+      const checks = events.filter((e) => e['type'] === 'observer-check');
+      expect(checks).toHaveLength(2);
+      const check = checks[0];
       expect(check).toBeDefined();
       expect(check?.['evidence']).toEqual({
         changes: 0,
@@ -864,7 +869,16 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         output: false,
         chars: expect.any(Number),
       });
+      expect(checks[1]?.['final']).toBe(true);
+      expect(checks[1]?.['evidence']).toEqual({
+        changes: 0,
+        failure: false,
+        diff: true,
+        output: false,
+        chars: expect.any(Number),
+      });
       expect(String(check?.['digest'] ?? '')).not.toContain('WORKING TREE DIFF');
+      expect(String(checks[1]?.['digest'] ?? '')).toContain('FINAL ANSWER REVIEW');
       const dir = runsDir(root, env);
       const file = readdirSync(dir).find((name) => name.endsWith('.jsonl'));
       const raw = readFileSync(join(dir, file ?? ''), 'utf8');
@@ -1108,12 +1122,12 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
         '',
       ].join('\n'),
     );
-    let seen = '';
+    const seen: string[] = [];
     const observer: ChatProvider = {
       id: 'openai',
       async completeTurn(request: TurnRequest): Promise<TurnResponse> {
         const block = request.messages[0]?.content[0] as { text?: string } | undefined;
-        seen = block?.text ?? '';
+        seen.push(block?.text ?? '');
         return {
           content: [{ type: 'text', text: '{"action":"noop"}' }],
           usage: { inputTokens: 7, outputTokens: 3 },
@@ -1141,8 +1155,11 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(seen).toContain('EARLIER CONVERSATION: User: Add one.txt.');
-    expect(seen).toContain('Plato: Done first.');
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toContain('EARLIER CONVERSATION: User: Add one.txt.');
+    expect(seen[0]).toContain('Plato: Done first.');
+    expect(seen[1]).toContain('FINAL ANSWER REVIEW');
+    expect(seen[1]).toContain('EARLIER CONVERSATION: User: Add one.txt.');
     const dir = runsDir(root, env);
     const file = readdirSync(dir).find((f) => f.endsWith('.jsonl'));
     expect(file).toBeDefined();
@@ -1151,14 +1168,22 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
       .filter((l) => l.length > 0)
       .map((l) => JSON.parse(l) as Record<string, unknown>);
     const checks = events.filter((e) => e['type'] === 'observer-check');
-    expect(checks).toHaveLength(1);
+    expect(checks).toHaveLength(2);
     expect(checks[0]).toMatchObject({
       name: 'Aristotle',
       action: 'noop',
       inputTokens: 7,
       outputTokens: 3,
     });
-    expect(checks[0]?.['digest']).toBe(seen);
+    expect(checks[1]).toMatchObject({
+      name: 'Aristotle',
+      action: 'noop',
+      final: true,
+      inputTokens: 7,
+      outputTokens: 3,
+    });
+    expect(checks[0]?.['digest']).toBe(seen[0]);
+    expect(checks[1]?.['digest']).toBe(seen[1]);
   });
 
   it('reports observer totals in the JSON result', async () => {
@@ -1192,12 +1217,12 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     const parsed = JSON.parse(last) as Record<string, unknown>;
     expect(parsed['type']).toBe('result');
     expect(parsed['observer']).toEqual({
-      checks: 1,
+      checks: 2,
       interventions: 0,
-      inputTokens: 7,
-      outputTokens: 3,
+      inputTokens: 14,
+      outputTokens: 6,
       costUsd: 0,
     });
-    expect(result.err).toContain('10 tok');
+    expect(result.err).toContain('20 tok');
   });
 });

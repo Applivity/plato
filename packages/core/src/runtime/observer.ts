@@ -85,7 +85,13 @@ export const EVIDENCE_CHANGE_MAX_CHARS = 900;
 export const EVIDENCE_FAILURE_MAX_CHARS = 1200;
 export const EVIDENCE_DIFF_MAX_CHARS = 1800;
 export const EVIDENCE_OUTPUT_MAX_CHARS = 1200;
+/** Full shell command kept in evidence headers, head+tail if longer. */
+export const EVIDENCE_COMMAND_MAX_CHARS = 600;
+/** The final answer shown to a completion-gate check, head+tail if longer. */
+export const EVIDENCE_FINAL_ANSWER_MAX_CHARS = 3000;
 export const GUIDANCE_DIGEST_MAX_CHARS = 400;
+/** Bound for one completion-gate check, so a slow philosopher cannot hang the end. */
+export const COMPLETION_GATE_TIMEOUT_MS = 20_000;
 
 function clipHead(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -93,6 +99,14 @@ function clipHead(text: string, max: number): string {
 
 function clipTail(text: string, max: number): string {
   return text.length <= max ? text : `…${text.slice(-(max - 1))}`;
+}
+
+/** Keeps both ends of a long value so flags near either end stay visible. */
+function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = Math.ceil((max - 1) * 0.6);
+  const tail = max - 1 - head;
+  return `${text.slice(0, head)}…${text.slice(-tail)}`;
 }
 
 function evidenceTarget(args: unknown): string {
@@ -104,9 +118,31 @@ function evidenceTarget(args: unknown): string {
     return a['path'].slice(0, 120);
   }
   if (typeof a['command'] === 'string') {
-    return a['command'].slice(0, 120);
+    return clipMiddle(a['command'].trim(), EVIDENCE_COMMAND_MAX_CHARS);
   }
   return '';
+}
+
+/**
+ * D49hi: a command that may read or change a different tree state makes its
+ * output a misleading answer to "what does the current working tree do now".
+ * The observer gets a plain warning rather than having to parse the command.
+ */
+export function commandContextNote(command: string): string | null {
+  const stash = /\bgit\s+(?:-[^\s]+\s+)*stash(?!\s+(?:list|show)\b)/i.test(command);
+  const other = /\bgit\s+(?:-[^\s]+\s+)*(?:checkout|restore|archive)\b/i.test(command);
+  if (!stash && !other) return null;
+  const which = stash && other ? 'git stash/checkout/restore/archive' : stash ? 'git stash' : 'git checkout/restore/archive';
+  return (
+    `NOTE: this command uses ${which}; its output may come from a stashed, ` +
+    'saved, or different tree state, not the current working tree.'
+  );
+}
+
+function shellCommandNote(tool: string, args: unknown): string | null {
+  if (tool !== 'shell' || typeof args !== 'object' || args === null) return null;
+  const command = (args as Record<string, unknown>)['command'];
+  return typeof command === 'string' ? commandContextNote(command) : null;
 }
 
 type DiffOp = { op: ' ' | '-' | '+'; line: string };
@@ -297,7 +333,8 @@ export function failureEvidence(
   }
   const target = evidenceTarget(args);
   const header = `${tool}${target.length > 0 ? ` ${target}` : ''} failed:`;
-  return `${header}\n${clipTail(output.trim(), EVIDENCE_FAILURE_MAX_CHARS)}`;
+  const note = shellCommandNote(tool, args);
+  return `${header}${note === null ? '' : `\n${note}`}\n${clipTail(output.trim(), EVIDENCE_FAILURE_MAX_CHARS)}`;
 }
 
 /**
@@ -341,7 +378,8 @@ export function commandOutputEvidence(
   }
   const target = evidenceTarget(args);
   const header = `${tool}${target.length > 0 ? ` ${target}` : ''} succeeded:`;
-  return `${header}\n${clipTail(output.trim(), EVIDENCE_OUTPUT_MAX_CHARS)}`;
+  const note = shellCommandNote(tool, args);
+  return `${header}${note === null ? '' : `\n${note}`}\n${clipTail(output.trim(), EVIDENCE_OUTPUT_MAX_CHARS)}`;
 }
 
 /**
@@ -494,11 +532,17 @@ const SYSTEM =
   'conservative: intervene only when clearly warranted; never try to ' +
   'approve or execute anything yourself. ' +
   'Trust the actual working-tree diff and command output when they are shown ' +
-  'over a summary of them. The working-tree diff shows changes to tracked ' +
-  'files made since this run started. If a ' +
+  'over a summary of them. A command-output NOTE that says the output may ' +
+  'come from a stashed, saved, or different tree state means that output is ' +
+  'not evidence about the current working tree. The working-tree diff shows ' +
+  'changes to tracked files made since this run started. If a ' +
   'YOUR PREVIOUS GUIDANCE line is in the ' +
   'digest, the coder has already seen that point: do not repeat it unless ' +
   'new evidence shows it is still unaddressed. ' +
+  'When the digest says FINAL ANSWER REVIEW, the coder has produced its final ' +
+  'answer and the run will finish unless you object. Check that answer ' +
+  'against the working-tree diff and the latest command output: intervene ' +
+  'only for a material gap or a claim the shown diff or output contradicts. ' +
   'The message on a pause or a cancel is read by the user exactly as you ' +
   'write it, with no other explanation, so it must say what you saw in the ' +
   'run and what the user should check or do next, in one plain sentence. ' +
@@ -555,6 +599,7 @@ export class ObserverAgent {
     entries: DigestEntry[],
     evidence?: ObserverEvidence,
     narration: string = this.lastText,
+    finalAnswer?: string,
   ): string {
     const lines = [`TASK: ${task}`];
     const recap = this.opts.recap?.trim() ?? '';
@@ -600,6 +645,14 @@ export class ObserverAgent {
       lines.push('LAST COMMAND OUTPUT (truncated):');
       lines.push(output);
     }
+    const final = finalAnswer?.trim() ?? '';
+    if (final.length > 0) {
+      lines.push(
+        'FINAL ANSWER REVIEW — the coder states this final answer and the run ' +
+          'will finish unless you object (truncated):',
+      );
+      lines.push(clipMiddle(final, EVIDENCE_FINAL_ANSWER_MAX_CHARS));
+    }
     // The coder's recent narration is the strongest steering signal: it says
     // what the coder believes it is doing. Keep the tail (most recent), not
     // the head (D33+ enrichment: was a 600-char cap).
@@ -628,6 +681,8 @@ export class ObserverAgent {
     entries: DigestEntry[],
     evidence?: ObserverEvidence,
     narration: string = this.lastText,
+    finalAnswer?: string,
+    signal?: AbortSignal,
   ): Promise<ObserverAction> {
     if (this.exhausted) {
       return { action: 'noop' };
@@ -646,11 +701,15 @@ export class ObserverAgent {
           {
             role: 'user',
             content: [
-              { type: 'text', text: this.digest(task, entries, evidence, narration) },
+              {
+                type: 'text',
+                text: this.digest(task, entries, evidence, narration, finalAnswer),
+              },
             ],
           },
         ],
         tools: [],
+        ...(signal === undefined ? {} : { signal }),
         // D49eo: 300 was too small. A reasoning model bills its thinking
         // inside this allowance, so a dozen digest lines used all 300 on
         // reasoning and returned an empty answer. Measured 2026-11-25 on
@@ -669,6 +728,9 @@ export class ObserverAgent {
       this.apiErrors = 0;
       this.lastError = null;
     } catch (e) {
+      if (signal?.aborted) {
+        return { action: 'noop' };
+      }
       this.apiErrors += 1;
       this.lastError = e instanceof Error ? e.message : 'observer error';
       return { action: 'noop' }; // observer failure never disturbs the run

@@ -1066,3 +1066,138 @@ describe('philosopher context (D49hd)', () => {
     expect(observerSummary(handles)).toContain('≈$0.0003 watching');
   });
 });
+
+describe('completion gate (reviewFinal)', () => {
+  async function setupObserver(
+    provider: () => ChatProvider,
+    maxInterventions = 5,
+  ) {
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: true,
+          cancel: true,
+          maxInterventions,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider,
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const events: AgentEvent[] = [];
+    const notices: string[] = [];
+    bus.on((event) => events.push(event));
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'fix the bug' },
+      {
+        event: () => undefined,
+        notice: (text) => notices.push(text),
+        paused: () => undefined,
+      },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r1',
+      task: 'fix the bug',
+      model: 'stub:test-model',
+      mode: 'edit',
+    });
+    return { handles, bus, controller, events, notices, watchers };
+  }
+
+  it('reviews the final answer with evidence and marks the check as final', async () => {
+    const seen: string[] = [];
+    const { controller, events, notices, watchers } = await setupObserver(() => ({
+      id: 'openai',
+      async completeTurn(req) {
+        seen.push((req.messages[0]?.content[0] as { text: string }).text);
+        return {
+          content: [
+            { type: 'text', text: '{"action":"guidance","message":"add the missing test"}' },
+          ],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    }));
+    await watchers.reviewFinal('I fixed the bug. All tests pass.');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('FINAL ANSWER REVIEW');
+    expect(seen[0]).toContain('I fixed the bug. All tests pass.');
+    const check = events.find((e) => e.type === 'observer-check');
+    expect(check).toMatchObject({
+      type: 'observer-check',
+      action: 'guidance',
+      final: true,
+    });
+    expect(controller.drainGuidance()).toEqual([
+      { text: 'add the missing test', from: 'observer' },
+    ]);
+    expect(notices).toContain('[Aristotle] guidance: add the missing test');
+  });
+
+  it('does not run a final check after the philosopher has spent its budget', async () => {
+    let calls = 0;
+    const { bus, handles, events, watchers } = await setupObserver(
+      () => ({
+        id: 'openai',
+        async completeTurn() {
+          calls += 1;
+          return {
+            content: [{ type: 'text', text: '{"action":"guidance","message":"one"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      }),
+      1,
+    );
+    bus.emit({ type: 'turn-started', runId: 'r1', turn: 2 });
+    await delay(10);
+    expect(handles[0]?.agent.exhausted).toBe(true);
+    await watchers.reviewFinal('done');
+    expect(calls).toBe(1);
+    expect(events.filter((e) => e.type === 'observer-check')).toHaveLength(1);
+  });
+
+  it('skips the final check when the in-flight live check already intervened', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const { bus, controller, events, watchers } = await setupObserver(() => ({
+      id: 'openai',
+      async completeTurn() {
+        calls += 1;
+        await gate;
+        return {
+          content: [
+            { type: 'text', text: '{"action":"guidance","message":"verify the test"}' },
+          ],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    }));
+    bus.emit({ type: 'turn-started', runId: 'r1', turn: 2 });
+    const review = watchers.reviewFinal('final answer');
+    release();
+    await review;
+    expect(calls).toBe(1);
+    const checks = events.filter((e) => e.type === 'observer-check');
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).not.toHaveProperty('final');
+    expect(controller.drainGuidance()).toHaveLength(1);
+  });
+});

@@ -95,24 +95,30 @@ try {
     .slice(logFrom)
     .filter((e) => e.consumedStep === 'observer')
     .map((e) => e.userTexts.join('\n'));
-  assert.equal(observerCalls.length, 2, 'one check per run');
+  assert.equal(observerCalls.length, 4, 'one live check and one completion-gate check per run');
   assert.ok(
-    !observerCalls[0].includes('EARLIER CONVERSATION'),
-    'the first run has no earlier conversation',
+    !observerCalls[0].includes('EARLIER CONVERSATION') &&
+      !observerCalls[1].includes('EARLIER CONVERSATION'),
+    'no check in the first run has an earlier conversation',
   );
+  const followUp = observerCalls[2];
   assert.ok(
-    observerCalls[1].includes('EARLIER CONVERSATION:'),
+    followUp.includes('EARLIER CONVERSATION:'),
     'the follow-up carries an earlier-conversation recap',
   );
   assert.ok(
-    observerCalls[1].includes('User: Add one.txt.') &&
-      observerCalls[1].includes('Plato: Done first.'),
+    observerCalls[3].includes('EARLIER CONVERSATION:'),
+    'the follow-up completion gate also carries the recap',
+  );
+  assert.ok(
+    followUp.includes('User: Add one.txt.') &&
+      followUp.includes('Plato: Done first.'),
     'the recap names the earlier request and reply',
   );
-  const recapBlock = observerCalls[1].slice(
-    observerCalls[1].indexOf('EARLIER CONVERSATION:'),
-    observerCalls[1].indexOf('[tool]') >= 0
-      ? observerCalls[1].indexOf('[tool]')
+  const recapBlock = followUp.slice(
+    followUp.indexOf('EARLIER CONVERSATION:'),
+    followUp.indexOf('[tool]') >= 0
+      ? followUp.indexOf('[tool]')
       : undefined,
   );
   assert.ok(
@@ -129,8 +135,13 @@ try {
     'the first record has no recap',
   );
   assert.ok(
-    secondChecks.some((c) => c.digest === observerCalls[1]),
+    secondChecks.some((c) => c.digest === observerCalls[2]),
     'the second record keeps the exact recap-bearing digest',
+  );
+  assert.equal(
+    secondChecks.filter((c) => c.final === true).length,
+    1,
+    'the second record marks its completion-gate check',
   );
 
   console.log('philosopher recap: an unfurled follow-up carries the conversation');

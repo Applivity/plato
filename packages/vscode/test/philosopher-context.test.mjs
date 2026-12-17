@@ -91,8 +91,8 @@ try {
   const logAfterDone = (await readStubLog()).log.slice(logFrom);
   assert.equal(
     logAfterDone.filter((e) => e.consumedStep === 'observer').length,
-    2,
-    'both checks answered before the run closed',
+    3,
+    'the live checks and the completion gate all answered before the run closed',
   );
 
   const observerCalls = logAfterDone

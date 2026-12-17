@@ -226,6 +226,11 @@ export type AgentEvent =
       outputTokens: number;
       digest: string;
       /**
+       * D49hi: true when this check ran at the completion gate, reviewing the
+       * coder's final answer before the run is allowed to finish.
+       */
+      final?: true;
+      /**
        * D49hg/D49hh: safe counts for the evidence attached to the live check.
        * The excerpts themselves are never written to the run record.
        */

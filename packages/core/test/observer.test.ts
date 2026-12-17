@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   EVIDENCE_CHANGE_MAX_CHARS,
+  EVIDENCE_COMMAND_MAX_CHARS,
   EVIDENCE_FAILURE_MAX_CHARS,
+  EVIDENCE_FINAL_ANSWER_MAX_CHARS,
   EVIDENCE_OUTPUT_MAX_CHARS,
   GUIDANCE_DIGEST_MAX_CHARS,
   ObserverAgent,
   RECAP_MAX_CHARS,
   changeEvidence,
+  commandContextNote,
   commandOutputEvidence,
   evidenceStats,
   failureEvidence,
@@ -634,5 +637,111 @@ describe('observer evidence (D49hg/D49hh)', () => {
     await o.observe('t', [], undefined, snapshot);
     expect(seen).toContain('CODER RECENT REPLY (truncated to last 1500 chars): at check time');
     expect(seen).not.toContain('arrived during the async read');
+  });
+});
+
+describe('observer command context and completion gate (D49hi)', () => {
+  it('keeps the full bounded command and warns when it uses git stash', () => {
+    const command =
+      'cd /tmp/proj && git stash push -- packages/foo.py && ' +
+      'python -m pytest tests/test_a.py -k "' + 'important_case_' + 'x'.repeat(150) + '" ' +
+      '--maxfail=1 > /tmp/out.txt 2>&1; git stash pop';
+    const ev = commandOutputEvidence('shell', { command }, '5 passed');
+    expect(ev).not.toBeNull();
+    expect(ev!).toContain(command);
+    expect(ev!).toContain('NOTE: this command uses git stash;');
+    expect(ev!).toContain('5 passed');
+    // The old 120-char header lost the stash/pop and flags after that point.
+    expect(ev!.indexOf('git stash pop')).toBeGreaterThan(120);
+  });
+
+  it('bounds a long command head and tail so trailing flags stay visible', () => {
+    const command = 'echo ' + 'a'.repeat(EVIDENCE_COMMAND_MAX_CHARS + 200) + ' --flag-at-end';
+    const ev = commandOutputEvidence('shell', { command }, 'ok');
+    expect(ev).not.toBeNull();
+    expect(ev!).toContain('echo ');
+    expect(ev!).toContain('…');
+    expect(ev!).toContain('--flag-at-end');
+    expect(ev!.split('\n')[0]!.length).toBeLessThanOrEqual(
+      'shell  succeeded:'.length + EVIDENCE_COMMAND_MAX_CHARS,
+    );
+  });
+
+  it('does not warn for read-only stash listing or ordinary git commands', () => {
+    expect(commandContextNote('git stash list')).toBeNull();
+    expect(commandContextNote('git stash show -p')).toBeNull();
+    expect(commandContextNote('git diff --stat && git status --short')).toBeNull();
+    expect(commandContextNote('git stash push -m wip')).toContain('NOTE:');
+    expect(commandContextNote('git checkout -q HEAD -- a.py')).toContain('NOTE:');
+    expect(commandContextNote('git restore a.py')).toContain('NOTE:');
+  });
+
+  it('adds the baseline warning to failed shell output as well', () => {
+    const ev = failureEvidence(
+      'shell',
+      { command: 'git stash && python -m pytest tests/test_a.py' },
+      'FAILED test_a',
+    );
+    expect(ev).not.toBeNull();
+    expect(ev!.toLowerCase()).toContain('git stash');
+    expect(ev!).toContain('NOTE: this command uses git stash;');
+    expect(ev!).toContain('FAILED test_a');
+  });
+
+  it('shows the final answer in the digest and sends it to the provider', async () => {
+    let seen = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req) {
+          seen = (req.messages[0]?.content[0] as { text: string }).text;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    const answer = 'I fixed the bug and all tests pass.\n' + 'y'.repeat(80);
+    const d = o.digest('t', [], undefined, 'narration', answer);
+    expect(d).toContain('FINAL ANSWER REVIEW');
+    expect(d).toContain(answer);
+    expect(d.indexOf('FINAL ANSWER REVIEW')).toBeLessThan(d.indexOf('CODER RECENT REPLY'));
+    await o.observe('t', [], undefined, 'narration', answer);
+    expect(seen).toContain('FINAL ANSWER REVIEW');
+    expect(seen).toContain(answer);
+  });
+
+  it('bounds a long final answer head and tail', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const answer =
+      'START ' + 'm'.repeat(EVIDENCE_FINAL_ANSWER_MAX_CHARS + 500) + ' END';
+    const d = o.digest('t', [], undefined, 'n', answer);
+    expect(d).toContain('START ');
+    expect(d).toContain(' END');
+    expect(d).toContain('…');
+    expect(d.length).toBeLessThan(EVIDENCE_FINAL_ANSWER_MAX_CHARS + 2000);
+  });
+
+  it('returns noop on an aborted check without counting an API error', async () => {
+    const ctrl = new AbortController();
+    let gotSignal: AbortSignal | undefined;
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req) {
+          gotSignal = req.signal;
+          ctrl.abort();
+          throw new Error('aborted');
+        },
+      },
+      OPTS,
+    );
+    const action = await o.observe('t', [], undefined, 'n', 'final answer', ctrl.signal);
+    expect(gotSignal).toBe(ctrl.signal);
+    expect(action).toEqual({ action: 'noop' });
+    expect(o.apiErrors).toBe(0);
+    expect(o.lastError).toBeNull();
   });
 });

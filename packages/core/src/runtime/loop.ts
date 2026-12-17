@@ -597,6 +597,16 @@ export interface LoopOptions {
    * rather than being dropped with the closing answer.
    */
   pauseFinalAnswer?: boolean;
+  /**
+   * D49hi: the completion gate. Called once for a non-empty, non-truncated
+   * final answer after it is committed and shown, before the run is reported
+   * complete. The host runs each philosopher's final check here (with the
+   * final answer added to the digest) so a late gap can still send guidance.
+   * Guidance queued by the callback continues the same run in a fresh turn;
+   * a pause parks at the gate; a cancel ends the run as cancelled with the
+   * answer kept. A callback error never ends the run.
+   */
+  finalAnswerReview?: (answer: string) => Promise<void>;
   /** Bound provider adapter (D25b). Replaces the old apiKey field. */
   provider: ChatProvider;
   /**
@@ -2051,6 +2061,7 @@ async function runLoop(
     // cannot tell where one turn ended. Blocks within a turn are one message,
     // so they still join as the provider wrote them.
     let wroteTextThisTurn = false;
+    let turnText = '';
     for (const block of res.content) {
       if (block.type === 'text') {
         if (
@@ -2063,6 +2074,7 @@ async function runLoop(
         }
         wroteTextThisTurn = true;
         finalText += block.text;
+        turnText += block.text;
         bus.emit({ type: 'text', runId, text: block.text });
       }
     }
@@ -2116,6 +2128,34 @@ async function runLoop(
           ],
         });
         continue;
+      }
+      // D49hi: the completion gate. Only a non-empty, non-truncated final
+      // answer is reviewed: a capped reply is not a completion, and an empty
+      // reply has nothing to check. The answer is already committed above, so
+      // a cancel still keeps it.
+      if (
+        !truncated &&
+        turnText.trim().length > 0 &&
+        opts.finalAnswerReview !== undefined
+      ) {
+        try {
+          await opts.finalAnswerReview(turnText);
+        } catch {
+          // A review failure never ends or alters the run.
+        }
+        if (!(await ctrl.gate())) {
+          reason = 'cancelled';
+          break;
+        }
+        const reviewGuidance = ctrl.drainGuidance();
+        if (reviewGuidance.length > 0) {
+          stuck.reset();
+          messages.push({
+            role: 'user',
+            content: reviewGuidance.map(guidanceBlock),
+          });
+          continue;
+        }
       }
       // Surface a truncated ANSWER as a cap, never as a silent 'complete'.
       // D49ab: this is now the only 'cap' — the turn count no longer exists, so

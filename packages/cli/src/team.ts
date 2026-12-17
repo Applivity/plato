@@ -1,5 +1,6 @@
 import {
   COMPACTED_DIGEST_NOTE,
+  COMPLETION_GATE_TIMEOUT_MS,
   DEFAULT_MAX_INTERVENTIONS,
   DuoConfigError,
   EVIDENCE_MAX_CHANGES,
@@ -266,16 +267,39 @@ export function watchObservers(
   handles: readonly ObserverHandle[],
   options: WatchObserverOptions,
   hooks: ObserverHooks,
-): { settle(maxMs?: number): Promise<void> } {
+): {
+  settle(maxMs?: number): Promise<void>;
+  /**
+   * D49hi: the completion gate. Runs each philosopher's final check with the
+   * coder's final answer, bounded so a slow observer never hangs the run.
+   */
+  reviewFinal(answer: string): Promise<void>;
+} {
   // One stop notice for the run, however many observers ask to pause.
   let pauseStopNotified = false;
   // Checks still in flight; the host settles these before closing the record.
   const pending = new Set<Promise<void>>();
+  const finalReviewers: Array<(answer: string) => Promise<void>> = [];
   // D49he: the run id for observer-check records, known once the loop starts.
   let currentRunId = '';
   options.bus.on((event) => {
     if (event.type === 'run-started') currentRunId = event.runId;
   });
+
+  const bounded = async (p: Promise<void>, ms: number): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        p,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ms);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
 
   for (const handle of handles) {
     const digest: DigestEntry[] = [];
@@ -288,10 +312,188 @@ export function watchObservers(
       changes: [],
     };
     let observing = true;
+    let inflight: Promise<void> | null = null;
+    let inflightIntervened = false;
     let errorNotified = false;
     let parseErrorNotified = false;
     let cutShortNotified = false;
     hooks.event({ type: 'watching', name: handle.name, ref: handle.ref, hex: handle.hex });
+
+    const launchCheck = (finalAnswer?: string): Promise<void> => {
+      hooks.event({
+        type: 'state',
+        name: handle.name,
+        hex: handle.hex,
+        state: 'thinking',
+      });
+      // D49hh: snapshot turn-start state before the async working-tree read,
+      // and send only edits made since the previous check.
+      const entriesSnapshot = digest.slice();
+      const narrationSnapshot = handle.agent.narrationSnapshot();
+      const snapshot: { changes: string[]; failure?: string; output?: string } = {
+        changes: [...evidence.changes],
+        ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+        ...(evidence.output === undefined ? {} : { output: evidence.output }),
+      };
+      evidence.changes = [];
+      const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
+        const assembled: ObserverEvidence = {
+          ...snapshot,
+          ...(diff === undefined
+            ? {}
+            : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+        };
+        const stats = evidenceStats(assembled);
+        // A clean working tree has no counts; still pass it so the check is
+        // told the tracked tree is clean instead of silently seeing nothing.
+        const sentEvidence =
+          assembled.diff === undefined && stats === undefined ? undefined : assembled;
+        const recordDigest = handle.agent.digest(
+          options.task,
+          entriesSnapshot,
+          undefined,
+          narrationSnapshot,
+          finalAnswer,
+        );
+        const checkIn = handle.agent.inputTokens;
+        const checkOut = handle.agent.outputTokens;
+        const gate = finalAnswer === undefined ? null : new AbortController();
+        const timer =
+          gate === null
+            ? null
+            : setTimeout(() => gate.abort(), COMPLETION_GATE_TIMEOUT_MS);
+        return handle.agent
+          .observe(
+            options.task,
+            entriesSnapshot,
+            sentEvidence,
+            narrationSnapshot,
+            finalAnswer,
+            gate?.signal,
+          )
+          .then((action) => {
+            // A timed-out final check never reports or acts on a late reply.
+            if (gate?.signal.aborted) return;
+            if (finalAnswer === undefined) {
+              inflightIntervened = action.action !== 'noop';
+            }
+            options.bus.emit({
+              type: 'observer-check',
+              runId: currentRunId,
+              name: handle.name,
+              model: handle.ref,
+              action: action.action,
+              ...('message' in action && action.message !== undefined
+                ? { message: action.message }
+                : {}),
+              inputTokens: handle.agent.inputTokens - checkIn,
+              outputTokens: handle.agent.outputTokens - checkOut,
+              digest: recordDigest,
+              ...(finalAnswer === undefined ? {} : { final: true as const }),
+              ...(stats === undefined ? {} : { evidence: stats }),
+            });
+            if (handle.agent.lastError !== null && !errorNotified) {
+              errorNotified = true;
+              hooks.notice(`[${handle.name}] unavailable — ${handle.agent.lastError}`);
+            }
+            if (handle.agent.cutShort > 0 && !cutShortNotified) {
+              cutShortNotified = true;
+              hooks.notice(
+                `[${handle.name}] could not finish this check. The run continues.`,
+              );
+            }
+            if (handle.agent.parseErrors > 0 && !parseErrorNotified) {
+              parseErrorNotified = true;
+              hooks.notice(
+                `[${handle.name}] gave an answer Plato could not read. The run continues.`,
+              );
+            }
+
+            if (action.action === 'guidance') {
+              options.controller.sendGuidance(action.message);
+              // D49hh: the next check sees what this one already asked, so a
+              // resolved point is not repeated turn after turn.
+              digest.push(guidanceDigestNote(action.message));
+              hooks.notice(`[${handle.name}] guidance: ${action.message}`);
+              hooks.event({
+                type: 'state',
+                name: handle.name,
+                hex: handle.hex,
+                state: 'watching',
+                last: `guidance: ${action.message}`,
+              });
+            } else if (action.action === 'pause') {
+              // The philosopher's one sentence is the only account the user gets
+              // of WHY the run stopped, so it rides on the notice. A model that
+              // wrote none gets the plain line rather than a dangling dash.
+              const why =
+                action.message === undefined
+                  ? ''
+                  : ` — ${action.message.replace(/[.!?]+$/, '')}`;
+              const head = `[${handle.name}] paused the run${why}.`;
+              if (options.resumable === false) {
+                // Nothing in this host can release a park, so holding the run
+                // would strand it. Stop at the next safe point instead, and name
+                // what happened and what the user can do next — once.
+                if (!pauseStopNotified) {
+                  pauseStopNotified = true;
+                  options.controller.cancel();
+                  hooks.notice(
+                    `${head} This run cannot be resumed, so Plato stopped here. To ` +
+                      'continue, start an interactive session and send the task again.',
+                  );
+                }
+                hooks.event({
+                  type: 'state',
+                  name: handle.name,
+                  hex: handle.hex,
+                  state: 'watching',
+                  last: 'paused the run',
+                });
+              } else {
+                options.controller.pause();
+                hooks.paused(head);
+                hooks.event({
+                  type: 'state',
+                  name: handle.name,
+                  hex: handle.hex,
+                  state: 'watching',
+                  last: 'paused the run',
+                });
+              }
+            } else if (action.action === 'cancel') {
+              options.controller.cancel();
+              const why =
+                action.message === undefined
+                  ? ''
+                  : ` — ${action.message.replace(/[.!?]+$/, '')}`;
+              hooks.notice(`[${handle.name}] cancelled the run${why}.`);
+              hooks.event({
+                type: 'state',
+                name: handle.name,
+                hex: handle.hex,
+                state: 'watching',
+                last: 'cancelled the run',
+              });
+            } else {
+              hooks.event({
+                type: 'state',
+                name: handle.name,
+                hex: handle.hex,
+                state: handle.agent.exhausted ? 'exhausted' : 'watching',
+              });
+            }
+          })
+          .finally(() => {
+            if (timer !== null) clearTimeout(timer);
+          });
+      };
+      return options.workspaceDiff === undefined
+        ? observeWith(undefined)
+        : options.workspaceDiff()
+            .catch(() => undefined)
+            .then((diff) => observeWith(diff));
+    };
 
     options.bus.on((event) => {
       if (event.type === 'tool-event') {
@@ -363,158 +565,38 @@ export function watchObservers(
       }
 
       observing = false;
-      hooks.event({
-        type: 'state',
-        name: handle.name,
-        hex: handle.hex,
-        state: 'thinking',
-      });
-      // D49hh: snapshot turn-start state before the async working-tree read,
-      // and send only edits made since the previous check.
-      const entriesSnapshot = digest.slice();
-      const narrationSnapshot = handle.agent.narrationSnapshot();
-      const snapshot: { changes: string[]; failure?: string; output?: string } = {
-        changes: [...evidence.changes],
-        ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
-        ...(evidence.output === undefined ? {} : { output: evidence.output }),
-      };
-      evidence.changes = [];
-      const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
-        const assembled: ObserverEvidence = {
-          ...snapshot,
-          ...(diff === undefined
-            ? {}
-            : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
-        };
-        const stats = evidenceStats(assembled);
-        // A clean working tree has no counts; still pass it so the check is
-        // told the tracked tree is clean instead of silently seeing nothing.
-        const sentEvidence =
-          assembled.diff === undefined && stats === undefined ? undefined : assembled;
-        const recordDigest = handle.agent.digest(
-          options.task,
-          entriesSnapshot,
-          undefined,
-          narrationSnapshot,
-        );
-        const checkIn = handle.agent.inputTokens;
-        const checkOut = handle.agent.outputTokens;
-        return handle.agent
-          .observe(options.task, entriesSnapshot, sentEvidence, narrationSnapshot)
-          .then((action) => {
-            options.bus.emit({
-            type: 'observer-check',
-            runId: currentRunId,
-            name: handle.name,
-            model: handle.ref,
-            action: action.action,
-            ...('message' in action && action.message !== undefined ? { message: action.message } : {}),
-            inputTokens: handle.agent.inputTokens - checkIn,
-            outputTokens: handle.agent.outputTokens - checkOut,
-            digest: recordDigest,
-            ...(stats === undefined ? {} : { evidence: stats }),
-          });
-          if (handle.agent.lastError !== null && !errorNotified) {
-            errorNotified = true;
-            hooks.notice(`[${handle.name}] unavailable — ${handle.agent.lastError}`);
-          }
-          if (handle.agent.cutShort > 0 && !cutShortNotified) {
-            cutShortNotified = true;
-            hooks.notice(
-              `[${handle.name}] could not finish this check. The run continues.`,
-            );
-          }
-          if (handle.agent.parseErrors > 0 && !parseErrorNotified) {
-            parseErrorNotified = true;
-            hooks.notice(
-              `[${handle.name}] gave an answer Plato could not read. The run continues.`,
-            );
-          }
-
-          if (action.action === 'guidance') {
-            options.controller.sendGuidance(action.message);
-            // D49hh: the next check sees what this one already asked, so a
-            // resolved point is not repeated turn after turn.
-            digest.push(guidanceDigestNote(action.message));
-            hooks.notice(`[${handle.name}] guidance: ${action.message}`);
-            hooks.event({
-              type: 'state',
-              name: handle.name,
-              hex: handle.hex,
-              state: 'watching',
-              last: `guidance: ${action.message}`,
-            });
-          } else if (action.action === 'pause') {
-            // The philosopher's one sentence is the only account the user gets
-            // of WHY the run stopped, so it rides on the notice. A model that
-            // wrote none gets the plain line rather than a dangling dash.
-            const why =
-              action.message === undefined
-                ? ''
-                : ` — ${action.message.replace(/[.!?]+$/, '')}`;
-            const head = `[${handle.name}] paused the run${why}.`;
-            if (options.resumable === false) {
-              // Nothing in this host can release a park, so holding the run
-              // would strand it. Stop at the next safe point instead, and name
-              // what happened and what the user can do next — once.
-              if (!pauseStopNotified) {
-                pauseStopNotified = true;
-                options.controller.cancel();
-                hooks.notice(
-                  `${head} This run cannot be resumed, so Plato stopped here. To ` +
-                    'continue, start an interactive session and send the task again.',
-                );
-              }
-              hooks.event({
-                type: 'state',
-                name: handle.name,
-                hex: handle.hex,
-                state: 'watching',
-                last: 'paused the run',
-              });
-            } else {
-              options.controller.pause();
-              hooks.paused(head);
-              hooks.event({
-                type: 'state',
-                name: handle.name,
-                hex: handle.hex,
-                state: 'watching',
-                last: 'paused the run',
-              });
-            }
-          } else if (action.action === 'cancel') {
-            options.controller.cancel();
-            const why =
-              action.message === undefined
-                ? ''
-                : ` — ${action.message.replace(/[.!?]+$/, '')}`;
-            hooks.notice(`[${handle.name}] cancelled the run${why}.`);
-            hooks.event({
-              type: 'state',
-              name: handle.name,
-              hex: handle.hex,
-              state: 'watching',
-              last: 'cancelled the run',
-            });
-          } else {
-            hooks.event({
-              type: 'state',
-              name: handle.name,
-              hex: handle.hex,
-              state: handle.agent.exhausted ? 'exhausted' : 'watching',
-            });
-          }
-          });
-      };
+      inflightIntervened = false;
       let tracked: Promise<void>;
-      tracked = (
-        options.workspaceDiff === undefined
-          ? observeWith(undefined)
-          : options.workspaceDiff()
-              .catch(() => undefined)
-              .then((diff) => observeWith(diff))
-      )
+      tracked = launchCheck()
+        .catch(() => undefined)
+        .finally(() => {
+          pending.delete(tracked);
+          if (inflight === tracked) inflight = null;
+          observing = true;
+          if (handle.agent.exhausted) {
+            hooks.event({
+              type: 'state',
+              name: handle.name,
+              hex: handle.hex,
+              state: 'exhausted',
+            });
+          }
+        });
+      inflight = tracked;
+      pending.add(tracked);
+    });
+
+    finalReviewers.push(async (answer: string): Promise<void> => {
+      if (handle.agent.exhausted) return;
+      const live = inflight;
+      if (live !== null) {
+        await bounded(live.catch(() => undefined), COMPLETION_GATE_TIMEOUT_MS);
+        if (inflightIntervened) return;
+      }
+      if (handle.agent.exhausted || inflight !== null) return;
+      observing = false;
+      let tracked: Promise<void>;
+      tracked = launchCheck(answer)
         .catch(() => undefined)
         .finally(() => {
           pending.delete(tracked);
@@ -529,6 +611,7 @@ export function watchObservers(
           }
         });
       pending.add(tracked);
+      await bounded(tracked, COMPLETION_GATE_TIMEOUT_MS);
     });
   }
 
@@ -545,6 +628,11 @@ export function watchObservers(
         }
         Promise.all([...pending]).then(done, done);
       });
+    },
+    async reviewFinal(answer: string): Promise<void> {
+      await Promise.all(
+        finalReviewers.map((review) => review(answer).catch(() => undefined)),
+      );
     },
   };
 }
