@@ -52,6 +52,10 @@ import {
   lastSummaryIndex,
   conversationRecap,
   COMPACTED_DIGEST_NOTE,
+  EVIDENCE_MAX_CHANGES,
+  changeEvidence,
+  evidenceStats,
+  failureEvidence,
   planFold,
   planTrim,
   planRequest,
@@ -251,7 +255,7 @@ import type {
   ReceiveResult,
   SessionDescription,
 } from '@applivity/plato-core';
-import type { DigestEntry } from '@applivity/plato-core';
+import type { DigestEntry, ObserverEvidence } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
 import type { ApprovalRequest, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
@@ -9406,6 +9410,7 @@ class ChatHost {
       const noticeMeta = { color: spec.hex }; // D47f: colour-tag every notice
       observers.push({ agent, name });
       const digest: DigestEntry[] = [];
+      const evidence: { changes: string[]; failure?: string } = { changes: [] };
       let observing = true;
       let errNotified = false;
       let parseErrNotified = false;
@@ -9433,6 +9438,22 @@ class ChatHost {
               e.phase
             }${e.ok === false ? ' (error)' : ''}`,
           });
+          if (e.phase === 'done') {
+            if (e.ok !== false) {
+              const change = changeEvidence(e.tool, e.args);
+              if (change !== null) {
+                evidence.changes.push(change);
+                if (evidence.changes.length > EVIDENCE_MAX_CHANGES) {
+                  evidence.changes.shift();
+                }
+              }
+            } else {
+              const failure = failureEvidence(e.tool, e.args, e.output);
+              if (failure !== null) {
+                evidence.failure = failure;
+              }
+            }
+          }
         } else if (e.type === 'text') {
           agent.noteText(e.text);
         } else if (e.type === 'context-compacted') {
@@ -9441,12 +9462,20 @@ class ChatHost {
         } else if (e.type === 'turn-started' && observing) {
           if (e.turn > 1 && !agent.exhausted) {
             observing = false; // one decision at a time; re-armed below
-            const sentDigest = agent.digest(task, digest);
+            const sentEvidence: ObserverEvidence | undefined =
+              evidence.changes.length > 0 || evidence.failure !== undefined
+                ? {
+                    changes: [...evidence.changes],
+                    ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+                  }
+                : undefined;
+            const stats = evidenceStats(sentEvidence);
+            const recordDigest = agent.digest(task, digest);
             const checkIn = agent.inputTokens;
             const checkOut = agent.outputTokens;
             let tracked: Promise<void>;
             tracked = agent
-              .observe(task, digest)
+              .observe(task, digest, sentEvidence)
               .then((a) => {
                 bus.emit({
                   type: 'observer-check',
@@ -9457,7 +9486,8 @@ class ChatHost {
                   ...('message' in a && a.message !== undefined ? { message: a.message } : {}),
                   inputTokens: agent.inputTokens - checkIn,
                   outputTokens: agent.outputTokens - checkOut,
-                  digest: sentDigest,
+                  digest: recordDigest,
+                  ...(stats === undefined ? {} : { evidence: stats }),
                 });
                 if (agent.lastError !== null && !errNotified) {
                   errNotified = true;

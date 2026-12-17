@@ -1576,6 +1576,11 @@ async function runLoop(
       phase: 'done',
       ok: outcome.ok,
       args,
+      // D49hg: bounded tail of a failed tool's output for the observer check;
+      // the transcript strips it (D24c), so it stays in memory only.
+      ...(outcome.ok === false && outcome.output.length > 0
+        ? { output: outcome.output.slice(-4000) }
+        : {}),
       ...(relayDigest === undefined ? {} : { relay: relayDigest }),
     });
     // D49av: the host gets one chance to add to what the model is told about a

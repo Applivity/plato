@@ -511,6 +511,80 @@ describe('philosopher context (D49hd)', () => {
     expect(seen[0]).not.toContain('EARLIER CONVERSATION');
   });
 
+  it('sends bounded edit and failure evidence to the philosopher but not the record (D49hg)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'a.py', content: 'CODE_LINE = 1\n' },
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: false,
+      args: { command: 'python3 -m unittest' },
+      output: 'AssertionError: FAILURE_LINE',
+    });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    await delay(10);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('RECENT FILE CHANGES (truncated):');
+    expect(seen[0]).toContain('CODE_LINE = 1');
+    expect(seen[0]).toContain('LAST FAILED TOOL OUTPUT (truncated):');
+    expect(seen[0]).toContain('FAILURE_LINE');
+    expect(checks).toHaveLength(1);
+    expect(checks[0]?.digest).not.toContain('CODE_LINE');
+    expect(checks[0]?.digest).not.toContain('FAILURE_LINE');
+    expect(checks[0]?.evidence).toEqual({
+      changes: 1,
+      failure: true,
+      chars: expect.any(Number),
+    });
+  });
+
   it('settles an in-flight check before the run closes, and reports its tokens', async () => {
     let release: ((value: TurnResponse) => void) | undefined;
     const slow: ChatProvider = {

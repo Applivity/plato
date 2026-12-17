@@ -49,6 +49,142 @@ export interface DigestEntry {
 }
 
 /**
+ * D49hg: bounded evidence from the run's own tool calls, sent to the
+ * philosopher with the digest. A philosopher never reads the workspace itself;
+ * code and test output are therefore attached per check and are NOT written
+ * to the run record (the record keeps only `evidenceStats`).
+ */
+export interface ObserverEvidence {
+  /** Recent successful edit excerpts, already bounded. */
+  changes: string[];
+  /** The latest failed tool/command output excerpt, already bounded. */
+  failure?: string;
+}
+
+export interface ObserverEvidenceStats {
+  changes: number;
+  failure: boolean;
+  chars: number;
+}
+
+/** Keep the four most recent changes; each is bounded to about 900 chars. */
+export const EVIDENCE_MAX_CHANGES = 4;
+export const EVIDENCE_CHANGE_MAX_CHARS = 900;
+export const EVIDENCE_FAILURE_MAX_CHARS = 1200;
+
+function clipHead(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function clipTail(text: string, max: number): string {
+  return text.length <= max ? text : `…${text.slice(-(max - 1))}`;
+}
+
+function evidenceTarget(args: unknown): string {
+  if (typeof args !== 'object' || args === null) {
+    return '';
+  }
+  const a = args as Record<string, unknown>;
+  if (typeof a['path'] === 'string') {
+    return a['path'].slice(0, 120);
+  }
+  if (typeof a['command'] === 'string') {
+    return a['command'].slice(0, 120);
+  }
+  return '';
+}
+
+function formatDiffEntries(
+  entries: { path: string; diffs: unknown }[],
+  max: number,
+): string {
+  const parts: string[] = [];
+  for (const entry of entries) {
+    const blocks: string[] = [];
+    if (Array.isArray(entry.diffs)) {
+      for (const raw of entry.diffs) {
+        if (typeof raw !== 'object' || raw === null) continue;
+        const block = raw as Record<string, unknown>;
+        const search = block['search'];
+        const replace = block['replace'];
+        if (typeof search !== 'string' || typeof replace !== 'string') continue;
+        blocks.push(
+          `- ${search.replace(/\n/g, '\n  ')}\n+ ${replace.replace(/\n/g, '\n  ')}`,
+        );
+      }
+    }
+    parts.push(`--- ${entry.path}\n${blocks.join('\n')}`);
+  }
+  return clipHead(parts.join('\n'), max);
+}
+
+/** Formats a successful edit tool call as bounded change evidence. */
+export function changeEvidence(tool: string, args: unknown): string | null {
+  if (typeof args !== 'object' || args === null) {
+    return null;
+  }
+  const a = args as Record<string, unknown>;
+  if (
+    tool === 'write_file' &&
+    typeof a['path'] === 'string' &&
+    typeof a['content'] === 'string'
+  ) {
+    return clipHead(`--- ${a['path']}\n${a['content']}`, EVIDENCE_CHANGE_MAX_CHARS);
+  }
+  if (tool === 'apply_diff' && typeof a['path'] === 'string' && Array.isArray(a['diffs'])) {
+    return formatDiffEntries(
+      [{ path: a['path'], diffs: a['diffs'] }],
+      EVIDENCE_CHANGE_MAX_CHARS,
+    );
+  }
+  if (tool === 'apply_patch' && Array.isArray(a['patches'])) {
+    const entries: { path: string; diffs: unknown }[] = [];
+    for (const raw of a['patches']) {
+      if (typeof raw !== 'object' || raw === null) continue;
+      const p = raw as Record<string, unknown>;
+      if (typeof p['path'] !== 'string') continue;
+      entries.push({ path: p['path'], diffs: p['diffs'] });
+    }
+    if (entries.length === 0) {
+      return null;
+    }
+    return formatDiffEntries(entries, EVIDENCE_CHANGE_MAX_CHARS);
+  }
+  return null;
+}
+
+/** Formats a failed tool call's output as bounded failure evidence. */
+export function failureEvidence(
+  tool: string,
+  args: unknown,
+  output: unknown,
+): string | null {
+  if (typeof output !== 'string' || output.trim().length === 0) {
+    return null;
+  }
+  const target = evidenceTarget(args);
+  const header = `${tool}${target.length > 0 ? ` ${target}` : ''} failed:`;
+  return `${header}\n${clipTail(output.trim(), EVIDENCE_FAILURE_MAX_CHARS)}`;
+}
+
+/** Small safe metadata stored in the run record instead of the evidence text. */
+export function evidenceStats(
+  evidence: ObserverEvidence | undefined,
+): ObserverEvidenceStats | undefined {
+  if (evidence === undefined) {
+    return undefined;
+  }
+  const changes = evidence.changes.filter((c) => c.trim().length > 0);
+  const failure = evidence.failure?.trim() ?? '';
+  if (changes.length === 0 && failure.length === 0) {
+    return undefined;
+  }
+  const chars =
+    changes.reduce((sum, c) => sum + c.length, 0) + failure.length;
+  return { changes: changes.length, failure: failure.length > 0, chars };
+}
+
+/**
  * A pause or a cancel message is read by the user as one notice row, so it
  * arrives as one line: whitespace runs collapse, and a long reply is cut at a
  * length that fits the row. `undefined` when the model wrote nothing usable,
@@ -131,7 +267,7 @@ export class ObserverAgent {
   }
 
   /** Builds the condensed run digest for the model. */
-  digest(task: string, entries: DigestEntry[]): string {
+  digest(task: string, entries: DigestEntry[], evidence?: ObserverEvidence): string {
     const lines = [`TASK: ${task}`];
     const recap = this.opts.recap?.trim() ?? '';
     if (recap.length > 0) {
@@ -143,6 +279,21 @@ export class ObserverAgent {
     }
     for (const e of entries.slice(-40)) {
       lines.push(e.kind === 'tool' ? `[tool] ${e.text}` : `[${e.kind}] ${e.text}`);
+    }
+    const changes = (evidence?.changes ?? [])
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0)
+      .slice(-EVIDENCE_MAX_CHANGES);
+    if (changes.length > 0) {
+      lines.push('RECENT FILE CHANGES (truncated):');
+      for (const change of changes) {
+        lines.push(change);
+      }
+    }
+    const failure = evidence?.failure?.trim() ?? '';
+    if (failure.length > 0) {
+      lines.push('LAST FAILED TOOL OUTPUT (truncated):');
+      lines.push(failure);
     }
     // The coder's recent narration is the strongest steering signal: it says
     // what the coder believes it is doing. Keep the tail (most recent), not
@@ -162,7 +313,11 @@ export class ObserverAgent {
   }
 
   /** Asks the observer for one action; permission tiers are enforced. */
-  async observe(task: string, entries: DigestEntry[]): Promise<ObserverAction> {
+  async observe(
+    task: string,
+    entries: DigestEntry[],
+    evidence?: ObserverEvidence,
+  ): Promise<ObserverAction> {
     if (this.exhausted) {
       return { action: 'noop' };
     }
@@ -180,7 +335,7 @@ export class ObserverAgent {
           {
             role: 'user',
             content: [
-              { type: 'text', text: this.digest(task, entries) },
+              { type: 'text', text: this.digest(task, entries, evidence) },
             ],
           },
         ],

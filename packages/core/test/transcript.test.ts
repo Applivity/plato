@@ -286,6 +286,50 @@ describe('TranscriptWriter', () => {
     });
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('strips failed tool output and keeps only evidence counts (D49hg)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'plato-t-obs-ev-'));
+    const runsDir = join(dir, 'runs');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 'fix bugs', root: dir });
+    writer.attach(bus);
+    bus.emit({
+      type: 'run-started',
+      runId: 'obs2',
+      task: 'fix bugs',
+      model: 'm',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'obs2',
+      tool: 'shell',
+      phase: 'done',
+      ok: false,
+      args: { command: 'python3 -m unittest' },
+      output: 'OUTPUTMUSTNOTLEAK AssertionError',
+    });
+    bus.emit({
+      type: 'observer-check',
+      runId: 'obs2',
+      name: 'Aristotle',
+      model: 'm',
+      action: 'noop',
+      inputTokens: 10,
+      outputTokens: 2,
+      digest: 'TASK: fix bugs',
+      evidence: { changes: 1, failure: true, chars: 1200 },
+    });
+    writer.close();
+
+    const name = readdirSync(runsDir).find((f) => f.endsWith('.jsonl'));
+    expect(name).toBeDefined();
+    const raw = readFileSync(join(runsDir, name!), 'utf8');
+    expect(raw).not.toContain('OUTPUTMUSTNOTLEAK');
+    expect(raw).not.toContain('"output"');
+    expect(raw).toContain('"evidence":{"changes":1,"failure":true,"chars":1200}');
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 function safeList(p: string): string[] {

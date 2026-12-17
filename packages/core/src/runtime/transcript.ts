@@ -72,7 +72,7 @@ function redact(event: AgentEvent): Record<string, unknown> {
   const e = event as unknown as Record<string, unknown>;
   switch (event.type) {
     case 'tool-event': {
-      const { args: _args, ...rest } = e;
+      const { args: _args, output: _output, ...rest } = e;
       return rest;
     }
     case 'approval-requested': {

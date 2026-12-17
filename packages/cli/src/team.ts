@@ -2,13 +2,17 @@ import {
   COMPACTED_DIGEST_NOTE,
   DEFAULT_MAX_INTERVENTIONS,
   DuoConfigError,
+  EVIDENCE_MAX_CHANGES,
   ObserverAgent,
   TeamConfigError,
+  changeEvidence,
   colorHex,
   createProvider,
   defaultAcademyMembers,
   defaultDuoPhilosopher,
   duoObserverSpec,
+  evidenceStats,
+  failureEvidence,
   loadDuoConfig,
   loadTeamConfig,
   splitModelRef,
@@ -16,6 +20,7 @@ import {
   type ChatProvider,
   type DigestEntry,
   type ModelPrice,
+  type ObserverEvidence,
   type RunController,
 } from '@applivity/plato-core';
 import type { PlatoConfig, Team } from './config.js';
@@ -265,6 +270,7 @@ export function watchObservers(
 
   for (const handle of handles) {
     const digest: DigestEntry[] = [];
+    const evidence: { changes: string[]; failure?: string } = { changes: [] };
     let observing = true;
     let errorNotified = false;
     let parseErrorNotified = false;
@@ -283,6 +289,22 @@ export function watchObservers(
             event.ok === false ? ' (error)' : ''
           }`,
         });
+        if (event.phase === 'done') {
+          if (event.ok !== false) {
+            const change = changeEvidence(event.tool, event.args);
+            if (change !== null) {
+              evidence.changes.push(change);
+              if (evidence.changes.length > EVIDENCE_MAX_CHANGES) {
+                evidence.changes.shift();
+              }
+            }
+          } else {
+            const failure = failureEvidence(event.tool, event.args, event.output);
+            if (failure !== null) {
+              evidence.failure = failure;
+            }
+          }
+        }
         return;
       }
       if (event.type === 'text') {
@@ -307,12 +329,20 @@ export function watchObservers(
         hex: handle.hex,
         state: 'thinking',
       });
-      const sentDigest = handle.agent.digest(options.task, digest);
+      const sentEvidence: ObserverEvidence | undefined =
+        evidence.changes.length > 0 || evidence.failure !== undefined
+          ? {
+              changes: [...evidence.changes],
+              ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
+            }
+          : undefined;
+      const stats = evidenceStats(sentEvidence);
+      const recordDigest = handle.agent.digest(options.task, digest);
       const checkIn = handle.agent.inputTokens;
       const checkOut = handle.agent.outputTokens;
       let tracked: Promise<void>;
       tracked = handle.agent
-        .observe(options.task, digest)
+        .observe(options.task, digest, sentEvidence)
         .then((action) => {
           options.bus.emit({
             type: 'observer-check',
@@ -323,7 +353,8 @@ export function watchObservers(
             ...('message' in action && action.message !== undefined ? { message: action.message } : {}),
             inputTokens: handle.agent.inputTokens - checkIn,
             outputTokens: handle.agent.outputTokens - checkOut,
-            digest: sentDigest,
+            digest: recordDigest,
+            ...(stats === undefined ? {} : { evidence: stats }),
           });
           if (handle.agent.lastError !== null && !errorNotified) {
             errorNotified = true;

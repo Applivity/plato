@@ -3286,8 +3286,9 @@ export function chatHtml(
           line('bot', 'Run failed: ' + String(e.error ?? ''));
           break;
         case 'observer-check': {
-          // D49he: what the philosopher saw. Closed by default; the body is
-          // the exact digest sent to it, in a pre element so it stays text.
+          // D49he/D49hg: what the philosopher saw. Closed by default; the
+          // body is the recorded digest, plus a safe note when edit/failure
+          // evidence was attached live but not written to the run record.
           const details = el('details', 'obscheck');
           const summary = el('summary');
           const action = String(e.action || 'noop');
@@ -3299,7 +3300,23 @@ export function chatHtml(
             + what + why + (tok > 0 ? ' · ' + kfmt(tok) + ' tok' : '');
           details.appendChild(summary);
           const digest = document.createElement('pre');
-          digest.textContent = String(e.digest || '');
+          let shown = String(e.digest || '');
+          const ev = e.evidence && typeof e.evidence === 'object' ? e.evidence : null;
+          if (ev) {
+            const bits = [];
+            if (Number(ev.changes || 0) > 0) {
+              const n = Number(ev.changes);
+              bits.push(n + ' file change' + (n === 1 ? '' : 's'));
+            }
+            if (ev.failure === true) bits.push('failed tool output');
+            if (bits.length > 0) {
+              shown += '\\n\\n[Attached to the live check and not stored in the run record: '
+                + bits.join(', ')
+                + (Number(ev.chars || 0) > 0 ? ' (' + Number(ev.chars).toLocaleString('en-US') + ' chars)' : '')
+                + '.]';
+            }
+          }
+          digest.textContent = shown;
           details.appendChild(digest);
           hbody.appendChild(details);
           break;

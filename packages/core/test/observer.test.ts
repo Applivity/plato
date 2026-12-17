@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ObserverAgent, RECAP_MAX_CHARS } from '../src/runtime/observer.js';
+import {
+  EVIDENCE_CHANGE_MAX_CHARS,
+  EVIDENCE_FAILURE_MAX_CHARS,
+  ObserverAgent,
+  RECAP_MAX_CHARS,
+  changeEvidence,
+  evidenceStats,
+  failureEvidence,
+} from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
 
 function fakeProvider(reply: string | Error): ChatProvider {
@@ -299,5 +307,106 @@ describe('ObserverAgent', () => {
     expect(seenSystem).not.toContain('PROJECT TUNING');
     expect(seenSystem).not.toContain('AGENTS BODY');
     expect(seenSystem).toContain('A SKEPTICAL REVIEWER');
+  });
+});
+
+describe('observer evidence (D49hg)', () => {
+  it('formats write_file, apply_diff and apply_patch edits as bounded change evidence', () => {
+    expect(changeEvidence('write_file', { path: 'a.py', content: 'x = 1\n' })).toContain(
+      '--- a.py\nx = 1',
+    );
+    const diff = changeEvidence('apply_diff', {
+      path: 'b.py',
+      diffs: [{ search: 'old()', replace: 'new()' }],
+    });
+    expect(diff).toContain('--- b.py');
+    expect(diff).toContain('- old()');
+    expect(diff).toContain('+ new()');
+    const patch = changeEvidence('apply_patch', {
+      patches: [
+        { path: 'a.py', diffs: [{ search: 'a', replace: 'b' }] },
+        { path: 'b.py', diffs: [{ search: 'c', replace: 'd' }] },
+      ],
+    });
+    expect(patch).toContain('--- a.py');
+    expect(patch).toContain('--- b.py');
+    expect(changeEvidence('read_file', { path: 'a.py' })).toBeNull();
+    const huge = changeEvidence('write_file', {
+      path: 'big.py',
+      content: 'x'.repeat(EVIDENCE_CHANGE_MAX_CHARS + 500),
+    });
+    expect(huge?.length).toBeLessThanOrEqual(EVIDENCE_CHANGE_MAX_CHARS);
+    expect(huge?.endsWith('…')).toBe(true);
+  });
+
+  it('formats failed tool output with the tail and a bound', () => {
+    const failed = failureEvidence(
+      'shell',
+      { command: 'python3 -m unittest' },
+      'trace\nAssertionError: expected 2 got 1',
+    );
+    expect(failed).toContain('shell python3 -m unittest failed:');
+    expect(failed).toContain('AssertionError: expected 2 got 1');
+    expect(failureEvidence('shell', { command: 'true' }, '   ')).toBeNull();
+    const long = failureEvidence('shell', { command: 'pytest' }, 'x'.repeat(5000));
+    const body = long?.split('\n')[1] ?? '';
+    expect(body.length).toBeLessThanOrEqual(EVIDENCE_FAILURE_MAX_CHARS);
+    expect(body.startsWith('…')).toBe(true);
+  });
+
+  it('reports safe evidence counts without the evidence text', () => {
+    expect(evidenceStats(undefined)).toBeUndefined();
+    expect(evidenceStats({ changes: [] })).toBeUndefined();
+    expect(evidenceStats({ changes: ['abc'], failure: 'def' })).toEqual({
+      changes: 1,
+      failure: true,
+      chars: 6,
+    });
+  });
+
+  it('puts changes and failure evidence in the digest before the narration tail', async () => {
+    let seen = '';
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req) {
+        seen = (req.messages[0]?.content[0] as { text: string }).text;
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const o = new ObserverAgent(p, OPTS);
+    o.noteText('The worker says it is done.');
+    await o.observe(
+      'fix the bug',
+      [{ kind: 'tool', text: 'shell done' }],
+      {
+        changes: ['--- a.py\nx = 1'],
+        failure: 'shell python3 -m unittest failed:\nAssertionError',
+      },
+    );
+    expect(seen).toContain('RECENT FILE CHANGES (truncated):\n--- a.py\nx = 1');
+    expect(seen).toContain(
+      'LAST FAILED TOOL OUTPUT (truncated):\nshell python3 -m unittest failed:\nAssertionError',
+    );
+    expect(seen.indexOf('RECENT FILE CHANGES')).toBeLessThan(
+      seen.indexOf('CODER RECENT REPLY'),
+    );
+    expect(seen.indexOf('LAST FAILED TOOL OUTPUT')).toBeLessThan(
+      seen.indexOf('CODER RECENT REPLY'),
+    );
+  });
+
+  it('keeps only the newest four changes and omits empty evidence', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: ['--- 1', '--- 2', '--- 3', '--- 4', '--- 5'],
+    });
+    expect(d).not.toContain('--- 1');
+    expect(d).toContain('--- 5');
+    const empty = o.digest('t', [], { changes: ['   '] });
+    expect(empty).not.toContain('RECENT FILE CHANGES');
+    expect(empty).not.toContain('LAST FAILED TOOL OUTPUT');
   });
 });
