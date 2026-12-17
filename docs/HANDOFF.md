@@ -1332,15 +1332,16 @@ before any of it is trusted:**
    must be rebuilt after a core source change, or a new field arrives
    `undefined`** — the terminal once read "allow undefined this session"; the
    fix is the rebuild, not a code change. Rebuild before trusting a table change.
-2. `pnpm -r test` — the unit tests. **Current: `packages/core` 1,095 passed and
-   1 skipped, `packages/cli` 390 and `packages/vscode` 3/3** (verified 2026-11-26). **The VS Code
+2. `pnpm -r test` — the unit tests. **Current: `packages/core` 1,488 passed and
+   1 skipped, `packages/cli` 526, `packages/vscode` 47/47 and the VS host suite passes**
+   (verified 2026-12-17). **The VS Code
    package's host suite** — `test/pause-notice.test.mjs`, `test/park-hint.test.mjs`
    and `test/approval-label.test.mjs` — runs against the compiled extension, the
    Visual Studio shim and a scripted model, so `pnpm -r test` runs it. The counts
    are restated in Current state for a compacted session; when they move, update
    both, and trust a fresh suite run over either.
-3. `pnpm run render` — the real-DOM render suites. **Current: 1,023 assertions,
-   0 failures** (verified 2026-11-26), or `render:fast` to reuse the bundle. Add
+3. `pnpm run render` — the real-DOM render suites. **Current: 1,234 assertions,
+   0 failures** (verified 2026-12-17), or `render:fast` to reuse the bundle. Add
    an assertion here for any UI defect you fix, and prove it falsifiable.
 3b. `node scripts/smoke-stream.mjs` — when the change touches a provider
    adapter, run the check the mocked unit tests cannot make: the real SDK against
