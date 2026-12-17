@@ -11660,3 +11660,42 @@ same unpublished round (0.31.60 / 0.5.41 / 0.5.25), so no new numbers.
 - **Not changed on purpose:** the compact-model Settings tip still uses the
   static table (`listPrice`), and the unattended pause rule stays as shipped
   (benchmark runs configure a guidance-only Duo arm where needed).
+
+**D49hg — philosophers receive bounded edit and failure evidence in the digest, and the run record keeps only safe counts (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-17).**
+
+The benchmark pilots showed that a philosopher saw only tool names and
+narration, so it could not judge the code or test output the worker was
+looking at. The first architecture change gives each stateless check bounded
+evidence from the run's own tool calls, without giving the philosopher file
+access and without writing raw code or output to the run record.
+
+- **Edit excerpts.** A successful `write_file`, `apply_diff` or `apply_patch`
+  adds a bounded excerpt (`--- path`, content or `- search` / `+ replace`
+  lines, 900 characters each) to the per-run evidence buffer; the last four
+  changes are kept (`EVIDENCE_MAX_CHANGES`). `changeEvidence` in core formats
+  them; non-edit tools add nothing.
+- **Failure tail.** A failed tool call carries its output tail in memory on
+  the `tool-event` done event (`loop.ts` emits the last 4,000 characters).
+  `failureEvidence` formats `tool [target] failed:` plus the tail clipped to
+  1,200 characters; the latest failure replaces the previous one.
+- **Digest, not record.** `ObserverAgent.digest(task, entries, evidence?)`
+  places `RECENT FILE CHANGES (truncated):` and
+  `LAST FAILED TOOL OUTPUT (truncated):` before the narration. Both hosts
+  (CLI `watchObservers` and VS Code/Visual Studio `extension.ts`) pass the
+  same evidence to the live observation but build the recorded digest without
+  it; `observer-check` stores only `evidence: { changes, failure, chars }`,
+  and the transcript redactor strips `output` from `tool-event` alongside
+  `args`. History → Run Records notes what was attached to the live check and
+  not stored.
+- **Tests.** Core: formatting of all three edit tools, bounded failure tail,
+  stats, digest placement and the four-change cap. CLI: a Duo run whose
+  philosopher receives the bounded evidence while the record carries counts
+  only. VS Code: new `philosopher-evidence.test.mjs` drives a real scripted
+  Duo run through an approved write and failed shell command and checks the
+  stub's observer requests and raw run-record text. Transcript: failed output
+  is stripped and evidence counts stay. Verified: `tsc -b --force` clean; core
+  63 files / 1,488 passed (1 skipped); CLI 39 files / 526 passed; VS Code
+  47/47; VS host suite passes; ALL RENDER SUITES PASS. Committed at `9399489`.
+- **Not changed on purpose:** philosophers still do not read the workspace;
+  evidence is derived only from tool calls already in the run. Versions stay
+  0.31.60 / 0.5.41 / 0.5.25 because the round is unpublished.
