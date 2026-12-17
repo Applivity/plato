@@ -43,8 +43,14 @@ try {
   const host = await startHost();
   await setScript(
     [
-      { calls: [{ tool: 'read_file', args: { path: 'g-note1.txt' } }] },
-      { calls: [{ tool: 'read_file', args: { path: 'g-note2.txt' } }] },
+      {
+        text: 'I will read the first note.',
+        calls: [{ tool: 'read_file', args: { path: 'g-note1.txt' } }],
+      },
+      {
+        text: 'I will read the second note.',
+        calls: [{ tool: 'read_file', args: { path: 'g-note2.txt' } }],
+      },
       { text: 'Done.' },
     ],
     [{ action: 'guidance', message: GUIDANCE }, { action: 'noop' }, { action: 'noop' }],
@@ -73,6 +79,14 @@ try {
   assert.ok(
     calls[1].includes(`YOUR PREVIOUS GUIDANCE: ${GUIDANCE}`),
     'the next check sees the guidance this philosopher already sent',
+  );
+  assert.ok(
+    calls[1].includes('I will read the second note.'),
+    'the next check sees the reply from the current turn',
+  );
+  assert.ok(
+    !calls[1].includes('I will read the first note.'),
+    'the next check does not accumulate an earlier turn reply',
   );
   assert.ok(
     posts.some((m) => m.type === 'notice' && String(m.text).includes(`guidance: ${GUIDANCE}`)),

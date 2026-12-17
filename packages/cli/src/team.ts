@@ -587,6 +587,10 @@ export function watchObservers(
         }
         return;
       }
+      if (event.type === 'turn-started') {
+        handle.agent.beginTurn();
+        return;
+      }
       if (event.type === 'text') {
         handle.agent.noteText(event.text);
         return;

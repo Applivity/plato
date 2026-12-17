@@ -613,7 +613,12 @@ const SYSTEM =
   'changes to tracked files made since this run started. If a ' +
   'YOUR PREVIOUS GUIDANCE line is in the ' +
   'digest, the coder has already seen that point: do not repeat it unless ' +
-  'new evidence shows it is still unaddressed. ' +
+  'new evidence shows it is still unaddressed. A change to the working-tree ' +
+  'diff since your last guidance is the new evidence that reopens a point. ' +
+  'If the coder answered your point or explained that the requested behavior ' +
+  'is outside the task, accept that answer and do not ask again in ' +
+  'different words. Never resend the same demand reworded, and do not use ' +
+  'a check to make the coder defend the same point again. ' +
   'When the digest says FINAL ANSWER REVIEW, the coder has produced its final ' +
   'answer and the run will finish unless you object. Check that answer ' +
   'against the working-tree diff and the latest command output: intervene ' +
@@ -657,7 +662,19 @@ export class ObserverAgent {
   outputTokens = 0;
   /** Estimated USD across all checks; 0 when the model is unpriced. */
   costUsd = 0;
-  private lastText = '';
+  /**
+   * D49hk: narration is per turn. The old single buffer mixed every earlier
+   * reply (including an older final summary) into "CODER RECENT REPLY", so a
+   * live check misread stale text as the coder's latest reply.
+   */
+  private currentTurnText = '';
+  private lastReplyText = '';
+  /**
+   * D49hk: working-tree diff state at the last guidance sent. A live check
+   * cannot send another guidance until the tree changes; a final-answer review
+   * is still allowed because the final answer itself is new evidence.
+   */
+  private lastGuidanceDiff: string | undefined = undefined;
 
   constructor(
     private readonly provider: ChatProvider,
@@ -673,7 +690,7 @@ export class ObserverAgent {
     task: string,
     entries: DigestEntry[],
     evidence?: ObserverEvidence,
-    narration: string = this.lastText,
+    narration: string = this.narrationSnapshot(),
     finalAnswer?: string,
   ): string {
     const lines = [`TASK: ${task}`];
@@ -750,15 +767,29 @@ export class ObserverAgent {
     return lines.join('\n');
   }
 
+  /** D49hk: a new worker turn starts; keep only the last finished reply. */
+  beginTurn(): void {
+    if (this.currentTurnText.trim().length > 0) {
+      this.lastReplyText = this.currentTurnText;
+    }
+    this.currentTurnText = '';
+  }
+
   noteText(text: string): void {
     if (text.trim().length > 0) {
-      this.lastText += (this.lastText ? '\n' : '') + text;
+      this.currentTurnText += (this.currentTurnText ? '\n' : '') + text;
     }
   }
 
-  /** D49hh: freeze the narration at check time before an async evidence read. */
+  /**
+   * D49hh/D49hk: freeze the narration at check time before an async evidence
+   * read. This turn's reply wins; a tool-only turn falls back to the most
+   * recent earlier reply, never to every reply accumulated across the run.
+   */
   narrationSnapshot(): string {
-    return this.lastText;
+    return this.currentTurnText.length > 0
+      ? this.currentTurnText
+      : this.lastReplyText;
   }
 
   /** Asks the observer for one action; permission tiers are enforced. */
@@ -766,7 +797,7 @@ export class ObserverAgent {
     task: string,
     entries: DigestEntry[],
     evidence?: ObserverEvidence,
-    narration: string = this.lastText,
+    narration: string = this.narrationSnapshot(),
     finalAnswer?: string,
     signal?: AbortSignal,
   ): Promise<ObserverAction> {
@@ -852,6 +883,20 @@ export class ObserverAgent {
     if (parsed.action === 'cancel' && !this.opts.cancel) {
       this.degraded += 1;
       return { action: 'noop' };
+    }
+    if (parsed.action === 'guidance') {
+      const diff = evidence?.diff;
+      if (
+        finalAnswer === undefined &&
+        diff !== undefined &&
+        this.lastGuidanceDiff === diff
+      ) {
+        // D49hk: the coder has not changed a tracked file since the last
+        // guidance. Repeating the demand in new words only burns budget and
+        // hides the completion gate.
+        return { action: 'noop' };
+      }
+      this.lastGuidanceDiff = diff;
     }
     if (parsed.action !== 'noop') {
       this.interventions += 1;

@@ -638,6 +638,90 @@ describe('observer evidence (D49hg/D49hh)', () => {
     expect(seen).toContain('CODER RECENT REPLY (truncated to last 1500 chars): at check time');
     expect(seen).not.toContain('arrived during the async read');
   });
+
+  it('keeps narration to the latest turn instead of every earlier reply (D49hk)', async () => {
+    let seen = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req) {
+          seen = (req.messages[0]?.content[0] as { text: string }).text;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    o.noteText('OLD FINAL SUMMARY: I did not add a test and 201 passed.');
+    o.beginTurn();
+    o.noteText('I added the regression test and reran the file.');
+    await o.observe('t', [], undefined, o.narrationSnapshot());
+    expect(seen).toContain('CODER RECENT REPLY');
+    expect(seen).toContain('I added the regression test and reran the file.');
+    expect(seen).not.toContain('OLD FINAL SUMMARY');
+
+    // A tool-only turn keeps only the most recent reply as context.
+    o.beginTurn();
+    expect(o.narrationSnapshot()).toBe('I added the regression test and reran the file.');
+    o.beginTurn();
+    expect(o.narrationSnapshot()).toBe('I added the regression test and reran the file.');
+  });
+
+  it('holds back a repeated live guidance until the working-tree diff changes (D49hk)', async () => {
+    let reply = '{"action":"guidance","message":"Run the failing test."}';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn() {
+          return {
+            content: [{ type: 'text', text: reply }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    const diffA = 'diff --git a/a.py b/a.py\n+ one';
+    const first = await o.observe('t', [], { changes: [], diff: diffA });
+    expect(first.action).toBe('guidance');
+    expect(o.interventions).toBe(1);
+
+    // Same working tree, reworded demand: held back, no intervention used.
+    reply = '{"action":"guidance","message":"Please rerun the test and do not call it done."}';
+    const repeat = await o.observe('t', [], { changes: [], diff: diffA });
+    expect(repeat.action).toBe('noop');
+    expect(o.interventions).toBe(1);
+
+    // A new file change reopens guidance.
+    const changed = await o.observe('t', [], {
+      changes: [],
+      diff: 'diff --git a/a.py b/a.py\n+ one\n+ two',
+    });
+    expect(changed.action).toBe('guidance');
+    expect(o.interventions).toBe(2);
+
+    // The final-answer review is not gated: the end of the run is new evidence.
+    const gate = await o.observe('t', [], {
+      changes: [],
+      diff: 'diff --git a/a.py b/a.py\n+ one\n+ two',
+    }, undefined, 'All tests pass.');
+    expect(gate.action).toBe('guidance');
+    expect(o.interventions).toBe(3);
+  });
+
+  it('does not gate guidance when no working-tree diff is available (D49hk)', async () => {
+    const o = new ObserverAgent(
+      fakeProvider('{"action":"guidance","message":"Run the tests."}'),
+      OPTS,
+    );
+    const a = await o.observe('t', [], { changes: [] });
+    const b = await o.observe('t', [], { changes: [] });
+    expect(a.action).toBe('guidance');
+    expect(b.action).toBe('guidance');
+    expect(o.interventions).toBe(2);
+  });
 });
 
 describe('observer command context and completion gate (D49hi)', () => {

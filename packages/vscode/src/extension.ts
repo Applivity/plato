@@ -9691,6 +9691,8 @@ class ChatHost {
               }
             }
           }
+        } else if (e.type === 'turn-started') {
+          agent.beginTurn();
         } else if (e.type === 'text') {
           agent.noteText(e.text);
         } else if (e.type === 'context-compacted') {

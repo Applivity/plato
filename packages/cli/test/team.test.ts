@@ -804,6 +804,55 @@ describe('philosopher context (D49hd)', () => {
     expect(checks[1]?.digest).toContain('YOUR PREVIOUS GUIDANCE: Run the tests before reporting done.');
   });
 
+  it('resets the observer narration at each new turn (D49hk)', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: false,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      {
+        config: config(),
+        env: { PLATO_KEY_STUB: 'sk-test' },
+        provider: () => capturing({ action: 'noop' }, seen),
+      },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({ type: 'text', runId: 'r', text: 'OLD FINAL SUMMARY: no test added.' });
+    bus.emit({ type: 'turn-started', runId: 'r', turn: 2 });
+    bus.emit({ type: 'text', runId: 'r', text: 'New reply: added the test and reran it.' });
+    await watchers.reviewTurn();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('New reply: added the test and reran it.');
+    expect(seen[0]).not.toContain('OLD FINAL SUMMARY');
+    expect(checks).toHaveLength(1);
+  });
+
   it('keeps tool edits when the diff is truncated and notes a clean tracked tree (D49hh)', async () => {
     const seen: string[] = [];
     const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
