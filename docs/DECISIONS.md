@@ -11778,3 +11778,62 @@ success could sit beside newer evidence.
   are not contents); a check waits one git read in a git work tree before
   asking (~20–40 ms), and the prior one-decision-at-a-time rule for
   overlapping turn boundaries is unchanged.
+
+
+**D49hi — completion gate and truthful command context for philosophers (VS Code 0.31.60, Visual Studio 0.5.41, CLI 0.5.25, 2026-12-17).**
+
+The SWE-bench re-pilot showed that philosophers were still checked only at
+turn start and that the command header was clipped to 120 characters, so the
+observer could not see flags or a `git stash` later in a compound command and
+could misread a stashed or baseline run as the current tree. This round adds a
+completion gate before "done" and makes command evidence carry its full bounded
+command and tree-state warning. Versions stay 0.31.60 / 0.5.41 / 0.5.25
+because the round is unpublished.
+
+- **Completion gate in the loop.** `LoopOptions.finalAnswerReview(answer)` is
+  called once for a non-empty, non-truncated final answer after the answer is
+  committed and shown and after the existing pause/auto-continue handling,
+  before the run is reported complete. The callback receives only the last
+  turn's text. Guidance queued by the review continues the SAME run in a fresh
+  worker turn; a pause parks at the gate; a cancel ends as `cancelled` with the
+  answer kept; a callback error never ends the run. A capped answer is not
+  reviewed (`cap` is not completion), and an empty answer is skipped.
+- **Final-answer digest and prompt.** `ObserverAgent.digest` / `observe` take an
+  optional final answer and append a bounded `FINAL ANSWER REVIEW` section
+  (head+tail at 3,000 chars) before `CODER RECENT REPLY`. The system prompt
+  tells the observer that this is the last chance to object and to intervene
+  only for a material gap or a claim the shown diff/output contradicts. The
+  run record's `observer-check` event carries `final: true` for these checks;
+  History → Run Records labels them as final-answer checks.
+- **Hosts and budgets.** The CLI's `watchObservers` returns `reviewFinal(answer)`
+  and `packages/cli/src/host.ts` passes it as `finalAnswerReview`; the VS Code
+  host does the same with one reviewer per started philosopher. Each final
+  check is bounded by `COMPLETION_GATE_TIMEOUT_MS` (20 s) and an `AbortSignal`
+  passed to the provider; a timed-out check emits nothing and acts on nothing.
+  When a live turn-start check is still in flight, the gate waits for it
+  (bounded) and skips the final check if that live check already intervened,
+  so one turn is not steered twice. A philosopher that has already spent its
+  `maxInterventions` is not consulted at the gate (the per-philosopher budget
+  from D49fy still bounds it); every final check that acts counts as one
+  intervention.
+- **Truthful command context.** `evidenceTarget` keeps paths at 120 chars but
+  keeps the shell command up to 600 chars with a head+tail clip, so flags and a
+  later `git stash pop` survive in `LAST COMMAND OUTPUT` and
+  `LAST FAILED TOOL OUTPUT`. `commandContextNote` adds a plain
+  `NOTE: this command uses git stash; …` (or `git checkout/restore/archive`)
+  to successful and failed shell evidence when the command may read or change
+  a stashed, saved, or different tree state; `git stash list` and
+  `git stash show` do not trigger it. The system prompt says such output is
+  not evidence about the current working tree.
+- **Verification.** `tsc -b` clean; core 65 files / 1,515 passed (1 skipped;
+  new `completion-gate.test.ts` and observer command-context / final-answer /
+  abort cases); CLI 39 files / 534 passed (new `reviewFinal` cases and updated
+  host checks); VS Code 49/49 (new `philosopher-final-answer.test.mjs`; updated
+  budget, evidence, recap and context counts for the gate check); VS host suite
+  exit 0; ALL RENDER SUITES PASS. Committed at `8408712`.
+- **Known limits:** a philosopher who has already used its full budget is not
+  consulted at the gate; a final check can add up to 20 s per reviewer (plus a
+  bounded wait for an in-flight live check) and a timed-out reply is dropped;
+  the tree-state warning is a command-text heuristic over `git stash`,
+  `git checkout`, `git restore` and `git archive`; the D49hh workspace-diff
+  limits still stand.
