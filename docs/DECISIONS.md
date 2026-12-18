@@ -12140,16 +12140,18 @@ surfaces (npm, Open VSX, GitHub and both Marketplaces).
   SHA-256
   `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`.
 
-**D49ho — shared composer: ring and scrollbar lanes and capped auto-grow (VS Code 0.31.62; Visual Studio 0.5.44 carries the shared webview; CLI 0.5.26 unchanged; 2026-12-19).**
+**D49ho — shared composer: ring and scrollbar lanes and capped auto-grow (VS Code 0.31.63; Visual Studio 0.5.45 carries the shared webview; CLI 0.5.26 unchanged; 2026-12-19).**
 
 The composer's draft box now has its own scrollbar lane and grows with
 its text up to a cap. Commit `13174d8` ("D49ho/D49hp: composer capped
 auto-grow and ring lanes; hide a pinned pane's browser under overlays")
-carries the change in the shared webview (`packages/vscode/src/webview.ts`).
-Versions are VS Code 0.31.62 (`packages/vscode/package.json` and
-`EDITOR_VERSION` in `skills.ts`), Visual Studio 0.5.44 (shared webview in the
-sidecar bundle) and CLI 0.5.26 unchanged. The commit is on local `main`, not
-pushed and not published.
+carries the change in the shared webview (`packages/vscode/src/webview.ts`);
+follow-up `7482aab` ("D49ho follow-up: cap composer auto-grow at 13 lines (VS
+Code 0.31.63, VS 0.5.45)") lowers the cap from about 17 lines to about
+13 lines. Versions are now VS Code 0.31.63 (`packages/vscode/package.json` and
+`EDITOR_VERSION` in `skills.ts`) and Visual Studio 0.5.45 (shared webview in
+the sidecar bundle); CLI 0.5.26 is unchanged. Both commits are on local `main`,
+not pushed and not published.
 
 - **Scrollbar and ring lanes.** `#q` gets a deterministic 8 px scrollbar
   (`::-webkit-scrollbar`, transparent track, neutral gray thumb at
@@ -12161,10 +12163,12 @@ pushed and not published.
   `right: 13px`.
 - **Capped auto-grow (`fitComposer`).** `#q` grows with typed, pasted,
   deleted and restored text up to the CSS
-  `max-height: min(353px, calc(100vh - 200px))` (about 17 lines at a viewport
-  600 px or more; 260 px at 460 px; 107 px at 307 px), then scrolls. The
-  `max-height: 300px` rule keeps its fixed 36 px box (52 px with the park
-  hint) and clears the inline height. It runs from `paintParkNote` (which
+  `max-height: min(275px, calc(100vh - 200px))` (about 13 lines at a viewport
+  600 px or more; 260 px at 460 px; 107 px at 307 px), then scrolls. The first
+  commit `13174d8` used `min(353px, calc(100vh - 200px))`, about 17 lines — the
+  earlier committed value; follow-up `7482aab` lowered it to 275 px / about
+  13 lines. The `max-height: 300px` rule keeps its fixed 36 px box (52 px with
+  the park hint) and clears the inline height. It runs from `paintParkNote` (which
   covers typing/paste input and programmatic `q.value` updates), the send
   clear, refused-draft restore and window resize. It skips hidden footer views
   (Settings and History, `offsetParent === null` or zero width), adds the
@@ -12177,23 +12181,29 @@ pushed and not published.
 - **Verification.** Root `tsc -b` exit 0; VS Code package tests 52/52; all 43
   render suites pass (42 existing plus `composerring` 60/60, run on macOS);
   Visual Studio host suite (`packages/vs` `pnpm test`) exit 0; MSBuild
-  Release x64 `BUILD_OK` on Windows 11.
+  Release x64 `BUILD_OK` on Windows 11. Follow-up `7482aab`: the `composerring`
+  render suite passes with the new expectations (275 px cap at 800/600 px,
+  260 px at 460 px, 107 px at 307 px; paste stops at 13 lines; crossing back
+  restores 275 px); VS Code unit tests 52/52 pass.
 - **Release state (2026-12-19; committed, not pushed, not published).**
-  `13174d8` is on local `main`; nothing is pushed or published, awaiting the
-  founder's go. VS Code 0.31.62 VSIX packaged on macOS and staged in
-  `plato-artifacts/`: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
-  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`.
-  Visual Studio 0.5.44 carries the same shared webview; its live composer
-  check and artifact are recorded under D49hp.
+  `13174d8` and `7482aab` are on local `main`; nothing is pushed or published,
+  awaiting the founder's go. The earlier 0.31.62 / 0.5.44 artifacts from
+  `13174d8` remain staged in `plato-artifacts/` and record the 353 px /
+  17-line cap: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
+  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`; the
+  0.5.44 live composer check and artifact are recorded under D49hp. Artifacts
+  and live verification for VS Code 0.31.63 / Visual Studio 0.5.45 are not
+  built yet.
 
-**D49hp — Visual Studio: a pinned Plato pane no longer draws over a panel that covers it (Visual Studio 0.5.44; VS Code 0.31.62 carries only the shared D49ho webview; CLI 0.5.26 unchanged; 2026-12-19).**
+**D49hp — Visual Studio: a pinned Plato pane no longer draws over a panel that covers it (Visual Studio 0.5.45; VS Code 0.31.63 carries only the shared D49ho webview; CLI 0.5.26 unchanged; 2026-12-19).**
 
 A pinned Plato pane in Visual Studio no longer draws its browser over an
 auto-hide flyout or a sliding pane that covers it. Commit `13174d8` adds a
 120 ms occlusion watch to `PlatoWebViewControl.xaml.cs` and bumps Visual
 Studio to 0.5.44 (`PlatoVersion` in the csproj and
-`source.extension.vsixmanifest`). The commit is on local `main`, not pushed and
-not published.
+`source.extension.vsixmanifest`); follow-up `7482aab` bumps it to 0.5.45
+without changing the occlusion code. Both commits are on local `main`, not
+pushed and not published.
 
 - **Occlusion hit-test (120 ms).** A `DispatcherTimer` ticks every 120 ms and
   hit-tests this pane's WPF visual tree at nine interior sample points (center,
@@ -12242,13 +12252,16 @@ not published.
   was closed for the install), installed 0.5.44 extension in profile folder
   `atxdzmbp.xrf` with DLL SHA-256 `5a1025f4…5290` and manifest 0.5.44.
   Composer in the real WebView2 pane (`DemoShot` solution, live Plato 4, pane
-  viewport 535×579, computed `max-height` 353 px; evidence
+  viewport 535×579, computed `max-height` 353 px — the earlier committed value
+  from `13174d8`, lowered to 275 px / about 13 lines by `7482aab`; evidence
   `C:\src\plato-vs-field\evidence\0544-composer-capped-live.png`): empty box
   79 px; 10 typed lines 215 px (7 added lines, no scrollbar, ring clear of
   text); programmatic clear back to 79 px; a 100-line paste stops at 353 px
   (17 lines visible; 1,968 px content), overflow true, deterministic 8 px
   scrollbar lane, ring clear of the scrollbar and text clear of the ring. The
-  screenshot shows Lines 1–17 and the ring left of the scrollbar. Overlap
+  screenshot shows Lines 1–17 and the ring left of the scrollbar. (The
+  353 px / 17-line cap is the earlier committed value; 0.5.45 uses 275 px /
+  about 13 lines and has no live composer check yet.) Overlap
   re-check on 0.5.44: the auto-hide Solution Explorer flyout opened over live
   Plato 4 hid its browser within the tick (log 11:35:55 "browser hidden:
   another panel is over the pane" and "browser child hidden (count 1)";
@@ -12287,5 +12300,8 @@ not published.
   `815a754de65169a5cf1474e30d8cdfbdc7561621ea7d9782f5a8960948b12268`) and
   `plato-0.31.62.vsix` (812,414 bytes, SHA-256
   `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`). Status:
-  local `main` at `13174d8`, not pushed and not published; awaiting the
-  founder's go.
+  local `main` at `7482aab` (`13174d8` plus the D49ho follow-up), not pushed
+  and not published; awaiting the founder's go. The staged 0.31.62 / 0.5.44
+  artifacts and the live results above record `13174d8` (353 px / 17-line cap);
+  artifacts and live verification for VS Code 0.31.63 / Visual Studio 0.5.45
+  are not built yet.
