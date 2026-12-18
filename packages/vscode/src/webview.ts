@@ -1909,6 +1909,28 @@ export function chatHtml(
   .mp-row.active.mode-plan .mp-icn { color:#fff; background:#9575cd; }
   .mp-row.active.mode-edit .mp-icn { color:#fff; background:#4a9eff; }
   .mp-row.active.mode-auto .mp-icn { color:#0d2a18; background:#3bba6a; }
+  /* 2026-12-18: very short panes (<=300px tall, e.g. 346x247 or 300x220 in a
+     docked Visual Studio tool window). Above 300 the layout is unchanged.
+     Under it the header, statusbar and footer shrink their padding, the
+     composer box becomes a one-line box that scrolls its own text, and the
+     toolbar rows close up. Controls keep their own heights (24-28px). The
+     status row (title + orchestration chip) goes below 260px so the
+     transcript keeps some room. */
+  @media (max-height: 300px) {
+    header { padding:4px 10px 4px; gap:3px; }
+    .hrow { gap:6px; }
+    #log { padding:8px 12px; }
+    #statusbar { padding:2px 12px; gap:6px; }
+    footer { padding:4px 8px 4px; }
+    #q { height:36px; min-height:36px; max-height:36px;
+         padding:5px 36px 5px 9px; line-height:1.4; }
+    .textarea-wrap.park-hint-on #q { height:52px; min-height:52px; max-height:52px; }
+    .ring-wrap { top:6px; right:6px; }
+    .composer-bar { padding:3px 6px 2px; min-height:32px; row-gap:2px; gap:6px; }
+  }
+  @media (max-height: 260px) {
+    header .hstatus { display:none; }
+  }
 </style>
 </head>
 <body data-plato-tabs="${caps.tabs}" data-plato-relay="${caps.relay}" data-plato-noun="${caps.noun}" data-plato-new="${caps.newChat !== false}" data-plato-newtab="${caps.newChatTab === true}">
