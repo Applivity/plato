@@ -1,6 +1,6 @@
 {
   "name": "plato",
-  "version": "0.31.63",
+  "version": "0.31.64",
   "private": true,
   "license": "Apache-2.0",
   "description": "An AI coding agent that plans in the open, takes your direction mid-run, and pairs with philosopher agents to catch mistakes as they happen.",

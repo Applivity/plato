@@ -1588,10 +1588,12 @@ export function chatHtml(
                          text-transform:uppercase; letter-spacing:.06em; }
   #contextBreakdown .row { display:flex; justify-content:space-between; gap:10px;
                            padding:1px 0; }
+  #contextBreakdown .row[hidden] { display:none; }
   #contextBreakdown .row .lbl { color:var(--pl-muted); }
   #contextBreakdown .row .val { font-variant-numeric:tabular-nums; }
   #contextBreakdown .note { margin-top:5px; font-size:10.5px;
                             color:var(--pl-muted); font-style:italic; }
+  #contextBreakdown .note[hidden] { display:none; }
   /* D38b: compact controls live inside the ring's tooltip. */
   #contextBreakdown .ctxsep { height:1px; background:var(--pl-border);
                               margin:8px 0 6px; }
@@ -2036,15 +2038,17 @@ export function chatHtml(
       </svg>
       <div id="contextBreakdown" role="tooltip">
         <h4>Context</h4>
-        <div class="row"><span class="lbl">total</span><span class="val" id="ctxb-total">--</span></div>
-        <div class="row"><span class="lbl">system</span><span class="val" id="ctxb-system">--</span></div>
+        <div class="row"><span class="lbl">retained</span><span class="val" id="ctxb-total">--</span></div>
+        <div class="row"><span class="lbl">base prompt</span><span class="val" id="ctxb-base">--</span></div>
+        <div class="row"><span class="lbl">tool definitions</span><span class="val" id="ctxb-tooldefs">--</span></div>
+        <div class="row"><span class="lbl">receipts + excerpts</span><span class="val" id="ctxb-receipts">--</span></div>
+        <div class="row" id="ctxb-summary-row" hidden><span class="lbl">summary</span><span class="val" id="ctxb-summary">--</span></div>
         <div class="row"><span class="lbl">user</span><span class="val" id="ctxb-user">--</span></div>
         <div class="row"><span class="lbl">assistant</span><span class="val" id="ctxb-assistant">--</span></div>
-        <div class="row"><span class="lbl">tool</span><span class="val" id="ctxb-tool">--</span></div>
         <div class="row"><span class="lbl">max</span><span class="val" id="ctxb-max">--</span></div>
         <div class="row"><span class="lbl">last request</span><span class="val" id="ctxb-last">--</span></div>
-        <div class="note" id="ctxb-note">estimate, ~4 chars/token · the ring is for the next request</div>
-        <div class="note" id="ctxb-next-note">Earlier tool output is summarised between runs, so a drop after a turn is expected.</div>
+        <div class="note" id="ctxb-note">estimate, ~4 chars/token · the ring is what the next message carries; bulk tool output is re-read when needed</div>
+        <div class="note" id="ctxb-next-note" hidden></div>
         <div id="ctxb-compaction">
           <div class="ctxsep"></div>
           <h4>Compaction</h4>
@@ -2235,6 +2239,10 @@ export function chatHtml(
   // when a context event omits them, cleared only by the idle/empty payload.
   let lastContextTotal = null;
   let lastInputTokens = null;
+  // 2026-12-19: the live working-context peak is separate from the retained
+  // ring total. The secondary popover line reads this and the threshold.
+  let lastRunPeak = null;
+  let lastRunning = false;
   // D43: no provider connected yet — drives the empty composer state.
   let hasConnections = true;
   // 2026-12-07: once a conversation has a row, the welcome block stays gone
@@ -2275,18 +2283,40 @@ export function chatHtml(
   // 2026-12-18: back to the initial unknown state — no conversation snapshot
   // (a restored chat stored before snapshots existed) or the host asked to
   // clear after a chat switch.
+  function renderContextNote() {
+    const el = document.getElementById('ctxb-next-note');
+    if (!el) return;
+    if (
+      typeof lastRunPeak === 'number' && lastRunPeak > 0 &&
+      typeof lastMaxContext === 'number' && lastMaxContext > 0
+    ) {
+      const pct = Math.round((lastRunPeak / lastMaxContext) * 100);
+      el.textContent =
+        (lastRunning ? 'This run reached ' : 'Last run reached ') +
+        pct + '% · compacts at ' + Math.round(lastThreshold * 100) + '%';
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  }
   function clearContext() {
     lastMaxContext = null;
     lastContextTotal = null;
     lastInputTokens = null;
+    lastRunPeak = null;
+    lastRunning = false;
     setRing(null);
     for (const id of [
-      'ctxb-total', 'ctxb-system', 'ctxb-user', 'ctxb-assistant',
-      'ctxb-tool', 'ctxb-max', 'ctxb-last',
+      'ctxb-total', 'ctxb-base', 'ctxb-tooldefs', 'ctxb-receipts',
+      'ctxb-summary', 'ctxb-user', 'ctxb-assistant', 'ctxb-max', 'ctxb-last',
     ]) {
       const el = document.getElementById(id);
       if (el) el.textContent = '--';
     }
+    const summaryRow = document.getElementById('ctxb-summary-row');
+    if (summaryRow) summaryRow.hidden = true;
+    renderContextNote();
   }
   function applyContext(c) {
     if (typeof c.maxContext === 'number') {
@@ -2300,23 +2330,41 @@ export function chatHtml(
     // explicitly to clear it.
     if (typeof c.lastInputTokens === 'number') lastInputTokens = c.lastInputTokens;
     else if (c.lastInputTokens === null) lastInputTokens = null;
+    if (typeof c.peak === 'number') lastRunPeak = c.peak;
+    else if (c.peak === null) lastRunPeak = null;
+    if (typeof c.running === 'boolean') lastRunning = c.running;
+    if (typeof c.threshold === 'number') {
+      lastThreshold = c.threshold;
+      const thr = document.getElementById('ctxb-thr');
+      const thrLive = document.getElementById('ctxb-thr-live');
+      if (thr) { thr.value = String(lastThreshold); }
+      if (thrLive) {
+        thrLive.textContent = Math.round(lastThreshold * 100) + '%';
+      }
+    }
     const pct =
       typeof lastMaxContext === 'number' && lastMaxContext > 0 &&
       typeof lastContextTotal === 'number'
         ? lastContextTotal / lastMaxContext
         : null;
     setRing(pct);
-    // Breakdown.
+    // Breakdown: retained memory only, live working context is never here.
     const put = (id, v) => {
       const el = document.getElementById(id);
       if (el) el.textContent = fmtTok(v);
     };
     put('ctxb-total', lastContextTotal);
-    put('ctxb-system', c.system);
+    put('ctxb-base', c.basePrompt);
+    put('ctxb-tooldefs', c.toolDefs);
+    put('ctxb-receipts', c.receipts);
+    put('ctxb-summary', c.summary);
     put('ctxb-user', c.user);
     put('ctxb-assistant', c.assistant);
-    put('ctxb-tool', c.tool);
     put('ctxb-max', typeof lastMaxContext === 'number' ? lastMaxContext : null);
+    const summaryRow = document.getElementById('ctxb-summary-row');
+    if (summaryRow) {
+      summaryRow.hidden = !(typeof c.summary === 'number' && c.summary > 0);
+    }
     const last = document.getElementById('ctxb-last');
     if (last) {
       last.textContent =
@@ -2324,6 +2372,7 @@ export function chatHtml(
           ? fmtTok(lastInputTokens)
           : '--';
     }
+    renderContextNote();
   }
   function applyCompaction(c) {
     // D44d: compaction is always auto at the threshold — Manual is gone.
@@ -2337,6 +2386,7 @@ export function chatHtml(
     if (thrLive) {
       thrLive.textContent = Math.round(lastThreshold * 100) + '%';
     }
+    renderContextNote();
   }
   function updateModelCaption() {
     // D39: the "ctx 200.0k" label is gone. The model button now shows
@@ -5334,11 +5384,14 @@ export function chatHtml(
     ctxThr.addEventListener('input', () => {
       ctxThrLive.textContent =
         Math.round(Number(ctxThr.value) * 100) + '%';
+      lastThreshold = Number(ctxThr.value);
+      renderContextNote();
     });
     ctxThr.addEventListener('change', () => {
       const v = Number(ctxThr.value);
       vsapi.postMessage({ type: 'set-compaction-threshold', value: v });
       lastThreshold = v;
+      renderContextNote();
     });
   }
   const ctxCnow = document.getElementById('ctxb-cnow');
@@ -6887,6 +6940,7 @@ export function chatHtml(
             setRing(nextMax !== null ? lastContextTotal / nextMax : null);
             const maxEl = document.getElementById('ctxb-max');
             if (maxEl) maxEl.textContent = fmtTok(nextMax);
+            renderContextNote();
           }
         }
         // Reasoning control (D28 phase 2): visible only for capable models.
@@ -6908,16 +6962,9 @@ export function chatHtml(
         else applyContext(m);
         break;
       case 'context-compacted': {
-        // Force a brief animation by re-applying; the user already sees
-        // the chat-log notice that the host pushes.
-        applyContext({
-          maxContext: lastMaxContext,
-          total: m.afterTokens,
-          system: 0,
-          user: 0,
-          assistant: 0,
-          tool: 0,
-        });
+        // 2026-12-19: the live afterTokens is working context, not retained
+        // memory; it never drives the ring. The host pushes the recomputed
+        // retained context right after this event, and the chat-log notice.
         break;
       }
       // 2026-12-09: the Visual Studio host's non-modal channel for a staging
@@ -7069,12 +7116,15 @@ export function chatHtml(
         // reopened conversation shows the ring it had when it closed.
         if (m.context && typeof m.context === 'object') {
           // A restore replaces the conversation: a missing last-request figure
-          // must clear the previous chat's number, not keep it.
+          // must clear the previous chat's number, not keep it, and the live
+          // peak belongs to the conversation being restored.
           const ctx = Object.assign({}, m.context);
           if (ctx.lastInputTokens === undefined) ctx.lastInputTokens = null;
+          if (ctx.peak === undefined) ctx.peak = null;
+          if (ctx.running === undefined) ctx.running = false;
           applyContext(ctx);
         } else {
-          // No snapshot for this conversation: clear the previous chat's ring
+          // No context for this conversation: clear the previous chat's ring
           // and popover rather than leaving them on screen.
           clearContext();
         }
@@ -7706,6 +7756,14 @@ export function chatHtml(
       body.className = 'cc-body';
       body.textContent = 'This included Plato’s summary of the earlier work, '
         + 'so Plato no longer remembers that part of the conversation.';
+      div.appendChild(body);
+    }
+    if (t.lostRetained) {
+      const body = document.createElement('div');
+      body.className = 'cc-body';
+      body.textContent = 'This also removed part of the conversation the next '
+        + 'message would have carried, so Plato has lost that part of the '
+        + 'conversation.';
       div.appendChild(body);
     }
     log.appendChild(div);

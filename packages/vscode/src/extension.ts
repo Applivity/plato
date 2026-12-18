@@ -65,7 +65,6 @@ import {
   planFold,
   planTrim,
   planRequest,
-  historyTokens,
   fmtTokens,
   compactedTranscriptLine,
   digestToolCall,
@@ -265,7 +264,7 @@ import type {
 import type { DigestEntry, ObserverEvidence } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
-import type { ApprovalRequest, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
+import type { ApprovalRequest, CompactionBoundary, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
 import type { DocumentAttachment } from '@applivity/plato-core';
 import {
   EditorDiagnostics,
@@ -274,6 +273,12 @@ import {
   type DiagSnapshot,
 } from './diagnostics.js';
 import { chatHtml, type ChatCaps } from './webview.js';
+import {
+  resolveCompactionBoundary,
+  retainedBreakdown,
+  withPendingCompaction,
+  type RetainedBreakdown,
+} from './contextMemory.js';
 import { resolvePlatoHome } from './home.js';
 import {
   buildSkillsPage,
@@ -1425,19 +1430,66 @@ interface StoredChat {
 }
 
 /**
- * 2026-12-18: what the context ring reads. The totals are the estimate core's
- * loop reported (or the host's fold-adjusted estimate between runs);
- * `lastInputTokens` is the provider-reported count of the last request, when
- * one has been measured.
+ * 2026-12-19: what the context ring remembers across reloads. The ring total
+ * is NOT stored: it is recomputed from the log and these measured inputs, so a
+ * stale stored total is ignored. `overhead` is the last measured fixed prompt
+ * overhead (base system prompt + offered tool definitions); `lastInputTokens`
+ * is the provider-reported count of the last request; `lastRunPeak` is the
+ * highest live working context the last run reached (never part of the ring).
  */
 interface ContextSnapshot {
+  overhead?: number;
+  basePrompt?: number;
+  toolDefs?: number;
   maxContext: number | null;
+  lastInputTokens?: number;
+  lastRunPeak?: number;
+}
+
+interface ContextFields {
   total: number;
-  system: number;
+  overhead: number;
+  basePrompt: number;
+  toolDefs: number;
+  receipts: number;
   user: number;
   assistant: number;
-  tool: number;
-  lastInputTokens?: number;
+  summary: number;
+  maxContext: number | null;
+  threshold: number;
+  lastInputTokens: number | null;
+  peak: number | null;
+  running: boolean;
+}
+
+function finiteNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+/**
+ * Read a stored snapshot, keeping only the fields that measurement still
+ * supplies and ignoring any stale stored total/breakdown from the old shape.
+ */
+function normalizeSnapshot(raw: unknown): ContextSnapshot | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const overhead = finiteNum(r['overhead']);
+  const basePrompt = finiteNum(r['basePrompt']);
+  const toolDefs = finiteNum(r['toolDefs']);
+  const lastInputTokens = finiteNum(r['lastInputTokens']);
+  const lastRunPeak = finiteNum(r['lastRunPeak']);
+  let maxContext: number | null = null;
+  if (typeof r['maxContext'] === 'number' && Number.isFinite(r['maxContext']) && r['maxContext'] > 0) {
+    maxContext = r['maxContext'];
+  }
+  return {
+    ...(overhead !== undefined ? { overhead } : {}),
+    ...(basePrompt !== undefined ? { basePrompt } : {}),
+    ...(toolDefs !== undefined ? { toolDefs } : {}),
+    maxContext,
+    ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
+    ...(lastRunPeak !== undefined ? { lastRunPeak } : {}),
+  };
 }
 
 /**
@@ -1655,6 +1707,10 @@ type Entry =
        * reload instead of repeating a notice line under every call.
        */
       approvalNote?: string;
+      /** 2026-12-19: the provider's tool-use id; names a compaction boundary. */
+      callId?: string;
+      /** 2026-12-19: bounded post-scrub result excerpt carried in requests. */
+      excerpt?: string;
     }
   /**
    * D49ba: `heading` and `allowAll` are the card's own words, built in core.
@@ -1749,6 +1805,8 @@ type Entry =
       lostSummary: boolean;
       tools?: number;
       messages?: number;
+      /** 2026-12-19: rows the next request still carried were removed too. */
+      lostRetained?: boolean;
     };
 
 /** D44a: per-run context attachments add to a run. */
@@ -1934,10 +1992,24 @@ class ChatHost {
     this.heartbeatWarned = false;
   }
   /**
-   * 2026-12-18: the conversation's last measured context, restored on reload
-   * and saved with History so a reopened chat shows its ring again.
+   * 2026-12-19: the conversation's measured inputs, restored on reload and
+   * saved with History; the retained ring itself is recomputed from the log.
    */
   private contextSnapshot: ContextSnapshot | null = null;
+  /** Highest live working context of the current run; reset at run start. */
+  private runPeak = 0;
+  /** True before this run's first context event has measured its overhead. */
+  private runFirstContext = true;
+  /** Last in-run compaction, applied to the log at run end (or previewed). */
+  private pendingCompaction: {
+    summary: string;
+    boundary: CompactionBoundary;
+  } | null = null;
+  /** The opening task row and history rows the run's log indexes refer to. */
+  private runTaskRow: Entry | undefined;
+  private runHistoryRows: Entry[] | undefined;
+  /** A run compacted in-flight; post-run auto-fold is skipped for it. */
+  private runCompacted = false;
   /**
    * 2026-12-18: the page's last heartbeat while a run is busy, and the watch
    * that logs a missing beat as a diagnostic.
@@ -2040,7 +2112,7 @@ class ChatHost {
    */
   private readonly idleFold = new IdleFold({
     enabled: () => this.compactionState().idle,
-    tokens: () => historyTokens(this.log),
+    tokens: () => this.retainedNow().total,
     busy: () =>
       this.running ||
       this.folding ||
@@ -2297,7 +2369,7 @@ class ChatHost {
   /** D49cq: the task the registry's summary describes — never the header. */
   private lastTask = '';
   /** D49cq: messages from other sessions waiting behind a run. */
-  private readonly pendingInbound: InboundMessage[] = [];
+  private readonly pendingInbound: { message: InboundMessage; row: Entry }[] = [];
 
   constructor(
     private readonly panel: ChatSurface,
@@ -2320,14 +2392,9 @@ class ChatHost {
         this.chatTitle = linked.title;
       }
     }
-    const storedContext = ctx.workspaceState.get<ContextSnapshot | null>(
-      tabContextKey(tabId),
-      null,
+    this.contextSnapshot = normalizeSnapshot(
+      ctx.workspaceState.get<unknown>(tabContextKey(tabId), null),
     );
-    this.contextSnapshot =
-      storedContext !== null && typeof storedContext === 'object'
-        ? storedContext
-        : null;
     // The `/skills` page survives a reload as an intent: the page itself is
     // rebuilt from a fresh catalog, so the rows cannot be stale.
     this.skillsPageWanted = ctx.workspaceState.get<boolean>(tabSkillsPageKey(tabId), false) === true;
@@ -3461,9 +3528,7 @@ class ChatHost {
             queue: this.queue.map((q) => q.text),
             queueHeld: this.queueHeld,
             // 2026-12-18: restore the ring's snapshot with the conversation.
-            ...(this.contextSnapshot !== null
-              ? { context: this.restoreContextPayload() }
-              : {}),
+            context: this.restoreContextPayload(),
           });
           // After the restore, never before it: the restore clears and rebuilds
           // the transcript, so this is the first moment a card survives.
@@ -3557,7 +3622,7 @@ class ChatHost {
     const text = typeof message.text === 'string' ? message.text : '';
     if (text.trim().length === 0) return 'refused';
     const from = message.from;
-    this.push({
+    const row = this.push({
       k: 'msg',
       cls: 'in',
       who: message.reply ? `Reply from ${from.name}` : `From ${from.name}`,
@@ -3569,7 +3634,7 @@ class ChatHost {
       ...(message.reply ? { reply: true } : {}),
     });
     if (this.busy) {
-      this.pendingInbound.push(message);
+      this.pendingInbound.push({ message, row });
       void this.panel.webview.postMessage({
         type: 'relay-in',
         text,
@@ -3594,6 +3659,7 @@ class ChatHost {
       origin: message.reply ? 'reply' : 'session',
       originFrom: { id: from.id, name: from.name },
       summary: `↳ from ${from.name}: ${text}`,
+      row,
     });
     return 'started';
   }
@@ -3609,20 +3675,22 @@ class ChatHost {
     if (this.queue.length > 0) return;
     const next = this.pendingInbound.shift();
     if (next === undefined) return;
+    const message = next.message;
     void this.panel.webview.postMessage({
       type: 'relay-in',
-      text: next.text,
-      name: next.from.name,
-      host: next.from.host,
-      reply: next.reply,
+      text: message.text,
+      name: message.from.name,
+      host: message.from.host,
+      reply: message.reply,
       started: true,
       queued: false,
       row: false,
     });
-    this.startRun(inboundTask(next), {
-      origin: next.reply ? 'reply' : 'session',
-      originFrom: { id: next.from.id, name: next.from.name },
-      summary: `↳ from ${next.from.name}: ${next.text}`,
+    this.startRun(inboundTask(message), {
+      origin: message.reply ? 'reply' : 'session',
+      originFrom: { id: message.from.id, name: message.from.name },
+      summary: `↳ from ${message.from.name}: ${message.text}`,
+      row: next.row,
     });
   }
 
@@ -6121,6 +6189,9 @@ class ChatHost {
       dropped:
         (prior?.dropped ?? 0) + removed.tools + removed.messages + removed.other,
       lostSummary: (prior?.lostSummary ?? false) || removed.lostSummary,
+      ...((prior?.lostRetained ?? false) || removed.lostRetained
+        ? { lostRetained: true }
+        : {}),
       ...(prior !== null && !priorHasKinds
         ? {}
         : {
@@ -6177,7 +6248,11 @@ class ChatHost {
     const prior =
       c >= 0 && this.log[c]!.k === 'compact' ? this.log[c]!.text : null;
     const ctx = this.contextPlan(conn, ref);
-    const plan = planFold(this.log, { ...ctx, manual: trigger !== 'auto' });
+    const plan = planFold(this.log, {
+      ...ctx,
+      manual: trigger !== 'auto',
+      overheadTokens: this.retainedOverhead(),
+    });
     if (plan === null) return false;
     const older = plan.covered;
     // D49ag: the count the user is TOLD stays a count of exchanges. `covered`
@@ -6221,7 +6296,6 @@ class ChatHost {
     // fold — and `historyFor` already treats the newest summary row as the
     // boundary of the model's memory. Clearing the log here is what deleted the
     // founder's conversation the moment a run ended.
-    const logBeforeFold = this.log;
     this.log = applyFold(
       this.log,
       plan,
@@ -6231,9 +6305,9 @@ class ChatHost {
       this.recordTrim(LOG_MAX);
     }
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
-    // 2026-12-18: a fold shrinks what the next request carries — update and
-    // post the context snapshot so the ring follows it.
-    this.adjustSnapshotAfterFold(logBeforeFold);
+    // 2026-12-19: the retained ring is recomputed from the updated log, so it
+    // follows the fold straight away.
+    this.postContextSnapshot();
     // A fold adds its summary row, so the live log differs from the stored
     // copy and the next archive updates it instead of being skipped.
     const decorated = this.pageLog();
@@ -6243,9 +6317,7 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       model: this.effectiveModel(),
       title: this.chatTitle,
-      ...(this.contextSnapshot !== null
-        ? { context: this.restoreContextPayload() }
-        : {}),
+      context: this.restoreContextPayload(),
     });
     // D49aa: the count is what it is, but the old wording — "Compacted N earlier
     // messages into a summary" — now describes something that did NOT happen: the
@@ -6299,7 +6371,7 @@ class ChatHost {
         // has nothing to do only when every message fits the keep budget.
         const budget = this.contextPlan(targets.conn, targets.ref);
         const share = Math.round(
-          (historyTokens(this.log) / budget.maxContext) * 100,
+          (this.retainedNow().total / budget.maxContext) * 100,
         );
         this.send(
           'notice',
@@ -6888,37 +6960,44 @@ class ChatHost {
     );
   }
 
+  /** The window the ring divides by, or null when the model publishes none. */
+  private retainedWindow(): number | null {
+    const advertised = this.contextWindowForEffectiveModel();
+    if (advertised !== null) return advertised;
+    return this.contextSnapshot?.maxContext ?? null;
+  }
+
+  /** Log rows the retained ring measures (pending in-run summary previewed). */
+  private retainedRows(): Entry[] {
+    const pending = this.pendingCompaction;
+    if (pending === null) return this.log;
+    return withPendingCompaction(this.log, pending.summary, pending.boundary, {
+      taskRow: this.runTaskRow,
+      historyRows: this.runHistoryRows,
+    });
+  }
+
   /**
-   * 2026-12-18: a between-runs fold shrinks the history the next request will
-   * carry. Adjust the snapshot by the history tokens the fold removed
-   * (measured with core's `historyTokens`) so the ring drops straight away;
-   * the next run replaces the estimate with core's measured breakdown.
+   * The retained conversation memory the next message would carry: fixed
+   * overhead plus the capped history `planRequest` sends. Live in-run working
+   * context is never part of this figure.
    */
-  private adjustSnapshotAfterFold(before: Entry[]): void {
+  private retainedNow(): RetainedBreakdown {
     const snap = this.contextSnapshot;
-    if (snap === null) return;
-    const removed = Math.max(0, historyTokens(before) - historyTokens(this.log));
-    let left = removed;
-    const cut = (v: number): number => {
-      const d = Math.min(v, left);
-      left -= d;
-      return v - d;
-    };
-    const tool = cut(snap.tool);
-    const user = cut(snap.user);
-    const assistant = cut(snap.assistant);
-    const system = cut(snap.system);
-    this.contextSnapshot = {
-      ...snap,
-      maxContext: this.contextWindowForEffectiveModel() ?? snap.maxContext,
-      total: Math.max(0, snap.total - removed),
-      system,
-      user,
-      assistant,
-      tool,
-    };
-    void this.persistContextSnapshot();
-    this.postContextSnapshot();
+    return retainedBreakdown(this.retainedRows(), {
+      ...(snap?.overhead !== undefined ? { overhead: snap.overhead } : {}),
+      ...(snap?.basePrompt !== undefined
+        ? { basePrompt: snap.basePrompt }
+        : {}),
+      ...(snap?.toolDefs !== undefined ? { toolDefs: snap.toolDefs } : {}),
+      maxContext: this.retainedWindow(),
+      threshold: this.compactionState().threshold,
+    });
+  }
+
+  /** Fixed prompt overhead used by folds and the idle clock. */
+  private retainedOverhead(): number {
+    return this.retainedNow().overhead;
   }
 
   /**
@@ -6935,73 +7014,89 @@ class ChatHost {
   }
 
   /**
-   * Post the saved context snapshot — what the last run measured — or zeros
-   * for an empty conversation.
-   *
-   * A window is a fact about the MODEL, not about a conversation: before the
-   * first run the ring and its popover must still say what the chosen model can
-   * hold. The totals are zero because nothing has been sent; `max` comes from
-   * the same pool `ensureModelPool` fills. A model that publishes nothing keeps
-   * `null` — the page draws `--` rather than inventing the compaction fallback.
-   * The explicit `lastInputTokens: null` clears the "last request" row on the
-   * idle/empty path; a finished conversation's snapshot carries the number.
+   * 2026-12-19: the retained context payload the page draws its ring and
+   * popover from. The ring total is always recomputed; `peak` is the live
+   * working-context peak of this run (or the last run when idle), kept
+   * separate from the retained total.
+   */
+  private contextFields(): ContextFields {
+    const b = this.retainedNow();
+    const snap = this.contextSnapshot;
+    const running = this.running;
+    const peak = running ? this.runPeak : snap?.lastRunPeak ?? 0;
+    return {
+      total: b.total,
+      overhead: b.overhead,
+      basePrompt: b.basePrompt,
+      toolDefs: b.toolDefs,
+      receipts: b.receipts,
+      user: b.user,
+      assistant: b.assistant,
+      summary: b.summary,
+      maxContext: b.maxContext,
+      threshold: this.compactionState().threshold,
+      lastInputTokens: snap?.lastInputTokens ?? null,
+      peak: peak > 0 ? peak : null,
+      running,
+    };
+  }
+
+  /**
+   * Post the retained context — recomputed from the log on every row change,
+   * fold, model switch, resume and run event. Empty conversations post zeros,
+   * legacy chats without a snapshot still get a computed number, and the
+   * window stays null only when the model publishes none.
    */
   private postContextSnapshot(): void {
-    if (this.running || this.runInFlight) return;
-    // A notice alone is not a conversation. The user's task or the model's
-    // reply is what proves a run has measured something.
-    const hasMessages = this.log.some(
-      (e) => e.k === 'msg' && (e.cls === 'you' || e.cls === 'bot'),
-    );
-    if (!hasMessages) {
-      void this.panel.webview.postMessage({
-        type: 'context',
-        runId: '',
-        turn: 0,
-        maxContext: this.contextWindowForEffectiveModel(),
-        total: 0,
-        system: 0,
-        user: 0,
-        assistant: 0,
-        tool: 0,
-        lastInputTokens: null,
-      });
-      return;
-    }
-    const snap = this.contextSnapshot;
-    if (snap === null) {
-      // A conversation with messages but no snapshot (a chat stored before
-      // snapshots existed) has no honest measurement: tell the page to clear
-      // the previous conversation's ring and popover instead of leaving them.
-      void this.panel.webview.postMessage({ type: 'context', clear: true });
-      return;
-    }
     void this.panel.webview.postMessage({
       type: 'context',
       runId: '',
       turn: 0,
-      maxContext: snap.maxContext,
-      total: snap.total,
-      system: snap.system,
-      user: snap.user,
-      assistant: snap.assistant,
-      tool: snap.tool,
-      ...(snap.lastInputTokens !== undefined
-        ? { lastInputTokens: snap.lastInputTokens }
-        : {}),
+      ...this.contextFields(),
     });
   }
 
+  /** The same payload for a restore message. */
+  private restoreContextPayload(): ContextFields {
+    return this.contextFields();
+  }
+
   /**
-   * The snapshot as a restore payload. A snapshot without a last-request
-   * figure sends `lastInputTokens: null` explicitly, so restoring it clears
-   * whatever the previous conversation had on screen.
+   * 2026-12-19: write the run's last in-run compaction into the log once, at
+   * its resolved boundary. Called before the final reply row is appended, so a
+   * boundary at the end places the summary ahead of that reply.
    */
-  private restoreContextPayload(): Omit<ContextSnapshot, 'lastInputTokens'> & {
-    lastInputTokens: number | null;
-  } {
-    const snap = this.contextSnapshot as ContextSnapshot;
-    return { ...snap, lastInputTokens: snap.lastInputTokens ?? null };
+  private commitRunCompaction(): boolean {
+    const pending = this.pendingCompaction;
+    if (pending === null) return false;
+    this.pendingCompaction = null;
+    const insertAt = resolveCompactionBoundary(this.log, pending.boundary, {
+      taskRow: this.runTaskRow,
+      historyRows: this.runHistoryRows,
+    });
+    this.log = applyFold(
+      this.log,
+      { insertAt, covered: [], tokens: 0 },
+      { k: 'compact', text: pending.summary } as Entry,
+    );
+    if (this.log.length > LOG_MAX) {
+      this.recordTrim(LOG_MAX);
+    }
+    void this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    return true;
+  }
+
+  /** Rebuild the page transcript from the current log and retained context. */
+  private repostTranscript(): void {
+    void this.panel.webview.postMessage({
+      type: 'restore',
+      copilotAvailable: copilotLm() !== undefined,
+      log: this.pageLog(),
+      hasConnections: readConnections().length > 0,
+      model: this.effectiveModel(),
+      title: this.chatTitle,
+      context: this.restoreContextPayload(),
+    });
   }
 
   /**
@@ -7950,10 +8045,7 @@ class ChatHost {
     await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), s.id);
     // 2026-12-18: History carries the conversation's last measured context,
     // so reopening it restores the ring instead of "unknown".
-    this.contextSnapshot =
-      s.context !== undefined && s.context !== null && typeof s.context === 'object'
-        ? { ...s.context }
-        : null;
+    this.contextSnapshot = normalizeSnapshot(s.context);
     await this.persistContextSnapshot();
     this.pendingApprovalNote = null;
     const decorated = this.pageLog();
@@ -7964,9 +8056,7 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       model: this.effectiveModel(),
       title: this.chatTitle,
-      ...(this.contextSnapshot !== null
-        ? { context: this.restoreContextPayload() }
-        : {}),
+      context: this.restoreContextPayload(),
     });
     this.postModelState();
   }
@@ -8032,6 +8122,9 @@ class ChatHost {
     const cap = Math.floor(plan.maxContext * plan.threshold);
     // Exclude the entry for the task being sent now.
     const before = this.log.slice(0, -1);
+    // 2026-12-19: remember the rows the run's sourceRow indexes point into, so
+    // a persisted compaction boundary can find its original row at run end.
+    this.runHistoryRows = before;
     const root = this.workspaceRoot();
     // Attachments (2026-11-30): the stored rows are never modified. The request
     // is built from CLONES that append their text bodies and carry the loaded
@@ -8759,6 +8852,8 @@ class ChatHost {
       this.recordTrim(LOG_MAX);
     }
     void this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    // 2026-12-19: every row change recomputes the retained ring.
+    this.postContextSnapshot();
     return stored;
   }
 
@@ -8770,6 +8865,12 @@ class ChatHost {
    */
   private pageLog(): (Entry | Record<string, unknown>)[] {
     return this.log.map((e) => {
+      if (e.k === 'tool') {
+        // 2026-12-19: the excerpt is model input, never chat text; the page
+        // keeps the receipt's digest only.
+        const { excerpt: _excerpt, ...rest } = e;
+        return rest;
+      }
       if (e.k !== 'msg') return e;
       const { att, display, ...rest } = e;
       const row: Record<string, unknown> = { ...rest };
@@ -10028,6 +10129,15 @@ class ChatHost {
       },
     });
     this.running = true;
+    // 2026-12-19: live working context and retained memory are separate. The
+    // peak starts at zero for this run; any in-flight compaction is tracked
+    // until the run ends and never overwrites the retained ring's total.
+    this.runPeak = 0;
+    this.runFirstContext = true;
+    this.pendingCompaction = null;
+    this.runTaskRow = ctx.row;
+    this.runHistoryRows = undefined;
+    this.runCompacted = false;
     // 2026-12-18: a fresh run starts with no stale approval note, and with the
     // page-heartbeat watch running for its duration.
     this.pendingApprovalNote = null;
@@ -10053,49 +10163,44 @@ class ChatHost {
     // all read from these.
     bus.on((e) => {
       if (e.type === 'context') {
-        // 2026-12-18: keep the conversation's snapshot in step with what the
-        // run measured, persisted per tab and saved with History. An event
-        // that omits lastInputTokens keeps the previous measured count.
+        // 2026-12-19: a live context event measures the fixed overhead and
+        // updates the live working-context peak. Its live `total` is NEVER the
+        // retained ring; that is always recomputed from the log below.
         const prev = this.contextSnapshot;
+        const first = this.runFirstContext;
+        this.runFirstContext = false;
+        const basePrompt = first ? e.system : prev?.basePrompt;
+        const toolDefs =
+          first && basePrompt !== undefined
+            ? Math.max(0, e.overhead - basePrompt)
+            : prev?.toolDefs;
         this.contextSnapshot = {
+          overhead: e.overhead,
+          ...(basePrompt !== undefined ? { basePrompt } : {}),
+          ...(toolDefs !== undefined ? { toolDefs } : {}),
           maxContext: e.maxContext,
-          total: e.total,
-          system: e.system,
-          user: e.user,
-          assistant: e.assistant,
-          tool: e.tool,
           ...(e.lastInputTokens !== undefined
             ? { lastInputTokens: e.lastInputTokens }
             : prev?.lastInputTokens !== undefined
               ? { lastInputTokens: prev.lastInputTokens }
               : {}),
-        };
-        void this.persistContextSnapshot();
-        void this.panel.webview.postMessage({
-          type: 'context',
-          runId: e.runId,
-          turn: e.turn,
-          maxContext: e.maxContext,
-          total: e.total,
-          system: e.system,
-          user: e.user,
-          assistant: e.assistant,
-          tool: e.tool,
-          ...(e.lastInputTokens !== undefined
-            ? { lastInputTokens: e.lastInputTokens }
+          ...(prev?.lastRunPeak !== undefined
+            ? { lastRunPeak: prev.lastRunPeak }
             : {}),
-        });
+        };
+        this.runPeak = Math.max(this.runPeak, e.total);
+        void this.persistContextSnapshot();
+        this.postContextSnapshot();
       } else if (e.type === 'context-compacted') {
-        // The loop's own `context` event follows with the exact new
-        // breakdown; this keeps the snapshot's total in step immediately and
-        // keeps the last measured request.
-        if (this.contextSnapshot !== null) {
-          this.contextSnapshot = {
-            ...this.contextSnapshot,
-            total: e.afterTokens,
-          };
-          void this.persistContextSnapshot();
-        }
+        // 2026-12-19: keep the run's last compaction. The log is not changed
+        // until run end; while the run is live the retained ring previews the
+        // summary at its mapped boundary so the ring stays stable, and the
+        // live afterTokens never touches the retained total.
+        this.pendingCompaction = {
+          summary: e.summary,
+          boundary: e.keptFrom,
+        };
+        this.runCompacted = true;
         void this.panel.webview.postMessage({
           type: 'context-compacted',
           runId: e.runId,
@@ -10477,6 +10582,8 @@ class ChatHost {
               // written before this keep no `ms` and draw no time.
               ...(ms !== undefined ? { ms } : {}),
               ...(approvalNote !== undefined ? { approvalNote } : {}),
+              ...(e.id !== undefined ? { callId: e.id } : {}),
+              ...(e.excerpt !== undefined ? { excerpt: e.excerpt } : {}),
             });
           }
           // D49ah: the plan is shown as it is set, and recorded so a reload
@@ -10542,6 +10649,9 @@ class ChatHost {
       // D49j: a run cancelled mid-stream leaves text in the preview that never
       // reached a committed block. Fold it in before the reply is recorded.
       this.foldPreview();
+      // 2026-12-19: persist the run's last in-run compaction before the final
+      // reply row, so an end boundary places the summary ahead of that reply.
+      const compactedNow = this.commitRunCompaction();
       if (this.replyBuffer.trim().length > 0) {
         this.push({
           k: 'msg',
@@ -10550,6 +10660,9 @@ class ChatHost {
           text: this.replyBuffer,
         });
         this.replyBuffer = '';
+      }
+      if (compactedNow) {
+        this.repostTranscript();
       }
       // D49as: the run's own account of how it ended. `unfinishedPlanNote`
       // returns '' for a finished plan and for no plan at all, so this adds a
@@ -10653,8 +10766,12 @@ class ChatHost {
           })();
         }
       }
+      const compactedOnError = this.commitRunCompaction();
       this.send('error', text);
       this.push({ k: 'msg', cls: 'bot', who: 'Error', text });
+      if (compactedOnError) {
+        this.repostTranscript();
+      }
     } finally {
       // D49bn: closing the panel is what stopped this run — whether the cancel
       // came from `dispose()` while it ran, or from the check above because the
@@ -10682,10 +10799,31 @@ class ChatHost {
           text: 'The run finished before the pause took effect.',
         });
       }
+      // A compaction that was somehow still pending at exit is committed here
+      // too, so a cancelled or failed run never loses its summary.
+      if (this.pendingCompaction !== null) {
+        if (this.commitRunCompaction()) {
+          this.repostTranscript();
+        }
+      }
+      const compactedThisRun = this.runCompacted;
+      // The live peak is kept as the last-run figure; the ring itself stays the
+      // retained memory carried to the next message.
+      if (this.runPeak > 0 && this.contextSnapshot !== null) {
+        this.contextSnapshot = {
+          ...this.contextSnapshot,
+          lastRunPeak: this.runPeak,
+        };
+        void this.persistContextSnapshot();
+      }
       this.running = false;
       this.stopHeartbeatWatch();
       this.pendingApprovalNote = null;
       this.stateChanged();
+      this.postContextSnapshot();
+      this.runTaskRow = undefined;
+      this.runHistoryRows = undefined;
+      this.runCompacted = false;
       // Box 2: the run's grants (and its pending card) go with the run; the
       // conversation-lifetime ones live in the store.
       this.currentSkillRuntime = null;
@@ -10700,7 +10838,12 @@ class ChatHost {
       this.currentRunId = '';
       // D44d: once idle, auto-fold the conversation tail on its cadence.
       await this.settleObserverChecks(pendingObserverChecks);
-      this.scheduleAutoFold(conn, apiKey, ref);
+      if (compactedThisRun) {
+        // Already compacted in-run: do not fold a second time for this run.
+        this.scheduleIdleFold();
+      } else {
+        this.scheduleAutoFold(conn, apiKey, ref);
+      }
       writer.close();
       for (const s of mcpServers) {
         s.stop();
