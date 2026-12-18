@@ -11862,3 +11862,100 @@ The paired Haiku-5.5 vs DeepSeek-1214 requests audit found two observer faults: 
 - **Prompt hardening.** The observer system prompt now says a changed working-tree diff is the new evidence that reopens a point, that the coder's answer or an out-of-scope explanation must be accepted without rephrasing the same demand, and that a check must not ask the coder to defend the same point again.
 - **Verification.** `tsc -b` clean; core 65 files / 1,525 passed (1 skipped; new turn-scope, repeated-guidance, diff-reopen, final-gate and no-diff cases); CLI 39 files / 536 passed (new turn-started narration reset case); VS Code 49/49 (guidance test now checks per-turn narration); VS host suite exit 0; ALL RENDER SUITES PASS; `git diff --check` clean. Committed at `67585ca`.
 - **Known limits:** the deterministic guard compares the bounded diff text supplied to the observer, so an edit hidden beyond a truncated diff can still require the next check to see new evidence; the gate applies only when a working-tree diff is present; suppressed live checks still make the observer request and cost tokens, but no longer use the intervention budget or reach the worker; the final-answer review remains bounded by `maxInterventions` rather than this gate.
+
+**D49hl — six founder-reported Visual Studio UI defects fixed, with VS Code and CLI parity (VS Code 0.31.61, Visual Studio 0.5.42, CLI 0.5.26, 2026-12-18).**
+
+The founder reported six Visual Studio UI defects. All six are fixed in one code
+commit, `f876e3c` ("D49hl: fix six Visual Studio and VS Code UI defects"), with
+the shared webview and core carrying the fixes to VS Code and, where the defect
+existed there, the CLI. Built, tested and live-verified on Windows 11; not
+published (see the release state at the end).
+
+- **1. Settings scroll jump.** Choosing Solo, Duo or Academy returned Settings
+  to the top because any flash forced `scrollTop = 0`. The flash now lives in a
+  non-scrolling `#settingsFlash` bar outside `#sbody`, and the scroll position
+  is always restored.
+- **2. Double scrollbar after first-time setup.** Root cause: a leaked hidden
+  text-measurement mirror from the Role boxes — `fitRole` created `t.__mirror`
+  on `body` and never removed it; after Settings closed, a resize re-measured
+  hidden boxes and left a 20 px wide, ~1,444 px tall absolute element on the
+  840 px viewport. Mirrors are now disposable, hidden boxes are skipped,
+  `html`/`body` are locked against scroll while regions scroll internally, long
+  lines wrap, and the Visual Studio host resyncs the browser bounds on frame
+  geometry changes.
+- **3. Visual Studio panel overlap.** The windowed WebView2 is an `HwndHost`
+  native child drawn over Git Changes and Developer PowerShell. The tool window
+  now hides the browser on `TabDeactivated`, `WinHidden`, `BeforeWinHidden` and
+  `AutoHideSlideEnd`, and shows and resyncs it on `WinShown`, `TabActivated`,
+  `WinActivated` and `AutoHideSlideBegin`, restores the focused element and
+  caret, logs `fShow` values, suspends and resumes WebView2 while hidden (the
+  outbox is buffered and flushed), skips the hidden pane in the health check,
+  and avoids a rebuild on WPF unload when `CoreWebView2` is still alive
+  (Visual Studio 2026 unloads the control on a tab switch or dock drag while
+  the core survives).
+- **4. Context ring.** The ring reads 2–3% at a new request, which is true:
+  earlier tool output is replayed as one-line activity, not as results. The
+  state bugs are fixed: the snapshot is persisted per tab and in History and
+  restored on reload, History and New Chat (cleared on New Chat; legacy chats
+  clear instead of keeping stale values); a final context event is emitted at
+  run end; the previous run's last request is carried through
+  `priorInputTokens`; a model change, folds and compaction update the ring; and
+  Copilot mid-turn tool exchanges are counted in the current request estimate
+  (a future-turn breakdown still cannot include them because
+  `promptBreakdown` sees only loop messages — recorded as a residual
+  limitation). The popover says the ring is for the next request and that
+  earlier tool output is summarised between runs.
+- **5. Repeated "Plato did not ask — you already allowed this for the
+  session".** The repeated notice is removed in the editor hosts and in the
+  CLI's outside-path equivalent. Auto-approved tool rows carry a "?" info
+  button ("Why Plato did not ask") with the permission named plainly, for
+  example "You allowed every edit this session, so Plato did not ask." The
+  per-file notice under approve-all is skipped; the one-time grant
+  acknowledgement stays.
+- **6. Apparent hang at "reading the output 86s".** The status kept the last
+  tool's doing-word through the next model wait. It now reads "Plato is
+  thinking" on done, denied and declined results and at turn boundaries.
+  Hardening in the same commit: a 120 s stream idle watchdog for Anthropic
+  native (`maxRetries: 0`), OpenAI SSE idle only on parsed progress,
+  abort-aware retry sleep, a `bash_output` already-aborted guard, the Stop
+  signal interrupts a foreground shell, the Visual Studio Copilot send gets a
+  10-minute idle timeout with session detach, and the Visual Studio sidecar
+  gets per-line error isolation, write timeouts, `ProcessFailed` handling, a
+  navigation success check, an ordered post queue and a page heartbeat
+  diagnostic. The exact original freeze is unproven without that run's log; it
+  is now bounded and diagnosable.
+- **Verification.** Root `tsc -b` exit 0; VS Code package 51/51; all 42 render
+  suites pass (new scroll, context and tool-note suites); core 65 files /
+  1,539 passed (1 skipped); CLI 39 files / 537 passed; `packages/vs` npm test
+  passes (bundle hash `140ceb5c…`); MSBuild Release x64 `BUILD_OK` on
+  Windows 11. Live Visual Studio 2026 checks on Windows 11 with installed
+  0.5.42: overlap and tab switch PASS (Git Changes clean, Developer PowerShell
+  interactive, return restores draft, scroll and focus, real keystrokes
+  append); hide and auto-hide PASS (a 15 s run hidden continued, the approval
+  card waited and appeared on return); suspend/resume keeps the same sidecar
+  PID, no reload, no lost messages; bug 2 PASS in a 760×490 window / 346×307
+  pane (document scrollHeight 307 == innerHeight, no outer or horizontal bar,
+  composer at the bottom, `#log` scrolls; noted edge: a 247 px pane clips the
+  Send button); memory: visible WebView2 108.7 MB + sidecar 8.4 MB, hidden
+  ~2 min WebView2 21.2 MB + sidecar 5.6 MB, two windows WebView2 157.9 MB +
+  sidecars 48.9 MB; idle CPU ~0–0.047 s per 5 s; bugs 5 and 6 status verified
+  live; bug 4 ring restore verified live (4%, 4.6k/128k, last 100). Evidence
+  is in `C:\src\plato-vs-field\evidence\live-0542\` on the field box and in
+  screenshots `/tmp/tab-git.png`, `/tmp/autohidden.png`,
+  `/tmp/final-ring-restored.png` and `/tmp/bug5-help.png`.
+- **Release state (not published).** `f876e3c` bumps VS Code to 0.31.61,
+  Visual Studio to 0.5.42 and CLI to 0.5.26. It is local on `main`, not
+  pushed; there is no npm, GitHub or Marketplace release yet. All three
+  packages are built and staged in `plato-artifacts/`:
+  `Plato.Vs.0.5.42.vsix`, 34,124,479 bytes, SHA-256
+  `286da751cc94ceb6545c6a5b4f361b56fd70fb1d7910dbe2ed894e8ae477a054`, manifest
+  0.5.42, embedded DLL SHA `847ae0f7…`, embedded sidecar SHA `140ceb5c…`, and
+  installed on the field box; `plato-0.31.61.vsix`, 811,947 bytes, SHA-256
+  `fe7d38cf7f88953c3cce3e83b27b0054ac0f0fb9b4e580a85639a8f857b7ab2d`; and
+  `applivity-plato-0.5.26.tgz`, 966,746 bytes, SHA-256
+  `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`. The VS
+  Code 0.31.61 VSIX and the CLI 0.5.26 tarball are built and staged, not
+  published.
+- **Product-surface docs swept.** The root README, the three package READMEs,
+  `docs/ARCHITECTURE.md`, `docs/BLUEPRINT.md` and `docs/SUBSCRIPTIONS.md`
+  carry no wording that the six fixes make false; no change was needed there.
