@@ -533,8 +533,15 @@ interface ChatSurface {
   title: string;
   readonly active: boolean;
   reveal(preserveFocus?: boolean): void;
-  /** The listener's return value is passed back: the Visual Studio shim awaits it. */
-  onDispose(fn: () => void | Promise<void>): void;
+  /**
+   * The listener's return value is passed back: the Visual Studio shim awaits
+   * it. The Visual Studio shim passes `{ keepState: true }` when the IDE shuts
+   * the window down and `{ keepState: false }` on a pane close; VS Code's
+   * `onDidDispose` event passes no argument.
+   */
+  onDispose(
+    fn: (options?: { keepState?: boolean }) => void | Promise<void>,
+  ): void;
   /** Called when this surface becomes the one on screen. */
   onActive(fn: () => void): void;
 }
@@ -554,10 +561,16 @@ function tabSurface(panel: vscode.WebviewPanel): ChatSurface {
     reveal(preserveFocus?: boolean): void {
       panel.reveal(undefined, preserveFocus);
     },
-    onDispose(fn: () => void | Promise<void>): void {
+    onDispose(
+      fn: (options?: { keepState?: boolean }) => void | Promise<void>,
+    ): void {
       // Return the promise: the Visual Studio shim holds its sidecar open until
-      // the archive is written. VS Code ignores the return value.
-      panel.onDidDispose(() => fn());
+      // the archive is written. VS Code ignores the return value. The vscode
+      // `Event<void>` type has no argument, but the Visual Studio shim passes
+      // `{ keepState }`; the cast keeps that value at runtime.
+      panel.onDidDispose(
+        ((options?: { keepState?: boolean }) => fn(options)) as unknown as () => void,
+      );
     },
     onActive(fn: () => void): void {
       // A host shim may not implement view-state events (the Visual Studio one
@@ -766,7 +779,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // The fix that makes closing safe for every chat: this listener belongs to
     // THIS surface, so its host always cancels, awaits and archives its own
     // conversation (D41 + D49bn).
-    surface.onDispose(() => {
+    surface.onDispose(async (options) => {
       if (!opts.indexed) {
         if (sideEntry === entry) sideEntry = undefined;
         // The activity-bar chat's own store — log, title and mode — stays put,
@@ -784,6 +797,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
       // panel.
       return (async () => {
         await host.dispose();
+        if (options?.keepState === true) {
+          // The IDE is shutting down this window, not closing the tab: the
+          // archive above is written, and the stored tab stays so the restored
+          // window adopts the same conversation. Only the in-memory `closing`
+          // marker is released, or a new panel could not adopt the tab.
+          closing.delete(tabId);
+          return;
+        }
         // The tab is gone; the archived copy in History is the record now.
         const now = ctx.workspaceState.get<TabRecord[]>(TAB_INDEX_KEY, []);
         await ctx.workspaceState.update(
@@ -2290,6 +2311,15 @@ class ChatHost {
     // The link survives a reload too, which is what stops a restored
     // conversation from archiving itself as a second History entry on close.
     this.linkedChatId = ctx.workspaceState.get<string>(tabChatIdKey(tabId), '');
+    // A keepState close can leave the tab's own title empty when the archived
+    // History row holds only the fallback title (the first user message).
+    // Adopt the linked row's title so the restored header agrees with History.
+    if (this.chatTitle === '' && this.linkedChatId !== '') {
+      const linked = this.sessions().find((s) => s.id === this.linkedChatId);
+      if (linked !== undefined && linked.title !== '') {
+        this.chatTitle = linked.title;
+      }
+    }
     const storedContext = ctx.workspaceState.get<ContextSnapshot | null>(
       tabContextKey(tabId),
       null,
@@ -7829,18 +7859,20 @@ class ChatHost {
           ? undefined
           : sessions.find((s) => s.id === this.linkedChatId);
       if (prev !== undefined) {
-        // Nothing new since the last archive: same stored length. A log at its
-        // cap can grow without the length moving, so the tail row decides too —
-        // otherwise a capped conversation would freeze its stored copy.
-        if (
-          this.log.length === prev.log.length &&
-          tailOf(this.log) === tailOf(prev.log)
-        ) {
-          return;
-        }
         // Keep the title the entry already has; the live title wins only when
         // there is one (a rename after the resume). Never regenerate it.
         const title = this.chatTitle || prev.title || 'Chat';
+        // Nothing new since the last archive: same stored length and title. A
+        // log at its cap can grow without the length moving, so the tail row
+        // decides too — otherwise a capped conversation would freeze its stored
+        // copy. A title-only rename is new activity and updates the row in place.
+        if (
+          this.log.length === prev.log.length &&
+          tailOf(this.log) === tailOf(prev.log) &&
+          title === prev.title
+        ) {
+          return;
+        }
         await this.ctx.workspaceState.update(
           SESSIONS_KEY,
           [{

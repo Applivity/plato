@@ -285,12 +285,17 @@ async function handleRequest(message: {
         // closing the chat tab does in the VS Code host. The response is sent
         // only after the run has unwound and the chat has been archived, so
         // the shell can stop the process without cutting its own archive short.
+        // An explicit close keeps the tab keys only when it asks (keepState
+        // true); the default is a normal close that clears them. The shell's
+        // IDE-shutdown path passes true so the next launch restores the
+        // conversation.
+        const keepState = params['keepState'] === true;
         const panel = host?.panel() as {
-          disposeAsync?: () => Promise<void>;
+          disposeAsync?: (keepState?: boolean) => Promise<void>;
           dispose?: () => void;
         } | null;
         if (panel?.disposeAsync) {
-          await panel.disposeAsync();
+          await panel.disposeAsync(keepState);
         } else {
           panel?.dispose?.();
         }
@@ -366,11 +371,13 @@ async function shutdown(): Promise<void> {
   stopping = true;
   try {
     const panel = host?.panel() as {
-      disposeAsync?: () => Promise<void>;
+      disposeAsync?: (keepState?: boolean) => Promise<void>;
       dispose?: () => void;
     } | null;
     if (panel?.disposeAsync) {
-      await panel.disposeAsync();
+      // stdin close, SIGTERM and the RPC shutdown keep the tab state: only an
+      // explicit close clears it.
+      await panel.disposeAsync(true);
     } else {
       panel?.dispose?.();
     }

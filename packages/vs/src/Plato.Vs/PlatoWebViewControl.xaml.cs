@@ -88,6 +88,7 @@ namespace Plato.Vs
         private bool? _browserChildrenVisible;
         private int _browserChildCount = -1;
         private bool _chatOpenRequested;
+        private readonly bool _skipAutoOpen;
         private int _misses;
         private int _faultsInjected;
         private bool _postPumpScheduled;
@@ -102,10 +103,11 @@ namespace Plato.Vs
         private Task? _suspendTask;
         private bool _boundsResyncScheduled;
 
-        internal PlatoWebViewControl(SidecarHost sidecar)
+        internal PlatoWebViewControl(SidecarHost sidecar, bool skipAutoOpen = false)
         {
             InitializeComponent();
             _sidecar = sidecar;
+            _skipAutoOpen = skipAutoOpen;
             _jtf = ThreadHelper.JoinableTaskFactory;
             Loaded += OnLoaded;
             Unloaded += OnUnloaded;
@@ -157,7 +159,14 @@ namespace Plato.Vs
             if (!_chatOpenRequested)
             {
                 _chatOpenRequested = true;
-                _ = OpenChatGuardedAsync();
+                if (_skipAutoOpen)
+                {
+                    _sidecar.LogNote("restored pane has no saved conversation; waiting for an explicit open");
+                }
+                else
+                {
+                    _ = OpenChatGuardedAsync();
+                }
             }
         }
 
@@ -647,10 +656,17 @@ namespace Plato.Vs
             catch (Exception error)
             {
                 await _jtf.SwitchToMainThreadAsync();
+                if (_disposed)
+                {
+                    return;
+                }
+
                 var package = PlatoPackage.Instance;
                 if (package != null)
                 {
-                    MessageWindow.Show(package, "error", error.Message, Array.Empty<string>());
+                    _sidecar.LogNote(
+                        "automatic chat open failed: " + error.GetType().Name + ": " + error.Message);
+                    Notices.ShowStatus(package, error.Message);
                 }
             }
         }
@@ -659,14 +675,38 @@ namespace Plato.Vs
 
         private async Task InitializeCoreAsync()
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             await _surface.Task;
+            if (_disposed)
+            {
+                return;
+            }
+
             var package = PlatoPackage.Instance
                 ?? throw new InvalidOperationException("The Plato package is not initialized.");
 
             await _jtf.SwitchToMainThreadAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
             var environment = await package.GetWebViewEnvironmentAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
             ThemeService.Initialize();
             await CreateViewAsync(environment);
+            if (_disposed)
+            {
+                return;
+            }
 
             ThemeService.Changed += OnThemeChanged;
             if (package.Solutions != null)
@@ -701,7 +741,17 @@ namespace Plato.Vs
         /// </summary>
         private async Task CreateViewAsync(CoreWebView2Environment environment)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             await _jtf.SwitchToMainThreadAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
             var view = new WebView2
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -713,9 +763,28 @@ namespace Plato.Vs
             Host.Children.Add(view);
 
             await view.EnsureCoreWebView2Async(environment);
+            if (_disposed || !ReferenceEquals(_webView, view))
+            {
+                if (ReferenceEquals(_webView, view))
+                {
+                    DetachView();
+                }
+
+                return;
+            }
 
             var core = view.CoreWebView2;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(InjectedScript);
+            if (_disposed || !ReferenceEquals(_webView, view))
+            {
+                if (ReferenceEquals(_webView, view))
+                {
+                    DetachView();
+                }
+
+                return;
+            }
+
             core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationStarting += OnNavigationStarting;
             core.NavigationCompleted += OnNavigationCompleted;
@@ -750,9 +819,19 @@ namespace Plato.Vs
 
                 var environment = await package.GetWebViewEnvironmentAsync();
                 await _jtf.SwitchToMainThreadAsync();
+                if (_disposed)
+                {
+                    return;
+                }
+
                 _sidecar.LogNote("view rebuilt: " + reason);
                 DetachView();
                 await CreateViewAsync(environment);
+                if (_disposed)
+                {
+                    return;
+                }
+
                 InjectFaultIfAsked();
                 if (_lastHtml != null)
                 {
@@ -824,6 +903,11 @@ namespace Plato.Vs
         /// </summary>
         public async Task OpenChatAsync()
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             var existing = _opening;
             if (existing != null)
             {
@@ -848,25 +932,46 @@ namespace Plato.Vs
 
         private async Task OpenChatCoreAsync()
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             await _surface.Task;
+            if (_disposed)
+            {
+                return;
+            }
+
             await InitializeAsync();
+            if (_disposed)
+            {
+                return;
+            }
 
             var package = PlatoPackage.Instance
                 ?? throw new InvalidOperationException("The Plato package is not initialized.");
             await _jtf.SwitchToMainThreadAsync();
-            var root = package.Solutions?.GetRoot();
-            if (string.IsNullOrEmpty(root))
+            if (_disposed)
             {
-                await _jtf.SwitchToMainThreadAsync();
-                MessageWindow.Show(
-                    package,
-                    "info",
-                    "Open a solution or a folder before you open Plato.",
-                    Array.Empty<string>());
                 return;
             }
 
+            var root = package.Solutions?.GetRoot();
+            if (string.IsNullOrEmpty(root))
+            {
+                _sidecar.LogNote("open chat skipped: no solution or folder is open");
+                Notices.ShowStatus(package, "Open a solution or folder first.");
+                return;
+            }
+
+            package.BindWindow(this, root!);
             await _sidecar.StartAsync(root!);
+            if (_disposed)
+            {
+                return;
+            }
+
             await _sidecar.RequestAsync("command", new { command = "plato.openChat" }, TimeSpan.FromSeconds(30));
         }
 

@@ -4,15 +4,23 @@ namespace Plato.Vs
     /// What one Plato window needs before its pane exists. The instance id
     /// addresses the Visual Studio frame; the state id names the window's own
     /// live-state file and is never reused, so a new window cannot inherit a
-    /// closed window's conversation.
+    /// closed window's conversation. A restored frame keeps the state id and
+    /// number its mapping saved, and opens no chat when that state has none.
     /// </summary>
-    internal sealed class WindowSlot
+    public sealed class WindowSlot
     {
-        public WindowSlot(int instanceId, string stateId, int number)
+        public WindowSlot(
+            int instanceId,
+            string stateId,
+            int number,
+            string? root = null,
+            bool skipAutoOpen = false)
         {
             InstanceId = instanceId;
             StateId = stateId;
             Number = number;
+            Root = root;
+            SkipAutoOpen = skipAutoOpen;
         }
 
         public int InstanceId { get; }
@@ -21,5 +29,15 @@ namespace Plato.Vs
 
         /// <summary>The number the user sees in the caption; 1 for the first.</summary>
         public int Number { get; }
+
+        /// <summary>The project whose mapping owns this window, when there is one.</summary>
+        public string? Root { get; internal set; }
+
+        /// <summary>
+        /// True for a frame Visual Studio restored without a saved
+        /// conversation: the pane waits for an explicit open instead of
+        /// starting a blank chat.
+        /// </summary>
+        public bool SkipAutoOpen { get; }
     }
 }

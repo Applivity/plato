@@ -29,6 +29,14 @@ namespace Plato.Vs.Native
             Path.Combine(RoamingRoot, "workspace-state", ProjectKey(root) + "-" + windowId + ".json");
 
         /// <summary>
+        /// The persistent window identities for one project: Visual Studio
+        /// frame instance number to state id and caption number. It lets a
+        /// restored frame reopen its own conversation.
+        /// </summary>
+        public static string WindowsStateFile(string root) =>
+            Path.Combine(RoamingRoot, "workspace-state", ProjectKey(root) + "-windows.json");
+
+        /// <summary>
         /// The archived-chat list. It is shared by every window of a project,
         /// because History is one list, not one list per window.
         /// </summary>

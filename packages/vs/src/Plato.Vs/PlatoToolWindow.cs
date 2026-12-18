@@ -20,21 +20,34 @@ namespace Plato.Vs
         private readonly SidecarHost _sidecar;
 
         public PlatoToolWindow()
+            : this(ClaimDefaultSlot())
+        {
+        }
+
+        private static WindowSlot ClaimDefaultSlot()
+        {
+            var package = PlatoPackage.Instance
+                ?? throw new InvalidOperationException("The Plato package is not initialized.");
+            return package.ClaimWindowSlot();
+        }
+
+        public PlatoToolWindow(WindowSlot slot)
             : base(null)
         {
             var package = PlatoPackage.Instance
                 ?? throw new InvalidOperationException("The Plato package is not initialized.");
 
-            Slot = package.ClaimWindowSlot();
+            Slot = slot;
             Caption = "Plato " + Slot.Number;
             _sidecar = new SidecarHost(
                 package,
                 ThreadHelper.JoinableTaskFactory,
                 package.ExtensionDirectory,
                 Slot.StateId);
-            WebViewControl = new PlatoWebViewControl(_sidecar);
+            WebViewControl = new PlatoWebViewControl(_sidecar, Slot.SkipAutoOpen);
             Content = WebViewControl;
             package.RegisterWindow(this);
+            package.RememberWindow(Slot);
         }
 
         internal WindowSlot Slot { get; }
@@ -43,7 +56,7 @@ namespace Plato.Vs
 
         internal SidecarHost Sidecar => _sidecar;
 
-        public Task ShutdownAsync() => _sidecar.StopAsync();
+        public Task ShutdownAsync() => _sidecar.StopAsync(true);
 
         /// <summary>
         /// Activation is what makes a command act on the window the user is
@@ -138,9 +151,17 @@ namespace Plato.Vs
         {
             if (disposing)
             {
-                PlatoPackage.Instance?.UnregisterWindow(this);
+                var package = PlatoPackage.Instance;
+                var keepState = VsShellUtilities.ShutdownToken.IsCancellationRequested;
+                if (package != null && !keepState)
+                {
+                    package.ForgetWindow(Slot);
+                }
+
+                package?.UnregisterWindow(this);
+                var stop = _sidecar.StopAsync(keepState);
+                package?.TrackShutdown(stop);
                 WebViewControl.Dispose();
-                _ = _sidecar.StopAsync();
             }
 
             base.Dispose(disposing);

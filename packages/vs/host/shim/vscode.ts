@@ -768,6 +768,10 @@ function thumbUri(uri: Uri): Uri {
     : new DataUri(`data:${mime};base64,${data.toString('base64')}`);
 }
 
+export interface DisposeOptions {
+  keepState?: boolean;
+}
+
 class WebviewPanelImpl {
   readonly webview: {
     html: string;
@@ -777,11 +781,11 @@ class WebviewPanelImpl {
     postMessage(msg: unknown): Promise<boolean>;
     onDidReceiveMessage(cb: (msg: any) => unknown): Disposable;
   };
-  readonly onDidDispose: Event<void>;
+  readonly onDidDispose: Event<DisposeOptions | undefined>;
 
   private html = '';
   private receive: ((msg: any) => unknown) | null = null;
-  private readonly disposeListeners = new Set<(e: void) => unknown>();
+  private readonly disposeListeners = new Set<(e?: DisposeOptions) => unknown>();
   private disposal: Promise<void> | null = null;
 
   constructor(
@@ -841,21 +845,24 @@ class WebviewPanelImpl {
   /**
    * Disposes the panel and resolves only after every listener has finished.
    * The chat host's listener cancels and awaits the run and then archives the
-   * chat; the shell uses this promise to know it may stop the sidecar.
+   * chat; the shell uses this promise to know it may stop the sidecar. The
+   * first call fixes keepState: false is the default explicit close and
+   * clears the tab's workspace state; true keeps it for the next launch.
    */
-  disposeAsync(): Promise<void> {
-    return (this.disposal ??= this.disposeCoreAsync());
+  disposeAsync(keepState = false): Promise<void> {
+    return (this.disposal ??= this.disposeCoreAsync(keepState));
   }
 
-  private async disposeCoreAsync(): Promise<void> {
-    const results = [...this.disposeListeners].map((listener) => listener());
+  private async disposeCoreAsync(keepState: boolean): Promise<void> {
+    const options: DisposeOptions = { keepState };
+    const results = [...this.disposeListeners].map((listener) => listener(options));
     this.disposeListeners.clear();
     await Promise.all(results.map((result) => Promise.resolve(result)));
     cfg().transport.disposed();
   }
 
   dispose(): void {
-    void this.disposeAsync();
+    void this.disposeAsync(false);
   }
 
   receiveMessage(msg: unknown): void {
@@ -923,7 +930,7 @@ export interface WebviewPanel {
     onDidReceiveMessage(cb: (msg: any) => unknown): Disposable;
   };
   reveal(viewColumn?: number, preserveFocus?: boolean): void;
-  onDidDispose: Event<void>;
+  onDidDispose: Event<DisposeOptions | undefined>;
   dispose(): void;
 }
 

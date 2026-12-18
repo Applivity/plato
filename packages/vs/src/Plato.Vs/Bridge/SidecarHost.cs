@@ -47,7 +47,7 @@ namespace Plato.Vs.Bridge
 
         private Process? _process;
         private long _nextId;
-        private bool _disposed;
+        private volatile bool _disposed;
         private volatile bool _writeStuck;
         private Task? _stop;
 
@@ -111,9 +111,26 @@ namespace Plato.Vs.Bridge
         public event Action<int>? Exited;
 
         private Task? _startTask;
+        private readonly object _stopGate = new object();
+
+        private bool IsStopping
+        {
+            get
+            {
+                lock (_stopGate)
+                {
+                    return _disposed || _stop != null;
+                }
+            }
+        }
 
         public async Task StartAsync(string root)
         {
+            if (IsStopping)
+            {
+                return;
+            }
+
             if (IsRunning)
             {
                 if (!string.Equals(Root, root, StringComparison.OrdinalIgnoreCase))
@@ -133,6 +150,11 @@ namespace Plato.Vs.Bridge
             if (inFlight != null && !inFlight.IsCompleted)
             {
                 await inFlight.ConfigureAwait(false);
+                return;
+            }
+
+            if (IsStopping)
+            {
                 return;
             }
 
@@ -156,6 +178,10 @@ namespace Plato.Vs.Bridge
 
         private async Task StartCoreAsync(string root)
         {
+            if (IsStopping)
+            {
+                return;
+            }
 
             if (!File.Exists(_nodePath))
             {
@@ -165,6 +191,11 @@ namespace Plato.Vs.Bridge
             if (!File.Exists(_entryPath))
             {
                 throw new FileNotFoundException("The Plato sidecar bundle is missing. Reinstall the extension.", _entryPath);
+            }
+
+            if (IsStopping)
+            {
+                return;
             }
 
             Root = root;
@@ -187,9 +218,18 @@ namespace Plato.Vs.Bridge
 
             var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
             process.Exited += (_, __) => OnProcessExited(process);
-            process.Start();
-            _writeStuck = false;
-            _process = process;
+            lock (_stopGate)
+            {
+                if (_disposed || _stop != null)
+                {
+                    return;
+                }
+
+                process.Start();
+                _writeStuck = false;
+                _process = process;
+            }
+
             Log("sidecar started: pid " + process.Id + " runtime " + ProcessImagePath(process));
 
             _ = Task.Run(() => ReadStdoutAsync(process));
@@ -207,6 +247,11 @@ namespace Plato.Vs.Bridge
                     version = _version,
                 },
                 TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+
+            if (IsStopping)
+            {
+                return;
+            }
 
             Log("sidecar initialized for " + root);
         }
@@ -860,9 +905,15 @@ namespace Plato.Vs.Bridge
         /// process ended. A window that closes therefore cannot cut its own
         /// archive short.
         /// </summary>
-        public Task StopAsync() => _stop ??= StopCoreAsync();
+        public Task StopAsync(bool keepState = true)
+        {
+            lock (_stopGate)
+            {
+                return _stop ??= StopCoreAsync(keepState);
+            }
+        }
 
-        private async Task StopCoreAsync()
+        private async Task StopCoreAsync(bool keepState)
         {
             if (_disposed)
             {
@@ -871,7 +922,7 @@ namespace Plato.Vs.Bridge
 
             try
             {
-                await RequestAsync("panel.close", new { }, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+                await RequestAsync("panel.close", new { keepState }, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -883,15 +934,20 @@ namespace Plato.Vs.Bridge
 
         public void Dispose()
         {
-            if (_disposed)
+            Process? process;
+            lock (_stopGate)
             {
-                return;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                process = _process;
+                _process = null;
             }
 
-            _disposed = true;
             _copilot.Dispose();
-            var process = _process;
-            _process = null;
             if (process == null)
             {
                 return;

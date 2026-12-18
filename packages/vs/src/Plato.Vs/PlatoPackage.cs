@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.Web.WebView2.Core;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Plato.Vs.Native;
 
 namespace Plato.Vs
@@ -37,12 +39,15 @@ namespace Plato.Vs
     [ProvideAutoLoad(UIContextGuids80.CodeWindow, PackageAutoLoadFlags.BackgroundLoad)]
     [InstalledProductRegistration("Plato by Applivity", "AI coding agent for Visual Studio", ProductInfo.Version)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
+    // 2026-12-18: the window is persistent (Transient is false) so Visual
+    // Studio restores its frame and dock layout across an IDE restart. The
+    // package maps the frame's instance number to its state id and live
+    // conversation; an explicit close removes the frame and its mapping.
     [ProvideToolWindow(
         typeof(PlatoToolWindow),
         Style = VsDockStyle.Tabbed,
         Window = "3ae79031-e1bc-11d0-8f78-00a0c9110057",
-        MultiInstances = true,
-        Transient = true)]
+        MultiInstances = true)]
     [Guid(PackageGuidString)]
     public sealed class PlatoPackage : AsyncPackage
     {
@@ -52,9 +57,28 @@ namespace Plato.Vs
 
         private readonly List<PlatoToolWindow> _windows = new List<PlatoToolWindow>();
 
-        private WindowSlot? _pendingSlot;
+        private sealed class WindowRecord
+        {
+            public int InstanceId { get; set; }
+
+            public string StateId { get; set; } = "";
+
+            public int Number { get; set; }
+        }
+
+        private sealed class WindowRecordFile
+        {
+            public List<WindowRecord> Windows { get; set; } = new List<WindowRecord>();
+        }
+
+        private readonly Dictionary<int, WindowSlot> _pendingSlots = new Dictionary<int, WindowSlot>();
+        private readonly object _pendingGate = new object();
         private Task<CoreWebView2Environment>? _webViewEnvironment;
         private int _windowNumber;
+        private readonly object _recordGate = new object();
+        private readonly Dictionary<int, WindowRecord> _records = new Dictionary<int, WindowRecord>();
+        private readonly object _stopGate = new object();
+        private readonly List<Task> _stops = new List<Task>();
 
         public static PlatoPackage? Instance { get; private set; }
 
@@ -141,24 +165,395 @@ namespace Plato.Vs
         }
 
         /// <summary>
+        /// Makes Visual Studio create Plato panes through the asynchronous
+        /// tool-window factory. The base package answers null, so a restored
+        /// frame was constructed without its instance number. Returning the
+        /// package lets InitializeToolWindowAsync receive that number before
+        /// the pane exists.
+        /// </summary>
+        public override IVsAsyncToolWindowFactory GetAsyncToolWindowFactory(Guid toolWindowType)
+        {
+            if (toolWindowType == typeof(PlatoToolWindow).GUID)
+            {
+                return this;
+            }
+
+            return base.GetAsyncToolWindowFactory(toolWindowType);
+        }
+
+        /// <summary>
+        /// Prepares the window slot before the pane is constructed. A command
+        /// that creates a window left its slot here; a frame restored by
+        /// Visual Studio gets the state id and number saved for its instance
+        /// number, or a new identity when no record exists. A restored frame
+        /// whose saved state has no conversation opens no chat by itself.
+        /// </summary>
+        protected override async Task<object> InitializeToolWindowAsync(
+            Type toolWindowType,
+            int id,
+            CancellationToken cancellationToken)
+        {
+            if (toolWindowType != typeof(PlatoToolWindow))
+            {
+                return await base.InitializeToolWindowAsync(toolWindowType, id, cancellationToken);
+            }
+
+            await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+            WindowSlot? pending;
+            lock (_pendingGate)
+            {
+                _pendingSlots.TryGetValue(id, out pending);
+                if (pending != null)
+                {
+                    _pendingSlots.Remove(id);
+                }
+            }
+
+            if (pending != null)
+            {
+                RememberWindow(pending);
+                return pending;
+            }
+
+            return RestoreWindowSlot(id);
+        }
+
+        private WindowSlot RestoreWindowSlot(int id)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var root = Solutions?.GetRoot();
+            if (string.IsNullOrEmpty(root))
+            {
+                // No solution or folder: behave as before, and open no blank chat.
+                return new WindowSlot(id, NewStateId(), ++_windowNumber, null, skipAutoOpen: true);
+            }
+
+            WindowRecord? record = null;
+            lock (_recordGate)
+            {
+                if (LoadRecordsLocked(root!))
+                {
+                    _records.TryGetValue(id, out record);
+                }
+            }
+
+            if (record != null)
+            {
+                return new WindowSlot(
+                    id,
+                    record.StateId,
+                    record.Number,
+                    root,
+                    skipAutoOpen: !WorkspaceStateHasChat(root!, record.StateId));
+            }
+
+            var slot = new WindowSlot(
+                id,
+                NewStateId(),
+                NextNumber(root),
+                root,
+                skipAutoOpen: true);
+            RememberWindow(slot);
+            return slot;
+        }
+
+        /// <summary>
         /// Takes the slot the package prepared for the pane that is being
         /// constructed. Visual Studio can also construct a pane on its own; in
         /// that case a fresh slot is issued so the window still has its own
-        /// state.
+        /// state, and it waits for an explicit open.
         /// </summary>
         internal WindowSlot ClaimWindowSlot()
         {
             // Do not call FindToolWindow here: this runs inside the pane
-            // constructor, which Visual Studio is already creating. A pane
-            // that appears without a prepared slot gets a private slot; it
-            // still works, but OpenChat reveals it by its own frame.
-            var slot = _pendingSlot ?? new WindowSlot(-1, NewStateId(), ++_windowNumber);
-            _pendingSlot = null;
+            // constructor, which Visual Studio is already creating. A pending
+            // slot is taken only when there is exactly one, because this
+            // constructor has no instance id to match it against.
+            WindowSlot? pending = null;
+            lock (_pendingGate)
+            {
+                if (_pendingSlots.Count == 1)
+                {
+                    pending = _pendingSlots.Values.First();
+                    _pendingSlots.Clear();
+                }
+            }
+
+            if (pending != null)
+            {
+                return pending;
+            }
+
+            var root = Solutions?.GetRoot();
+            return new WindowSlot(
+                -1,
+                NewStateId(),
+                ++_windowNumber,
+                string.IsNullOrEmpty(root) ? null : root,
+                skipAutoOpen: true);
+        }
+
+        private WindowSlot AllocateSlot(int instanceId)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var root = Solutions?.GetRoot();
+            var slot = new WindowSlot(
+                instanceId,
+                NewStateId(),
+                NextNumber(string.IsNullOrEmpty(root) ? null : root),
+                string.IsNullOrEmpty(root) ? null : root);
+            RememberWindow(slot);
             return slot;
         }
 
-        private WindowSlot AllocateSlot(int instanceId) =>
-            new WindowSlot(instanceId, NewStateId(), ++_windowNumber);
+        private int NextNumber(string? root)
+        {
+            if (!string.IsNullOrEmpty(root))
+            {
+                lock (_recordGate)
+                {
+                    LoadRecordsLocked(root!);
+                }
+            }
+
+            return ++_windowNumber;
+        }
+
+        internal void RememberWindow(WindowSlot slot)
+        {
+            var root = slot.Root;
+            if (string.IsNullOrEmpty(root) || slot.InstanceId < 0)
+            {
+                return;
+            }
+
+            lock (_recordGate)
+            {
+                if (!LoadRecordsLocked(root!))
+                {
+                    return;
+                }
+
+                // One state id belongs to one frame only.
+                foreach (var other in _records
+                    .Where(pair => pair.Key != slot.InstanceId && pair.Value.StateId == slot.StateId)
+                    .Select(pair => pair.Key)
+                    .ToList())
+                {
+                    _records.Remove(other);
+                }
+
+                _records[slot.InstanceId] = new WindowRecord
+                {
+                    InstanceId = slot.InstanceId,
+                    StateId = slot.StateId,
+                    Number = slot.Number,
+                };
+                if (slot.Number > _windowNumber)
+                {
+                    _windowNumber = slot.Number;
+                }
+
+                SaveRecordsLocked(root!);
+            }
+        }
+
+        internal void ForgetWindow(WindowSlot slot)
+        {
+            var root = slot.Root;
+            if (string.IsNullOrEmpty(root) || slot.InstanceId < 0)
+            {
+                return;
+            }
+
+            lock (_recordGate)
+            {
+                if (!LoadRecordsLocked(root!))
+                {
+                    return;
+                }
+
+                if (_records.Remove(slot.InstanceId))
+                {
+                    SaveRecordsLocked(root!);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Binds a live window to the workspace root that Open Chat starts on.
+        /// A frame restored before its solution opened has no root yet, and a
+        /// window whose solution changed keeps its old project's mapping until
+        /// it starts a chat; both are moved here.
+        /// </summary>
+        internal void BindWindow(PlatoWebViewControl control, string root)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var window = _windows.FirstOrDefault(
+                candidate => ReferenceEquals(candidate.WebViewControl, control));
+            if (window == null || window.Slot.InstanceId < 0)
+            {
+                return;
+            }
+
+            var slot = window.Slot;
+            if (string.Equals(slot.Root, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(slot.Root))
+            {
+                ForgetWindow(slot);
+            }
+
+            slot.Root = root;
+            RememberWindow(slot);
+        }
+
+        private bool LoadRecordsLocked(string root)
+        {
+            var loaded = new Dictionary<int, WindowRecord>();
+            var maxNumber = 0;
+            try
+            {
+                var path = PlatoPaths.WindowsStateFile(root);
+                if (File.Exists(path))
+                {
+                    var file = JsonConvert.DeserializeObject<WindowRecordFile>(File.ReadAllText(path));
+                    if (file?.Windows != null)
+                    {
+                        foreach (var record in file.Windows)
+                        {
+                            if (record == null
+                                || string.IsNullOrEmpty(record.StateId)
+                                || loaded.Values.Any(existing => existing.StateId == record.StateId))
+                            {
+                                continue;
+                            }
+
+                            loaded[record.InstanceId] = record;
+                            if (record.Number > maxNumber)
+                            {
+                                maxNumber = record.Number;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // A broken mapping is a missing conversation, not a broken
+                // window. Leave the file untouched: the next read retries and
+                // a save skips writing until the file can be read.
+                _records.Clear();
+                return false;
+            }
+
+            _records.Clear();
+            foreach (var pair in loaded)
+            {
+                _records[pair.Key] = pair.Value;
+            }
+
+            if (maxNumber > _windowNumber)
+            {
+                _windowNumber = maxNumber;
+            }
+
+            return true;
+        }
+
+        private void SaveRecordsLocked(string root)
+        {
+            string temp = "";
+            try
+            {
+                var path = PlatoPaths.WindowsStateFile(root);
+                var directory = Path.GetDirectoryName(path)!;
+                Directory.CreateDirectory(directory);
+                var file = new WindowRecordFile
+                {
+                    Windows = _records.Values
+                        .OrderBy(record => record.InstanceId)
+                        .Select(record => new WindowRecord
+                        {
+                            InstanceId = record.InstanceId,
+                            StateId = record.StateId,
+                            Number = record.Number,
+                        })
+                        .ToList(),
+                };
+                temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temp, JsonConvert.SerializeObject(file, Formatting.Indented));
+                if (File.Exists(path))
+                {
+                    File.Replace(temp, path, null);
+                }
+                else
+                {
+                    File.Move(temp, path);
+                }
+
+                temp = "";
+            }
+            catch (Exception)
+            {
+                // The pane still works; only the next restore loses its identity.
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(temp))
+                {
+                    try
+                    {
+                        if (File.Exists(temp))
+                        {
+                            File.Delete(temp);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Best-effort cleanup of our own temp file.
+                    }
+                }
+            }
+        }
+
+        private static bool WorkspaceStateHasChat(string root, string stateId)
+        {
+            try
+            {
+                var path = PlatoPaths.WorkspaceStateFile(root, stateId);
+                if (!File.Exists(path))
+                {
+                    return false;
+                }
+
+                var state = JObject.Parse(File.ReadAllText(path));
+                if (state["plato.chat.tabIndex"] is JArray index && index.Count > 0)
+                {
+                    return true;
+                }
+
+                foreach (var property in state.Properties())
+                {
+                    if (property.Name.StartsWith("plato.chat.", StringComparison.Ordinal)
+                        && property.Name.EndsWith(".log", StringComparison.Ordinal)
+                        && property.Value is JArray log
+                        && log.Count > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // An unreadable state file has no conversation to restore.
+            }
+
+            return false;
+        }
 
         private static string NewStateId() =>
             Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -166,13 +561,41 @@ namespace Plato.Vs
         private int FirstFreeInstanceId()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var id = 0;
-            while (FindToolWindow(typeof(PlatoToolWindow), id, false) != null)
+            var root = Solutions?.GetRoot();
+            if (!string.IsNullOrEmpty(root))
             {
-                id++;
+                lock (_recordGate)
+                {
+                    LoadRecordsLocked(root!);
+                }
             }
 
-            return id;
+            var id = 0;
+            while (true)
+            {
+                var constructed = FindToolWindow(typeof(PlatoToolWindow), id, false) != null;
+                var recorded = false;
+                if (!string.IsNullOrEmpty(root))
+                {
+                    lock (_recordGate)
+                    {
+                        recorded = _records.ContainsKey(id);
+                    }
+                }
+
+                bool pending;
+                lock (_pendingGate)
+                {
+                    pending = _pendingSlots.ContainsKey(id);
+                }
+
+                if (!constructed && !recorded && !pending)
+                {
+                    return id;
+                }
+
+                id++;
+            }
         }
 
         internal void RegisterWindow(PlatoToolWindow window)
@@ -272,7 +695,11 @@ namespace Plato.Vs
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
             var slot = AllocateSlot(FirstFreeInstanceId());
-            _pendingSlot = slot;
+            lock (_pendingGate)
+            {
+                _pendingSlots[slot.InstanceId] = slot;
+            }
+
             try
             {
                 return await ShowToolWindowAsync(
@@ -283,7 +710,14 @@ namespace Plato.Vs
             }
             finally
             {
-                _pendingSlot = null;
+                lock (_pendingGate)
+                {
+                    if (_pendingSlots.TryGetValue(slot.InstanceId, out var pending)
+                        && ReferenceEquals(pending, slot))
+                    {
+                        _pendingSlots.Remove(slot.InstanceId);
+                    }
+                }
             }
         }
 
@@ -454,14 +888,29 @@ namespace Plato.Vs
             }
         }
 
+        internal void TrackShutdown(Task stop)
+        {
+            lock (_stopGate)
+            {
+                _stops.Add(stop);
+            }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 var windows = _windows.ToArray();
+                Task[] stops;
+                lock (_stopGate)
+                {
+                    stops = _stops.ToArray();
+                }
+
                 try
                 {
-                    Task.WhenAll(windows.Select(window => window.ShutdownAsync()))
+                    Task.WhenAll(
+                        windows.Select(window => window.ShutdownAsync()).Concat(stops))
                         .Wait(TimeSpan.FromSeconds(5));
                 }
                 catch (Exception)

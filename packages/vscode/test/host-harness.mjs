@@ -386,6 +386,61 @@ export async function startHost(options = {}) {
   return host;
 }
 
+/* ------------------------------------------- the dispose-options VS host */
+
+const KEEPSTATE_SHIM = join(HERE, 'keepstate-shim.ts');
+let keepStateStart;
+
+async function keepStateHostStarter() {
+  if (keepStateStart === undefined) {
+    assert.ok(existsSync(KEEPSTATE_SHIM), `${KEEPSTATE_SHIM} is missing`);
+    const keepStateBundle = join(BUILD, 'host-keepstate.cjs');
+    await esbuild.build({
+      entryPoints: [HOST_ENTRY],
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'cjs',
+      outfile: keepStateBundle,
+      logLevel: 'silent',
+      define: { 'import.meta.url': '"file:///"' },
+      plugins: [
+        {
+          name: 'vscode-keepstate-shim',
+          setup(build_) {
+            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: KEEPSTATE_SHIM }));
+          },
+        },
+      ],
+    });
+    keepStateStart = createRequire(import.meta.url)(keepStateBundle).start;
+  }
+  return keepStateStart;
+}
+
+/**
+ * Start the host with the keep-state shim (2026-12-18): the panel it returns
+ * has `disposeAsync(keepState)` and passes `{ keepState }` to the listeners,
+ * the way the Visual Studio shell disposes panels when the IDE shuts down.
+ * Its state is the shared `STATE` directory, so a later `startKeepStateHost()`
+ * is a reload of the same window.
+ */
+export async function startKeepStateHost(options = {}) {
+  const startKeepState = await keepStateHostStarter();
+  const from = posts.length;
+  const host = startKeepState({
+    root: options.root ?? ROOT,
+    stateDir: STATE,
+    settings: options.settings ?? settings,
+    secrets: { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /** Every event written to this project's run record(s) so far. */
 export function readRunEvents() {
   if (!existsSync(RUNS_DIR)) return [];
