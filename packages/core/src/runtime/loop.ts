@@ -39,7 +39,7 @@ import {
 } from '../security/paths.js';
 import { outsidePathDeclined } from './outsideReadCopy.js';
 import { maskText, type SecretVault } from '../security/mask.js';
-import { isSecretPath } from '../security/secrets.js';
+import { isSecretPath, mentionsSecretPath } from '../security/secrets.js';
 import { seedVault } from './seedVault.js';
 import {
   AgentBus,
@@ -140,10 +140,18 @@ export function resolveRecommended(
  * 2026-12-19: the bounded excerpt a host may store beside a tool receipt.
  *
  * The output is scrubbed once more so a branch that did not pass through
- * `executeTool` (an MCP call, a host answer) gets the same protection. Any call
- * naming a protected path gets no excerpt at all: a revealed protected file
- * (D49bc) can hold real values the vault does not know, and a receipt is
- * enough for a masked one. Empty and whitespace-only results stay receipt-only.
+ * `executeTool` gets the same protection. Any call naming a protected path
+ * gets no excerpt at all: a revealed protected file (D49bc) can hold real
+ * values the vault does not know, and a receipt is enough for a masked one.
+ * Empty and whitespace-only results stay receipt-only.
+ *
+ * Some tools can reach a protected file without putting its path in a named
+ * path argument. Those stay receipt-only too when they cannot be verified
+ * safe: MCP tools have unknown output, `bash_output` returns whatever a
+ * background shell printed, `git diff` can show tracked file contents, and a
+ * shell command with a glob (`cat sec*.json`) can expand to a protected name
+ * that the literal token scan cannot see. A plain shell command (`npm test`)
+ * keeps its excerpt.
  */
 function toolResultExcerpt(
   name: string,
@@ -156,6 +164,18 @@ function toolResultExcerpt(
   // its text notice would only name the format and is not a result excerpt.
   if (name === 'read_image') return undefined;
   if (pathArgsOf(name, args).some((p) => isSecretPath(p))) return undefined;
+  if (name.startsWith('mcp_')) return undefined;
+  if (name === 'bash_output') return undefined;
+  if (name === 'git' && args['verb'] !== 'status') return undefined;
+  if (name === 'shell') {
+    const cmd = args['command'];
+    if (typeof cmd === 'string') {
+      if (mentionsSecretPath(cmd)) return undefined;
+      if (cmd.includes('*') || cmd.includes('?') || cmd.includes('[')) {
+        return undefined;
+      }
+    }
+  }
   const scrubbed = vault === undefined ? output : vault.scrub(output);
   const excerpt = excerptToolResult(scrubbed);
   return excerpt.length === 0 ? undefined : excerpt;
@@ -933,6 +953,20 @@ async function runLoop(
   ): void => {
     messages.push(message);
     anchors.push(anchor);
+  };
+  /**
+   * The host row at or before the run's current position. Guidance and other
+   * user notes have no host boundary of their own that the loop can name, but
+   * the host has already written their row during the run. Anchoring them to
+   * the last known row keeps a summary boundary at or before that row, so a
+   * persisted summary never lands after guidance it is supposed to precede.
+   */
+  const lastHostAnchor = (): CompactionBoundary => {
+    for (let k = anchors.length - 1; k >= 0; k -= 1) {
+      const a = anchors[k];
+      if (a !== undefined) return a;
+    }
+    return { kind: 'task' };
   };
   let prevRole: 'user' | 'assistant' | null = null;
   for (const h of opts.history ?? []) {
@@ -1861,7 +1895,7 @@ async function runLoop(
       if (last?.role === 'user') {
         last.content.push(...blocks);
       } else {
-        pushMessage({ role: 'user', content: blocks }, undefined);
+        pushMessage({ role: 'user', content: blocks }, lastHostAnchor());
       }
     }
     // S-C6.2: the per-turn skill counter and duplicate set start fresh here.
@@ -1881,7 +1915,7 @@ async function runLoop(
       } else {
         pushMessage(
           { role: 'user', content: [{ type: 'text', text: note }] },
-          undefined,
+          lastHostAnchor(),
         );
       }
     }
@@ -2224,7 +2258,7 @@ async function runLoop(
             role: 'user',
             content: pausedGuidance.map(guidanceBlock),
           },
-          undefined,
+          lastHostAnchor(),
         );
         continue;
       }
@@ -2256,7 +2290,7 @@ async function runLoop(
               },
             ],
           },
-          undefined,
+          lastHostAnchor(),
         );
         continue;
       }
@@ -2286,7 +2320,7 @@ async function runLoop(
               role: 'user',
               content: reviewGuidance.map(guidanceBlock),
             },
-            undefined,
+            lastHostAnchor(),
           );
           continue;
         }
@@ -2381,7 +2415,7 @@ async function runLoop(
       { role: 'user', content: userContent },
       results.length > 0
         ? { kind: 'tool', callId: results[0]!.toolUseId }
-        : undefined,
+        : lastHostAnchor(),
     );
     // D49hj: live review now runs here, after the tool results are in the
     // transcript and before the next worker turn. The old turn-started launch

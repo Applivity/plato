@@ -394,9 +394,11 @@ describe('digestToolCall (D49ag)', () => {
     expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
   });
 
-  it('is empty when nothing salient is known', () => {
-    expect(digestToolCall('kill_shell', {})).toBe('');
-    expect(digestToolCall('read_file', { path: '' })).toBe('');
+  it('falls back to the tool name when nothing salient is known', () => {
+    expect(digestToolCall('kill_shell', {})).toBe('kill_shell');
+    expect(digestToolCall('read_file', { path: '' })).toBe('read_file');
+    expect(digestToolCall('list_dir', {})).toBe('.');
+    expect(digestToolCall('mcp__server__ping', {})).toBe('mcp__server__ping');
   });
 
   /**
@@ -417,8 +419,10 @@ describe('digestToolCall (D49ag)', () => {
     expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
   });
 
-  it('says nothing rather than guessing at a malformed plan (D49ah)', () => {
-    expect(digestToolCall('todo_write', { todos: 'do the thing' })).toBe('');
+  it('does not guess at a malformed plan and falls back to the tool name (D49ah)', () => {
+    expect(digestToolCall('todo_write', { todos: 'do the thing' })).toBe(
+      'todo_write',
+    );
   });
 });
 

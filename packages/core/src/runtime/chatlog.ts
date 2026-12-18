@@ -176,24 +176,50 @@ export const EXCERPT_SEPARATOR = ' — ';
 const EXCERPT_STORED_MAX = EXCERPT_MAX - EXCERPT_SEPARATOR.length;
 
 /**
+ * Cuts a string without splitting a UTF-16 surrogate pair. The code unit count
+ * may be one smaller than asked for when the cut lands inside an astral
+ * character, which is the safe side for every length budget.
+ */
+function safeHead(s: string, n: number): string {
+  if (n <= 0) return '';
+  if (n >= s.length) return s;
+  let end = n;
+  const code = s.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return s.slice(0, end);
+}
+
+function safeTail(s: string, n: number): string {
+  if (n <= 0) return '';
+  if (n >= s.length) return s;
+  let start = s.length - n;
+  const code = s.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return s.slice(start);
+}
+
+/**
  * Keeps at most `max` characters from a single-line value, preserving both its
  * start and its end when it is cut. The ellipsis is part of the budget.
  */
 function clipEnds(s: string, max: number): string {
   if (s.length <= max) return s;
-  if (max <= 1) return s.slice(0, Math.max(0, max));
+  if (max <= 1) return safeHead(s, Math.max(0, max));
   const head = Math.ceil((max - 1) / 2);
   const tail = max - 1 - head;
-  return s.slice(0, head) + '…' + (tail > 0 ? s.slice(s.length - tail) : '');
+  return safeHead(s, head) + '…' + (tail > 0 ? safeTail(s, tail) : '');
 }
 
 /**
  * Joins a list of short items into at most `max` characters. When the whole
  * list does not fit, the middle items go first and an explicit count of the
- * omitted items stays — a long path list is never cut mid-path.
+ * omitted items stays — a long path list is never cut mid-path. The kept sets
+ * grow monotonically with `n`, so the largest fitting `n` is found by binary
+ * search instead of rebuilding the list for every shrink step.
  */
 function packList(items: readonly string[], max: number): string {
-  for (let n = items.length; n >= 1; n -= 1) {
+  if (items.length === 0) return '';
+  const build = (n: number): string => {
     const omitted = items.length - n;
     const headCount = Math.ceil(n / 2);
     const tailCount = n - headCount;
@@ -201,11 +227,22 @@ function packList(items: readonly string[], max: number): string {
       ...items.slice(0, headCount),
       ...(tailCount > 0 ? items.slice(items.length - tailCount) : []),
     ].join(' ');
-    const out = omitted > 0 ? `${body} … +${omitted} more` : body;
-    if (out.length <= max) return out;
-    if (n === 1) return clipEnds(out, max);
+    return omitted > 0 ? `${body} … +${omitted} more` : body;
+  };
+  let lo = 1;
+  let hi = items.length;
+  let best = '';
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const out = build(mid);
+    if (out.length <= max) {
+      best = out;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return '';
+  return best.length > 0 ? best : clipEnds(build(1), max);
 }
 
 /**
@@ -233,6 +270,25 @@ function mcpArgsDigest(args: Record<string, unknown>): string {
 }
 
 /**
+ * Credential-shaped pieces are removed from a persisted shell command or URL
+ * before it enters a digest. The digest is stored in the chat log and re-sent
+ * on later runs, so a header or query token must not survive even inside the
+ * prefix that is kept.
+ */
+function redactDigestValues(raw: string): string {
+  return raw
+    .replace(
+      /\b((?:proxy-)?authorization|x-api-key|api-key|x-auth-token|cookie)\s*:\s*[^\r\n'"]+/gi,
+      '$1: [redacted]',
+    )
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    .replace(
+      /([?&;]|^|\s)((?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|passwd|pwd|auth|signature|sig|session[_-]?id|sessionid|credential)=)([^&\s'"#]+)/gi,
+      '$1$2[redacted]',
+    );
+}
+
+/**
  * D49ag: one line saying what a tool call was FOR.
  *
  * The salient argument per tool, taken by name rather than by dumping `args` —
@@ -241,8 +297,8 @@ function mcpArgsDigest(args: Record<string, unknown>): string {
  * in the log, persisted to workspace state and re-sent on every run, which is the
  * opposite of the point.
  *
- * Returns '' when nothing salient is known — a tool row with no digest is
- * invisible to `requestFromLog` and reads as a bare name in a fold.
+ * Always returns a non-empty digest: when no salient part is known it falls
+ * back to the tool name, so no receipt is dropped from a request or a fold.
  */
 export function digestToolCall(
   tool: string,
@@ -251,7 +307,7 @@ export function digestToolCall(
   const one = (v: unknown, max: number): string => {
     if (typeof v !== 'string') return '';
     const s = v.replace(/\s+/g, ' ').trim();
-    return clipEnds(s, max);
+    return s.length > max ? safeHead(s, max - 1) + '…' : s;
   };
   const parts: string[] = [];
   // The path-bearing tools share one source of truth (D49k) — a tool that gains
@@ -308,12 +364,20 @@ export function digestToolCall(
       // what the later `bash_output` / `kill_shell` rows refer to. Without this a
       // memory reads as a command that finished and two calls on a bare number.
       const suffix = bg ? ' (background)' : '';
-      const cmd = one(args['command'], DIGEST_MAX - suffix.length);
+      const rawCmd = args['command'];
+      const cmd = one(
+        typeof rawCmd === 'string' ? redactDigestValues(rawCmd) : rawCmd,
+        DIGEST_MAX - suffix.length,
+      );
       if (cmd.length > 0) parts.push(cmd + suffix);
       break;
     }
     case 'web_fetch': {
-      const url = one(args['url'], 140);
+      const rawUrl = args['url'];
+      const url = one(
+        typeof rawUrl === 'string' ? redactDigestValues(rawUrl) : rawUrl,
+        140,
+      );
       if (url.length > 0) parts.push(url);
       break;
     }
@@ -382,10 +446,15 @@ export function digestToolCall(
       parts.push('running sessions');
       break;
     }
+    case 'list_dir': {
+      if (parts.length === 0) parts.push('.');
+      break;
+    }
     default:
       break;
   }
   const out = parts.join(' ').trim();
+  if (out.length === 0) return tool;
   return out.length > DIGEST_MAX ? clipEnds(out, DIGEST_MAX) : out;
 }
 
@@ -400,28 +469,27 @@ export function excerptToolResult(
   max: number = EXCERPT_STORED_MAX,
 ): string {
   const text = output.replace(/\r\n?/g, '\n').trim();
-  if (text.length === 0) return '';
+  if (text.length === 0 || max <= 0) return '';
   if (text.length <= max) return text;
-  if (max <= 8) return clipEnds(text.replace(/\s+/g, ' '), Math.max(1, max));
+  if (max <= 8) return clipEnds(text.replace(/\s+/g, ' '), max);
   let marker = '\n… …\n';
-  let omitted = text.length;
+  let headText = '';
+  let tailText = '';
   let keep = 0;
   for (let i = 0; i < 10; i += 1) {
     keep = max - marker.length;
     if (keep <= 0) break;
-    omitted = text.length - keep;
+    const head = Math.ceil(keep * 0.6);
+    const tail = keep - head;
+    headText = safeHead(text, head);
+    tailText = tail > 0 ? safeTail(text, tail) : '';
+    const omitted = text.length - headText.length - tailText.length;
     const next = `\n… [${omitted} chars omitted] …\n`;
     if (next === marker) break;
     marker = next;
   }
-  if (keep <= 0) return clipEnds(text.replace(/\s+/g, ' '), Math.max(1, max));
-  const head = Math.ceil(keep * 0.6);
-  const tail = keep - head;
-  return (
-    text.slice(0, head) +
-    marker +
-    (tail > 0 ? text.slice(text.length - tail) : '')
-  );
+  if (keep <= 0) return clipEnds(text.replace(/\s+/g, ' '), max);
+  return headText + marker + tailText;
 }
 
 /**
@@ -503,7 +571,7 @@ export function conversationRecap(
     if (text.length === 0) continue;
     const shown =
       text.length > RECAP_MESSAGE_MAX_CHARS
-        ? `${text.slice(0, RECAP_MESSAGE_MAX_CHARS - 1)}…`
+        ? `${safeHead(text, RECAP_MESSAGE_MAX_CHARS - 1)}…`
         : text;
     lines.push(`${row.cls === 'bot' ? 'Plato' : 'User'}: ${shown}`);
   }
@@ -574,7 +642,7 @@ function sentTokens(row: LogRow): number {
   const images = row.images ?? [];
   const documents = (row.documents ?? []).length;
   return (
-    estimateTokens(row.text ?? '') +
+    estimateTokens(row.cls === 'in' ? inboundTurn(row) : (row.text ?? '')) +
     images.reduce(
       (n, i) =>
         n + (i.width !== undefined && i.height !== undefined ? imageTokens(i.width, i.height) : IMAGE_TOKENS),
@@ -607,16 +675,21 @@ function spanTokens(
   to: number,
 ): number {
   let n = 0;
-  let tools = false;
+  let inTools = false;
   for (let p = from; p < to; p += 1) {
     const row = rows[sent[p]!]!;
     const t = sentTokens(row);
-    if (t > 0) {
-      n += t;
-      if (isToolRow(row)) tools = true;
+    if (t > 0) n += t;
+    if (isToolRow(row)) {
+      // planRequest emits one activity turn per contiguous group of tool rows.
+      if (!inTools) {
+        n += estimateTokens(ACTIVITY_LABEL);
+        inTools = true;
+      }
+    } else {
+      inTools = false;
     }
   }
-  if (tools) n += estimateTokens(ACTIVITY_LABEL);
   return n;
 }
 
@@ -644,6 +717,15 @@ function keepFrom(
     if (used + cost > budget) break;
     used += cost;
     fromP = msgPos[k]!;
+  }
+  // When the first sent message is kept, contiguous tool receipts before it
+  // are still part of the tail after the summary boundary (for example a
+  // persisted in-run summary before a kept receipt). Leaving them behind would
+  // drop retained receipts from the request.
+  if (fromP === msgPos[0]) {
+    while (fromP > 0 && isToolRow(rows[sent[fromP - 1]!]!)) {
+      fromP -= 1;
+    }
   }
   let omitted = 0;
   for (const p of msgPos) {
@@ -874,10 +956,11 @@ export interface FoldBudget {
  * large messages fold long before many short ones do.
  *
  * The cut is a token budget (`FOLD_KEEP_FRACTION` of the window), minus the
- * summary already in the log because it is sent with the tail. `insertAt` is the
- * index of the first row the tail keeps, so the rows from the last summary up to
- * it are the ones being summarised. Returning null rather than an empty plan
- * keeps "nothing to do" distinct from "fold at the start".
+ * summary already in the log because it is sent with the tail and minus fixed
+ * prompt overhead, clamped at zero. `insertAt` is the index of the first row the
+ * tail keeps, so the rows from the last summary up to it are the ones being
+ * summarised. Returning null rather than an empty plan keeps "nothing to do"
+ * distinct from "fold at the start".
  */
 export function planFold<T extends LogRow>(
   rows: readonly T[],
@@ -893,7 +976,12 @@ export function planFold<T extends LogRow>(
   }
   const summaryTokens =
     start > 0 ? estimateTokens(rows[start - 1]!.text ?? '') : 0;
-  const room = Math.floor(budget.maxContext * FOLD_KEEP_FRACTION) - summaryTokens;
+  const room = Math.max(
+    0,
+    Math.floor(budget.maxContext * FOLD_KEEP_FRACTION) -
+      summaryTokens -
+      (budget.overheadTokens ?? 0),
+  );
   const keep = keepFrom(rows, sentIndexes(rows, start), room);
   if (keep.omitted === 0) return null;
   const covered: T[] = [];
@@ -975,7 +1063,10 @@ export interface TrimRemoved {
   messages: number;
   /** Cards, notes and the summary row itself. */
   other: number;
-  /** The model's summary was among the rows removed; the caller must say so. */
+  /**
+   * The ACTIVE summary (the model's current memory) was removed; an older
+   * summary already hidden before it does not count. The caller must say so.
+   */
   lostSummary: boolean;
   /**
    * Removed rows that the next model request would have carried (a sent
@@ -1035,7 +1126,7 @@ export function planTrim<T extends LogRow>(
         i += 1;
         continue;
       }
-      if (row.k === 'compact') removed.lostSummary = true;
+      if (c >= 0 && row === rows[c]) removed.lostSummary = true;
       if (retainedRows.has(row)) {
         removed.retained += 1;
         removed.lostRetained = true;

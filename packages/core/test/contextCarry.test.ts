@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  ACTIVITY_LABEL,
   DIGEST_MAX,
   EXCERPT_MAX,
   EXCERPT_SEPARATOR,
@@ -212,6 +213,39 @@ describe('bounded receipt excerpts (2026-12-19)', () => {
   });
 });
 
+describe('excerpt and digest bounds and Unicode safety', () => {
+  const loneSurrogate = (s: string): boolean => {
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const n = s.charCodeAt(i + 1);
+        if (!(n >= 0xdc00 && n <= 0xdfff)) return true;
+        i += 1;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  it('returns an empty excerpt for a non-positive budget', () => {
+    expect(excerptToolResult('something', 0)).toBe('');
+    expect(excerptToolResult('something', -10)).toBe('');
+  });
+
+  it('does not split surrogate pairs at excerpt or digest cuts', () => {
+    const emoji = '😀';
+    for (const max of [10, 11, 100, 101, 997]) {
+      const e = excerptToolResult(emoji.repeat(600), max);
+      expect(e.length).toBeLessThanOrEqual(max);
+      expect(loneSurrogate(e), `excerpt max ${max}`).toBe(false);
+    }
+    const d = digestToolCall('shell', { command: emoji.repeat(600) });
+    expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
+    expect(loneSurrogate(d)).toBe(false);
+  });
+});
+
 describe('receipt coverage (digest + excerpt)', () => {
   const samples: Record<string, Record<string, unknown>> = {
     read_file: { path: 'src/a.ts', offset: 100, limit: 50 },
@@ -323,17 +357,49 @@ describe('receipt coverage (digest + excerpt)', () => {
     }
   });
 
-  it('keeps both ends of a long shell command and the background marker', () => {
-    const cmd = 'start-' + 'x'.repeat(500) + '-end';
+  it('keeps only the start of a long shell command and never its credential tail', () => {
+    const cmd =
+      'start-' +
+      'x'.repeat(500) +
+      '-end -H "Authorization: Bearer SECRET_AFTER_CUT"';
     const d = digestToolCall('shell', {
       command: cmd,
       run_in_background: true,
     });
     expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
     expect(d.startsWith('start-')).toBe(true);
-    expect(d).toContain('-end');
     expect(d.endsWith('(background)')).toBe(true);
+    expect(d).not.toContain('-end');
+    expect(d).not.toContain('SECRET_AFTER_CUT');
+    expect(d).not.toContain('Bearer');
     expect(d).not.toContain('\n');
+  });
+
+  it('keeps only the start of a long web_fetch URL and never its credential tail', () => {
+    const url =
+      'https://example.com/' +
+      'a'.repeat(200) +
+      '?api_key=SECRET_URL_TAIL&page=2';
+    const d = digestToolCall('web_fetch', { url });
+    expect(d.length).toBeLessThanOrEqual(140);
+    expect(d.startsWith('https://example.com/')).toBe(true);
+    expect(d.endsWith('…')).toBe(true);
+    expect(d).not.toContain('SECRET_URL_TAIL');
+    expect(d).not.toContain('api_key');
+  });
+
+  it('redacts credential-shaped pieces inside the kept digest prefix', () => {
+    const shell = digestToolCall('shell', {
+      command:
+        'curl -H "Authorization: Bearer SHORT_SHELL_SECRET" https://example.com',
+    });
+    expect(shell).not.toContain('SHORT_SHELL_SECRET');
+    expect(shell).toContain('Authorization: [redacted]');
+    const url = digestToolCall('web_fetch', {
+      url: 'https://example.com/page?token=SHORT_URL_SECRET&page=2',
+    });
+    expect(url).not.toContain('SHORT_URL_SECRET');
+    expect(url).toContain('token=[redacted]');
   });
 
   it('packs a long multi-file patch without cutting a path or losing the count', () => {
@@ -345,6 +411,18 @@ describe('receipt coverage (digest + excerpt)', () => {
     expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
     expect(d.startsWith('f0.ts')).toBe(true);
     expect(d).toContain('f79.ts');
+    expect(d).toMatch(/… \+\d+ more/);
+  });
+
+  it('packs a very large patch list within bound', () => {
+    const patches = Array.from({ length: 5_000 }, (_, i) => ({
+      path: `f${i}.ts`,
+      diffs: [],
+    }));
+    const d = digestToolCall('apply_patch', { patches });
+    expect(d.length).toBeLessThanOrEqual(DIGEST_MAX);
+    expect(d.startsWith('f0.ts')).toBe(true);
+    expect(d).toContain('f4999.ts');
     expect(d).toMatch(/… \+\d+ more/);
   });
 });
@@ -411,6 +489,50 @@ describe('retained memory measurement and fold threshold', () => {
     expect(p!.tokens).toBe(900);
   });
 
+  it('keeps leading tool receipts after a summary under a tight request cap', () => {
+    const rows: LogRow[] = [
+      summary('S'),
+      ran('read_file', 'src/a.ts', { excerpt: 'piece of output' }),
+      bot('done'),
+    ];
+    const turns = requestFromLog(rows, 1);
+    expect(turns).toHaveLength(3);
+    expect(turns[1]!.text).toContain('read_file src/a.ts');
+    expect(turns[1]!.text).toContain('piece of output');
+    // The same must hold when the budget keeps every message.
+    const more: LogRow[] = [
+      summary('S'),
+      ran('read_file', 'src/a.ts', { excerpt: 'piece of output' }),
+      you('first'),
+      bot('second'),
+    ];
+    const all = requestFromLog(more, 100_000);
+    expect(all).toHaveLength(4);
+    expect(all[1]!.text).toContain('read_file src/a.ts');
+    expect(all[1]!.text).toContain('piece of output');
+  });
+
+  it('subtracts fixed overhead from the fold keep budget', () => {
+    const rows: LogRow[] = Array.from({ length: 20 }, (_, i) =>
+      (i % 2 === 0 ? you : bot)(`m${i} ` + 'x'.repeat(80)),
+    );
+    const base = planFold(rows, {
+      maxContext: 1_000,
+      threshold: 0.8,
+      manual: true,
+    });
+    const withOverhead = planFold(rows, {
+      maxContext: 1_000,
+      threshold: 0.8,
+      manual: true,
+      overheadTokens: 150,
+    });
+    expect(base).not.toBeNull();
+    expect(withOverhead).not.toBeNull();
+    expect(withOverhead!.insertAt).toBeGreaterThan(base!.insertAt);
+    expect(withOverhead!.covered.length).toBeGreaterThan(base!.covered.length);
+  });
+
   it('recomputes the same retained total from stored rows after a JSON round trip', () => {
     const rows: LogRow[] = [
       you('hello'),
@@ -445,6 +567,45 @@ describe('retained memory measurement and fold threshold', () => {
   });
 });
 
+describe('request cap accounting (2026-12-19)', () => {
+  it('counts inbound provenance headers when capping a request', () => {
+    const inbound = (text: string): LogRow => ({
+      k: 'msg',
+      cls: 'in',
+      who: 'From Pluto',
+      from: 'host',
+      text,
+    });
+    const rows = [
+      inbound('one '.padEnd(100, 'x')),
+      inbound('two '.padEnd(100, 'x')),
+      inbound('three '.padEnd(100, 'x')),
+    ];
+    const cap = historyTokens(rows.slice(1)) - 1;
+    const p = planRequest(rows, cap);
+    expect(p.omitted).toBe(1);
+  });
+
+  it('counts every activity label when a kept span holds separate tool groups', () => {
+    const rows: LogRow[] = [
+      you('a'),
+      bot('b'),
+      bot('c'),
+      ran('read_file', 'a.ts'),
+      bot('d'),
+      ran('read_file', 'b.ts'),
+    ];
+    const msg = estimateTokens('a');
+    const tool = estimateTokens('- read_file a.ts');
+    const label = estimateTokens(ACTIVITY_LABEL);
+    // The kept span starts at row 2 and holds two tool groups, so two labels.
+    // A budget one token below that span must not reach back to row 1.
+    const cap = msg * 2 + tool * 2 + label * 2 - 1;
+    const p = planRequest(rows, cap);
+    expect(p.omitted).toBe(2);
+  });
+});
+
 describe('planTrim keeps retained memory visible (2026-12-19)', () => {
   it('drops rows a summary already hides before any retained row', () => {
     const rows: LogRow[] = [
@@ -476,6 +637,23 @@ describe('planTrim keeps retained memory visible (2026-12-19)', () => {
     expect(removed.other).toBe(1);
     expect(kept.some((r) => r.k === 'card-open')).toBe(false);
     expect(kept.some((r) => r.k === 'tool')).toBe(true);
+  });
+
+  it('does not count an older hidden summary as the lost active summary', () => {
+    const rows: LogRow[] = [
+      you('old question'),
+      summary('OLD SUMMARY'),
+      bot('old answer'),
+      summary('ACTIVE SUMMARY'),
+      you('new question'),
+      bot('new answer'),
+    ];
+    const { rows: kept, removed } = planTrim(rows, 4);
+    expect(removed.lostSummary).toBe(false);
+    expect(kept.some((r) => r.k === 'compact' && r.text === 'ACTIVE SUMMARY')).toBe(
+      true,
+    );
+    expect(kept.some((r) => r.text === 'OLD SUMMARY')).toBe(false);
   });
 
   it('reports retained loss explicitly when the cap reaches retained rows', () => {
@@ -543,6 +721,51 @@ describe('compaction primitives (2026-12-19)', () => {
     expect(r.system).toBe('BASE\n\n[Conversation summary so far]\nNEW SUMMARY');
     const prompt = (seen[0]!.messages[0]!.content[0] as { text: string }).text;
     expect(prompt).toContain('OLDER FACTS');
+  });
+
+  it('does nothing when the split has no older messages, even with a prior summary', async () => {
+    let calls = 0;
+    const client = {
+      async completeTurn(): Promise<TurnResponse> {
+        calls += 1;
+        return {
+          content: [{ type: 'text', text: 'SHOULD NOT HAPPEN' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const msgs: CanonicalMessage[] = [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 't1', name: 'read_file', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            toolUseId: 't1',
+            content: 'ok',
+            isError: false,
+          },
+        ],
+      },
+    ];
+    const r = await compactMessages(client, {
+      model: 'anthropic:claude-sonnet-4-5',
+      system: 'BASE',
+      messages: msgs,
+      tools: [],
+      priorSummary: 'OLDER FACTS',
+    });
+    expect(calls).toBe(0);
+    expect(r.summary).toBe('');
+    expect(r.keptFrom).toBe(0);
+    expect(r.messages).toEqual(msgs);
+    expect(r.system).toBe('BASE');
   });
 
   it('returns keptFrom 0 and the full list when the summary is empty', async () => {
@@ -860,6 +1083,99 @@ describe('loop: retained overhead, excerpts, scrubbing and compaction boundaries
       compact: { mode: 'manual' },
     });
     expect(cuts).toEqual([{ kind: 'tool', callId: 'call-42' }]);
+  });
+
+  it('anchors guidance at the last host row so a kept tail cannot push the summary to end', async () => {
+    const root = ws();
+    const controller = new RunController();
+    let summariseCalls = 0;
+    let answerCalls = 0;
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req): Promise<TurnResponse> {
+        if (req.system.startsWith('You are a context compactor')) {
+          summariseCalls += 1;
+          return {
+            content: [{ type: 'text', text: 'guidance summary' }],
+            usage: { inputTokens: 5, outputTokens: 2 },
+            stopReason: 'stop',
+          };
+        }
+        answerCalls += 1;
+        return finalText(answerCalls === 1 ? 'first answer' : 'second answer');
+      },
+    };
+    const bus = new AgentBus();
+    const cuts: unknown[] = [];
+    bus.on((e) => {
+      if (e.type === 'context-compacted') cuts.push(e.keptFrom);
+    });
+    let reviewed = false;
+    await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      bus,
+      controller,
+      compact: { mode: 'manual' },
+      finalAnswerReview: async () => {
+        if (!reviewed) {
+          reviewed = true;
+          controller.sendGuidance('new direction', 'user');
+          controller.requestCompact();
+        }
+      },
+    });
+    expect(summariseCalls).toBe(1);
+    expect(cuts).toEqual([{ kind: 'task' }]);
+  });
+
+  it('suppresses excerpts for indirect secret readers but keeps a normal shell excerpt', async () => {
+    const root = ws();
+    writeFileSync(join(root, 'sample.txt'), 'VISIBLE_OUTPUT\n');
+    writeFileSync(join(root, 'sec1.json'), 'SECRET_IN_GLOB\n');
+    const fakeServer = {
+      serverName: 'srv',
+      tools: [
+        {
+          name: 'read',
+          description: 'read a file',
+          parameters: { type: 'object', properties: {} },
+        },
+      ],
+      fullName: (n: string) => `mcp__srv__${n}`,
+      callTool: async () => [{ text: 'SECRET_FROM_MCP\n' }],
+    };
+    const { p } = scripted([
+      toolUse('ok', 'shell', { command: 'cat sample.txt' }),
+      toolUse('glob', 'shell', { command: 'cat *.json' }),
+      toolUse('diff', 'git', { verb: 'diff' }),
+      toolUse('mcp', 'mcp__srv__read', { path: 'src/a.ts' }),
+      finalText(),
+    ]);
+    const bus = new AgentBus();
+    const done = new Map<string, { excerpt?: string; output?: string }>();
+    bus.on((e) => {
+      if (e.type === 'tool-event' && e.phase === 'done') {
+        done.set(e.id!, {
+          ...(e.excerpt === undefined ? {} : { excerpt: e.excerpt }),
+          ...(e.output === undefined ? {} : { output: e.output }),
+        });
+      }
+    });
+    await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      bus,
+      mcpServers: [fakeServer as never],
+    });
+    expect(done.get('ok')?.excerpt).toContain('VISIBLE_OUTPUT');
+    expect(done.get('glob')?.output).toContain('SECRET_IN_GLOB');
+    expect(done.get('glob')?.excerpt).toBeUndefined();
+    expect(done.get('diff')?.excerpt).toBeUndefined();
+    expect(done.get('mcp')?.excerpt).toBeUndefined();
+    expect(JSON.stringify([...done.values()])).not.toContain('SECRET_FROM_MCP');
   });
 });
 

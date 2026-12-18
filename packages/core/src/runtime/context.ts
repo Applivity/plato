@@ -438,6 +438,23 @@ export async function compactMessages(
   const { older, keep } = compactionSplit(opts.messages, opts.keepRecent);
   const beforeOlderTokens = promptBreakdown(opts.system, older, []).total;
   const keepTokens = promptBreakdown(opts.system, keep, []).total;
+  // Nothing older to summarise: the split can keep every message (for example
+  // a single tool exchange the cut could not split). Calling the summariser
+  // here — especially with a prior summary already in the prompt — would turn
+  // an empty older block into a non-empty summary and report a successful
+  // compaction that changed nothing and has no boundary to place.
+  if (older.length === 0) {
+    return {
+      system: opts.system,
+      messages: [...opts.messages],
+      beforeOlderTokens,
+      keepTokens,
+      summaryTokens: 0,
+      summaryCostUsd: 0,
+      summary: '',
+      keptFrom: 0,
+    };
+  }
   const prompt = buildCompactPrompt(older, opts.priorSummary);
   const res = await client.completeTurn({
     model: opts.model,
