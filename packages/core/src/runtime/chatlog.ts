@@ -955,12 +955,13 @@ export interface FoldBudget {
  * run's in-run compaction uses. There is no message count anywhere: a few very
  * large messages fold long before many short ones do.
  *
- * The cut is a token budget (`FOLD_KEEP_FRACTION` of the window), minus the
- * summary already in the log because it is sent with the tail and minus fixed
- * prompt overhead, clamped at zero. `insertAt` is the index of the first row the
- * tail keeps, so the rows from the last summary up to it are the ones being
- * summarised. Returning null rather than an empty plan keeps "nothing to do"
- * distinct from "fold at the start".
+ * The cut is the usual token budget (`FOLD_KEEP_FRACTION` of the window), minus
+ * the summary already in the log because it is sent with the tail. Fixed prompt
+ * overhead caps that budget only when overhead + the 25% room would exceed the
+ * fold threshold, so the tail is not shrunk on an ordinary window. `insertAt`
+ * is the index of the first row the tail keeps, so the rows from the last
+ * summary up to it are the ones being summarised. Returning null rather than an
+ * empty plan keeps "nothing to do" distinct from "fold at the start".
  */
 export function planFold<T extends LogRow>(
   rows: readonly T[],
@@ -976,12 +977,12 @@ export function planFold<T extends LogRow>(
   }
   const summaryTokens =
     start > 0 ? estimateTokens(rows[start - 1]!.text ?? '') : 0;
-  const room = Math.max(
-    0,
-    Math.floor(budget.maxContext * FOLD_KEEP_FRACTION) -
-      summaryTokens -
-      (budget.overheadTokens ?? 0),
+  const overhead = budget.overheadTokens ?? 0;
+  const keepRoom = Math.min(
+    Math.floor(budget.maxContext * FOLD_KEEP_FRACTION),
+    Math.max(0, Math.floor(budget.maxContext * budget.threshold) - overhead),
   );
+  const room = Math.max(0, keepRoom - summaryTokens);
   const keep = keepFrom(rows, sentIndexes(rows, start), room);
   if (keep.omitted === 0) return null;
   const covered: T[] = [];

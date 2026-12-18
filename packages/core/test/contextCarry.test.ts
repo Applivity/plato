@@ -512,25 +512,43 @@ describe('retained memory measurement and fold threshold', () => {
     expect(all[1]!.text).toContain('piece of output');
   });
 
-  it('subtracts fixed overhead from the fold keep budget', () => {
-    const rows: LogRow[] = Array.from({ length: 20 }, (_, i) =>
-      (i % 2 === 0 ? you : bot)(`m${i} ` + 'x'.repeat(80)),
+  it('keeps the 25% fold tail on a normal window even with fixed overhead', () => {
+    const rows: LogRow[] = Array.from({ length: 50 }, (_, i) =>
+      (i % 2 === 0 ? you : bot)('x'.repeat(1_000)),
     );
     const base = planFold(rows, {
-      maxContext: 1_000,
+      maxContext: 16_384,
       threshold: 0.8,
       manual: true,
     });
     const withOverhead = planFold(rows, {
-      maxContext: 1_000,
+      maxContext: 16_384,
       threshold: 0.8,
       manual: true,
-      overheadTokens: 150,
+      overheadTokens: 4_005,
     });
     expect(base).not.toBeNull();
     expect(withOverhead).not.toBeNull();
-    expect(withOverhead!.insertAt).toBeGreaterThan(base!.insertAt);
-    expect(withOverhead!.covered.length).toBeGreaterThan(base!.covered.length);
+    // 25% of 16,384 is 4,096 tokens: sixteen 250-token messages stay.
+    expect(withOverhead!.insertAt).toBe(34);
+    expect(withOverhead!.insertAt).toBe(base!.insertAt);
+    expect(historyTokens(rows.slice(withOverhead!.insertAt))).toBe(4_000);
+  });
+
+  it('caps the fold keep budget only when overhead plus 25% exceeds threshold', () => {
+    const rows: LogRow[] = Array.from({ length: 50 }, (_, i) =>
+      (i % 2 === 0 ? you : bot)('x'.repeat(1_000)),
+    );
+    const capped = planFold(rows, {
+      maxContext: 16_384,
+      threshold: 0.8,
+      manual: true,
+      overheadTokens: 11_000,
+    });
+    expect(capped).not.toBeNull();
+    // Threshold room is 13,107 - 11,000 = 2,107 tokens: eight messages stay.
+    expect(capped!.insertAt).toBe(42);
+    expect(historyTokens(rows.slice(capped!.insertAt))).toBe(2_000);
   });
 
   it('recomputes the same retained total from stored rows after a JSON round trip', () => {
