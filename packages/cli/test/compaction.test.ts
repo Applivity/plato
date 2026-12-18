@@ -145,6 +145,32 @@ describe('conversation fold', () => {
     expect(outcome.notice).toContain('no summary');
   });
 
+  it('folds on overhead plus history, not history alone', async () => {
+    const rows = longRows(4);
+    const calls: TurnRequest[] = [];
+    const without = await foldConversation({
+      rows,
+      provider: summaryProvider(calls),
+      model: 'stub:test-model',
+      maxContext: 8000,
+      threshold: 0.5,
+      cause: 'auto',
+    });
+    expect(without.folded).toBe(false);
+    expect(calls).toHaveLength(0);
+    const withOverhead = await foldConversation({
+      rows,
+      provider: summaryProvider(calls),
+      model: 'stub:test-model',
+      maxContext: 8000,
+      threshold: 0.5,
+      cause: 'auto',
+      overheadTokens: 2500,
+    });
+    expect(withOverhead.folded).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
   it('the request cap is the user line, measured in tokens', () => {
     const rows = longRows(8);
     const plan = requestHistory(rows, 1000, 0.5);

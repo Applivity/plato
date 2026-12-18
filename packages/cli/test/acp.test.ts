@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ChatProvider, TurnRequest, TurnResponse } from '@applivity/plato-core';
+import type {
+  ChatProvider,
+  RunController,
+  TurnRequest,
+  TurnResponse,
+} from '@applivity/plato-core';
 import { AcpAgent, runAcp, type AcpOptions } from '../src/acp/agent.js';
 import { loadConfig } from '../src/config.js';
 import type { Env } from '../src/paths.js';
@@ -403,6 +408,114 @@ describe('ACP v1 framing and handshake (W1)', () => {
     // A duo run logs '[name] watching — ref', or why the watcher could not
     // start, to stderr. The editor user has no way to see or answer it.
     expect(client.errors).toBe('');
+  });
+
+  it('carries receipts and excerpts into the next prompt, and its in-run summary after that', async () => {
+    const root = workspace();
+    writeFileSync(
+      join(root, 'note.txt'),
+      'ACP_EXCERPT_HEAD ' +
+        'm'.repeat(3000) +
+        'ACP_MIDDLE_RAW' +
+        'm'.repeat(3000) +
+        ' ACP_EXCERPT_TAIL',
+    );
+    const requests: TurnRequest[] = [];
+    let normalCalls = 0;
+    let activeController: RunController | null = null;
+    const provider: ChatProvider = {
+      id: 'openai',
+      async completeTurn(request: TurnRequest): Promise<TurnResponse> {
+        if (request.system.startsWith('You are a context compactor')) {
+          return answer('ACP_SUMMARY_SENTINEL');
+        }
+        // The loop mutates its message list after the call; keep a snapshot.
+        requests.push({
+          ...request,
+          messages: request.messages.map((message) => ({
+            ...message,
+            content: message.content.map((block) => ({ ...block })),
+          })),
+        });
+        normalCalls += 1;
+        if (normalCalls === 1) {
+          return toolCall([
+            { id: 'call-1', name: 'read_file', input: { path: 'note.txt' } },
+          ]);
+        }
+        if (normalCalls === 3) {
+          activeController?.requestCompact();
+          return toolCall([
+            { id: 'call-2', name: 'read_file', input: { path: 'note.txt' } },
+          ]);
+        }
+        if (normalCalls === 4) return answer('second done');
+        return answer(normalCalls === 2 ? 'first done' : 'third done');
+      },
+    };
+    const input = new Feed();
+    const client = new Client();
+    const env = isolatedEnv(true, {
+      connections: [
+        {
+          id: 'test',
+          kind: 'openai',
+          baseUrl: 'http://127.0.0.1:9/v1',
+          contextWindow: 100_000,
+        },
+      ],
+    });
+    const agent = new AcpAgent(
+      { input, out: client.out, err: client.err },
+      {
+        env,
+        execute: async (options, sink, controller) => {
+          activeController = controller;
+          return await executeTask(
+            { ...options, provider, fetchImpl: offline, platform: 'linux' },
+            sink,
+            controller,
+          );
+        },
+      },
+    );
+    const done = agent.run();
+    input.send(INITIALIZE);
+    input.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'session/new',
+      params: { cwd: root, mcpServers: [] },
+    });
+    const created = await client.waitFor((message) => message['id'] === 2);
+    const sessionId = (created['result'] as Record<string, unknown>)['sessionId'] as string;
+    const sendPrompt = (id: number, text: string): void => {
+      input.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'session/prompt',
+        params: { sessionId, prompt: [{ type: 'text', text }] },
+      });
+    };
+    sendPrompt(3, 'make the note');
+    await client.waitFor((message) => message['id'] === 3);
+    sendPrompt(4, 'second');
+    const second = await client.waitFor((message) => message['id'] === 4);
+    sendPrompt(5, 'third');
+    const third = await client.waitFor((message) => message['id'] === 5);
+    input.end();
+    await done;
+
+    expect((second['result'] as Record<string, unknown>)['stopReason']).toBe('end_turn');
+    expect((third['result'] as Record<string, unknown>)['stopReason']).toBe('end_turn');
+    expect(requests.length).toBeGreaterThanOrEqual(5);
+    const receiptRequest = JSON.stringify(requests[2]);
+    expect(receiptRequest).toContain('read_file note.txt');
+    expect(receiptRequest).toContain('ACP_EXCERPT_HEAD');
+    expect(receiptRequest).toContain('ACP_EXCERPT_TAIL');
+    expect(receiptRequest).not.toContain('ACP_MIDDLE_RAW');
+    const summaryRequest = JSON.stringify(requests.at(-1));
+    expect(summaryRequest).toContain('ACP_SUMMARY_SENTINEL');
   });
 
   it('publishes todo_write as a plan update', async () => {

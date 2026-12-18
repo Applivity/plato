@@ -18,6 +18,8 @@ import {
   type RunSink,
 } from '../src/host.js';
 import type { Prompter } from '../src/prompt.js';
+import { requestHistory } from '../src/compaction.js';
+import { createSession, loadSession } from '../src/sessions.js';
 import type { ObserverSpec } from '../src/team.js';
 
 const dirs: string[] = [];
@@ -1237,6 +1239,84 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     });
     expect(checks[0]?.['digest']).toBe(seen[0]);
     expect(checks[1]?.['digest']).toBe(seen[1]);
+  });
+
+  it('keeps tool receipts and excerpts in a one-shot continuation', async () => {
+    const root = tempDir('plato-cli-host-continue-root-');
+    const env = environment();
+    const body =
+      'HEAD-' + 'a'.repeat(1500) + 'MIDDLE_RAW_MARKER' + 'b'.repeat(1500) + '-TAIL';
+    writeFileSync(join(root, 'sample.txt'), body);
+    const session = createSession('stub:test-model', 'auto', 'solo');
+    const first = capture();
+    const code1 = await runTask({
+      root,
+      task: 'read sample',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: config(),
+      env,
+      io: first.io,
+      provider: scripted([
+        { tool: { name: 'read_file', input: { path: 'sample.txt' } } },
+        { text: 'Read it.' },
+      ]),
+      fetchImpl: offline,
+      session,
+    });
+    expect(code1).toBe(0);
+    const toolRow = session.log?.find((row) => row.k === 'tool');
+    expect(toolRow).toMatchObject({
+      tool: 'read_file',
+      digest: 'sample.txt',
+      callId: 'call-1',
+    });
+    expect(toolRow?.excerpt).toContain('HEAD-');
+    expect(toolRow?.excerpt).toContain('-TAIL');
+    expect(toolRow?.excerpt).not.toContain('MIDDLE_RAW_MARKER');
+
+    const saved = loadSession(root, env, session.id);
+    expect(saved?.overheadTokens).toBeGreaterThan(0);
+    expect(saved?.log?.find((row) => row.k === 'tool')?.excerpt).toBe(
+      toolRow?.excerpt,
+    );
+
+    // The continuation plans from the saved log, as `plato -p -c` does.
+    const requests: TurnRequest[] = [];
+    const planned = requestHistory(
+      saved!.log!,
+      128_000,
+      config().compactionThreshold,
+    );
+    const second = capture();
+    const code2 = await runTask({
+      root,
+      task: 'follow up',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: config(),
+      env,
+      io: second.io,
+      provider: scripted([{ text: 'Second.' }], (request) => requests.push(request)),
+      fetchImpl: offline,
+      history: planned.turns,
+      session: saved!,
+    });
+    expect(code2).toBe(0);
+    const sent = JSON.stringify(requests.at(-1));
+    expect(sent).toContain('read_file sample.txt');
+    expect(sent).toContain('HEAD-');
+    expect(sent).toContain('-TAIL');
+    expect(sent).not.toContain('MIDDLE_RAW_MARKER');
+    const reloaded = loadSession(root, env, session.id);
+    expect(reloaded?.log?.filter((row) => row.k === 'tool')).toHaveLength(1);
+    expect(reloaded?.log?.map((row) => row.k)).toEqual([
+      'msg',
+      'tool',
+      'msg',
+      'msg',
+      'msg',
+    ]);
   });
 
   it('reports observer totals in the JSON result', async () => {

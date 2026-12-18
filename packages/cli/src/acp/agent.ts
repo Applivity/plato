@@ -54,6 +54,14 @@ import {
 } from '@applivity/plato-core';
 import { loadConfig, type PlatoConfig } from '../config.js';
 import {
+  requestHistory,
+  resolveContextWindow,
+  toolRowFromEvent,
+  withCompactionRow,
+  type ChatRow,
+  type PendingCompaction,
+} from '../compaction.js';
+import {
   executeTask,
   toolTarget,
   type ExecuteOptions,
@@ -105,7 +113,16 @@ interface ToolCallState {
 interface Session {
   id: string;
   cwd: string;
-  history: { role: 'user' | 'assistant'; text: string }[];
+  /**
+   * The conversation as rows: messages, tool receipts with digests and
+   * bounded excerpts, and any summary. The next request is planned from it,
+   * bounded the same way as the terminal sessions.
+   */
+  log: ChatRow[];
+  /** The last in-run compaction of the run in flight. */
+  pendingCompaction?: PendingCompaction;
+  /** The log index of the run's opening task row, for boundary mapping. */
+  openingRow?: number;
   controller: RunController | null;
   /** Answers a pending `session/request_permission` when the turn is cancelled. */
   cancelPermission: (() => void) | null;
@@ -212,7 +229,7 @@ export class AcpAgent {
     const session: Session = {
       id: randomUUID(),
       cwd,
-      history: [],
+      log: [],
       controller: null,
       cancelPermission: null,
       alwaysAllow: new Set(),
@@ -277,6 +294,17 @@ export class AcpAgent {
     config: PlatoConfig,
     controller: RunController,
   ): Promise<{ stopReason: string }> {
+    // The history is planned BEFORE this task becomes a row; the loop adds the
+    // task as the opening user turn. Receipts, excerpts and the latest summary
+    // ride the same bounded plan the terminal sessions use.
+    const planned = requestHistory(
+      session.log,
+      await resolveContextWindow({ config, model: config.model, env: this.env }),
+      config.compactionThreshold,
+    );
+    session.pendingCompaction = undefined;
+    session.log.push({ k: 'msg', cls: 'you', text: task });
+    session.openingRow = session.log.length - 1;
     const sink = this.sink(session);
     let result: LoopResult;
     try {
@@ -291,20 +319,22 @@ export class AcpAgent {
           // stderr line, with no control to answer them.
           config: { ...config, team: 'solo' },
           env: this.env,
-          ...(session.history.length === 0 ? {} : { history: session.history }),
+          ...(planned.turns.length === 0 ? {} : { history: planned.turns }),
         },
         sink,
         controller,
       );
     } catch (error) {
+      // A failed run that compacted before it failed still keeps its summary.
+      this.applyPendingCompaction(session);
       const message = error instanceof Error ? error.message : String(error);
       throw new RpcFailure(INTERNAL_ERROR, message);
     }
-    // The next prompt in this session continues this conversation, the same way
-    // `plato -p -c` continues one: plain text pairs, which is all core keeps.
-    session.history.push({ role: 'user', text: task });
+    this.applyPendingCompaction(session);
+    // The next prompt in this session continues this conversation through the
+    // same row log, so its receipts and summary survive.
     if (result.finalText.trim().length > 0) {
-      session.history.push({ role: 'assistant', text: result.finalText });
+      session.log.push({ k: 'msg', cls: 'bot', text: result.finalText });
     }
     if (session.shown.length > 0) {
       // Close the streamed message so the next turn starts a new one.
@@ -344,6 +374,14 @@ export class AcpAgent {
     this.conn.notify('session/update', { sessionId: session.id, update });
   }
 
+  /** Writes the run's one summary row at its mapped boundary, if it compacted. */
+  private applyPendingCompaction(session: Session): void {
+    const pending = session.pendingCompaction;
+    session.pendingCompaction = undefined;
+    if (pending === undefined) return;
+    session.log = withCompactionRow(session.log, pending, session.openingRow);
+  }
+
   private sink(session: Session): RunSink {
     // The sink is a plain object, so `this` inside its methods is the object.
     const agent = this;
@@ -378,7 +416,20 @@ export class AcpAgent {
         session.shown = '';
         session.messageId = '';
       },
+      compacted: (event) => {
+        session.pendingCompaction = {
+          summary: event.summary,
+          keptFrom: event.keptFrom,
+        };
+      },
       tool(event) {
+        if (
+          event.phase === 'done' ||
+          event.phase === 'refused' ||
+          event.phase === 'declined'
+        ) {
+          session.log.push(toolRowFromEvent(event));
+        }
         agent.toolEvent(session, event);
       },
       async approve(request) {

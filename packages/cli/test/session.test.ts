@@ -2097,9 +2097,9 @@ describe('conversation parity in the terminal', () => {
     const root = tempDir('plato-cli-parity-root-');
     const env = environment();
     const requests: TurnRequest[] = [];
-    const firstUser = `first ${'u'.repeat(2000)}`;
-    const secondUser = `second ${'v'.repeat(2000)}`;
-    const secondAnswer = `second answer ${'b'.repeat(2000)}`;
+    const firstUser = `first ${'u'.repeat(6000)}`;
+    const secondUser = `second ${'v'.repeat(6000)}`;
+    const secondAnswer = `second answer ${'b'.repeat(6000)}`;
     const active = new Session({
       root,
       // A high threshold keeps the AUTOMATIC fold out of the way; `/compact`
@@ -2108,7 +2108,7 @@ describe('conversation parity in the terminal', () => {
       env,
       provider: scripted(
         [
-          { text: `first answer ${'a'.repeat(2000)}` },
+          { text: `first answer ${'a'.repeat(6000)}` },
           { text: secondAnswer },
           { text: 'The summary of the earlier work.' },
           { text: 'continued' },
@@ -2116,7 +2116,10 @@ describe('conversation parity in the terminal', () => {
         (request) => requests.push(request),
       ),
       fetchImpl: offline,
-      maxContext: 4000,
+      // Retained memory includes the fixed prompt overhead now, so the window
+      // stays large enough that the automatic fold does not fire first while
+      // the manual fold still has older messages to cover.
+      maxContext: 16_000,
     });
 
     await active.submit(firstUser);

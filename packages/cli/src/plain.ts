@@ -4,13 +4,12 @@ import {
   RunController,
   applyUndo,
   createProvider,
-  digestToolCall,
-  historyTokens,
   conversationRecap,
   parseModelRef,
   planFold,
   planUndo,
   recentWorkBlock,
+  retainedTokens,
   type ChatProvider,
   type Mode,
 } from '@applivity/plato-core';
@@ -24,10 +23,14 @@ import { withCloseRejection, type Prompter } from './prompt.js';
 import {
   chatRowsFromHistory,
   foldConversation,
+  overheadFor,
   requestHistory,
   resolveContextWindow,
+  toolRowFromEvent,
+  withCompactionRow,
   type ChatRow,
   type FoldCause,
+  type PendingCompaction,
 } from './compaction.js';
 import { connectionNeedsKey, resolveKey } from './keys.js';
 
@@ -48,7 +51,17 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const question = withCloseRejection(rl);
   const prompter: Prompter = { ask: question, secret: question };
-  let log: ChatRow[] = chatRowsFromHistory(options.stored?.history ?? []);
+  let log: ChatRow[] =
+    options.stored?.log ?? chatRowsFromHistory(options.stored?.history ?? []);
+  let overheadTokens: number | undefined = options.stored?.overheadTokens;
+  let pendingCompaction: PendingCompaction | undefined;
+  let compactedThisRun = false;
+  let openingRow: number | undefined;
+  const applyPendingCompaction = (): void => {
+    if (pendingCompaction === undefined) return;
+    log = withCompactionRow(log, pendingCompaction, openingRow);
+    pendingCompaction = undefined;
+  };
   const baseSink = createStreamSink(
     {
       out: (text) => process.stdout.write(text),
@@ -66,19 +79,21 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       if (currentRow !== undefined) currentRow.attachments = attachments;
     },
     ...baseSink,
+    context: (event) => {
+      overheadTokens = event.overhead;
+    },
+    compacted: (event) => {
+      // Keep the LAST record of the run: one summary row written at run end.
+      pendingCompaction = { summary: event.summary, keptFrom: event.keptFrom };
+      compactedThisRun = true;
+    },
     tool: (event) => {
       if (
         event.phase === 'done' ||
         event.phase === 'refused' ||
         event.phase === 'declined'
       ) {
-        log.push({
-          k: 'tool',
-          tool: event.tool,
-          phase: event.phase,
-          ...(event.ok === undefined ? {} : { ok: event.ok }),
-          digest: digestToolCall(event.tool, event.args ?? {}),
-        });
+        log.push(toolRowFromEvent(event));
       }
       baseSink.tool(event);
     },
@@ -126,12 +141,14 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   const foldNow = async (cause: FoldCause, focus = ''): Promise<void> => {
     if (folding || controller !== null) return;
     const maxContext = await contextWindow();
+    const overhead = overheadFor(log, overheadTokens, maxContext);
     if (
       cause === 'auto' &&
       planFold(log, {
         maxContext,
         threshold: config.compactionThreshold,
         manual: false,
+        overheadTokens: overhead,
       }) === null
     ) {
       return;
@@ -147,6 +164,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         maxContext,
         threshold: config.compactionThreshold,
         cause,
+        overheadTokens: overhead,
         ...(focus.length === 0 ? {} : { focus }),
       });
       log = outcome.rows;
@@ -172,7 +190,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
 
   const idleFold = new IdleFold({
     enabled: () => config.compactionIdle === true,
-    tokens: () => historyTokens(log),
+    tokens: () => retainedTokens(log, overheadFor(log, overheadTokens, window ?? undefined)),
     busy: () => controller !== null || folding,
     fold: async () => {
       await foldNow('idle');
@@ -197,8 +215,11 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       projectKey: projectKey(options.root),
     });
     const recap = conversationRecap(before);
+    pendingCompaction = undefined;
+    compactedThisRun = false;
     const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
     log.push(userRow);
+    openingRow = log.length - 1;
     currentRow = userRow;
     const current = new RunController();
     controller = current;
@@ -240,19 +261,24 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         sink,
         current,
       );
+      overheadTokens = result.overheadTokens;
+      applyPendingCompaction();
       log.push({ k: 'msg', cls: 'bot', text: result.finalText });
       process.stderr.write(`${summary(result)}\n`);
     } catch (error) {
+      applyPendingCompaction();
       process.stderr.write(`plato: ${(error as Error).message}\n`);
     } finally {
       process.off('SIGINT', onSigint);
       controller = null;
       currentRow = undefined;
     }
-    try {
-      await foldNow('auto');
-    } catch {
-      // A fold is never a reason for a completed run to look failed.
+    if (!compactedThisRun) {
+      try {
+        await foldNow('auto');
+      } catch {
+        // A fold is never a reason for a completed run to look failed.
+      }
     }
     scheduleIdle();
   };

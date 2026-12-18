@@ -1,17 +1,22 @@
 import {
   COMPACT_SYSTEM_PROMPT,
   DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_PLATO_BODY,
   applyFold,
   buildFoldPrompt,
   compactMaxTokensFor,
-  historyTokens,
+  digestToolCall,
+  fixedOverheadTokens,
   isMessageRow,
   lastSummaryIndex,
   parseModelRef,
   planFold,
   planRequest,
+  retainedTokens,
   splitModelRef,
+  toolDeclarations,
   type ChatProvider,
+  type CompactionBoundary,
   type ImageMime,
   type LogRow,
   type RequestTurn,
@@ -109,7 +114,133 @@ export type ChatRow = LogRow & {
    * account and is all a session file ever holds.
    */
   attachments?: StoredAttachment[];
+  /**
+   * The provider's tool-use id for a tool row. A persisted in-run compaction
+   * boundary names its first kept call by this id, so the summary row lands
+   * beside the right receipt after the run ends.
+   */
+  callId?: string;
 };
+
+/**
+ * Fixed prompt overhead estimate for a legacy session saved before the
+ * context event carried a measured overhead. It is the base worker prompt plus
+ * the default tool definitions, used only once a window is known.
+ */
+export const LEGACY_OVERHEAD_TOKENS = fixedOverheadTokens(
+  DEFAULT_PLATO_BODY,
+  toolDeclarations(),
+);
+
+/** The fixed overhead to measure retained memory with. */
+export function overheadFor(
+  rows: readonly LogRow[],
+  measured: number | undefined,
+  window: number | undefined,
+): number {
+  // An empty conversation retains nothing, even if an earlier run measured the
+  // prompt overhead for this model.
+  if (rows.length === 0) return 0;
+  if (measured !== undefined) return measured;
+  return window !== undefined ? LEGACY_OVERHEAD_TOKENS : 0;
+}
+
+/**
+ * Retained memory for the status figure: cached overhead plus the history the
+ * next request would send, capped at the user's request cap when the window is
+ * known. Streaming text and live tool results are not part of it.
+ */
+export function retainedContextTokens(
+  rows: readonly ChatRow[],
+  overheadTokens: number,
+  window: number | undefined,
+  threshold: number,
+): number {
+  const cap = window === undefined ? undefined : Math.floor(window * threshold);
+  return cap === undefined
+    ? retainedTokens(rows, overheadTokens)
+    : retainedTokens(rows, overheadTokens, cap);
+}
+
+/**
+ * A tool receipt row, with the bounded excerpt and tool-use id core emitted.
+ * Shared by every CLI host so the saved log and the next request read alike.
+ */
+export interface ToolRowEvent {
+  tool: string;
+  phase: string;
+  ok?: boolean | undefined;
+  reason?: string | undefined;
+  args?: Record<string, unknown> | undefined;
+  id?: string | undefined;
+  excerpt?: string | undefined;
+}
+
+export function toolRowFromEvent(event: ToolRowEvent): ChatRow {
+  return {
+    k: 'tool',
+    tool: event.tool,
+    phase: event.phase,
+    ...(event.ok === undefined ? {} : { ok: event.ok }),
+    digest: digestToolCall(event.tool, event.args ?? {}),
+    ...(event.id === undefined ? {} : { callId: event.id }),
+    ...(event.excerpt === undefined ? {} : { excerpt: event.excerpt }),
+    ...(event.reason === undefined ? {} : { reason: event.reason }),
+  };
+}
+
+/** The last in-run compaction a host must persist as one summary row. */
+export interface PendingCompaction {
+  summary: string;
+  keptFrom: CompactionBoundary;
+}
+
+/**
+ * The log index where a persisted summary row belongs. The boundary names a
+ * run's opening task row, the first kept tool call, a history row, or the end
+ * of the log; an unlocatable boundary falls back to the end rather than
+ * guessing.
+ */
+export function resolveCompactionInsert(
+  rows: readonly ChatRow[],
+  boundary: CompactionBoundary,
+  openingTaskRow: number | undefined,
+): number {
+  switch (boundary.kind) {
+    case 'task':
+      return openingTaskRow !== undefined &&
+        openingTaskRow >= 0 &&
+        openingTaskRow <= rows.length
+        ? openingTaskRow
+        : rows.length;
+    case 'tool': {
+      const at = rows.findIndex(
+        (row) => row.k === 'tool' && row.callId === boundary.callId,
+      );
+      return at >= 0 ? at : rows.length;
+    }
+    case 'row':
+      return Math.max(0, Math.min(rows.length, boundary.index));
+    case 'end':
+      return rows.length;
+  }
+}
+
+/**
+ * The log with ONE summary row inserted at the boundary. Called on a copy of
+ * the log for the live status preview and on the real log at run end; every
+ * original row stays.
+ */
+export function withCompactionRow(
+  rows: readonly ChatRow[],
+  pending: PendingCompaction,
+  openingTaskRow: number | undefined,
+): ChatRow[] {
+  if (pending.summary.trim().length === 0) return [...rows];
+  const insertAt = resolveCompactionInsert(rows, pending.keptFrom, openingTaskRow);
+  const summaryRow: ChatRow = { k: 'compact', text: pending.summary };
+  return applyFold(rows, { insertAt, covered: [], tokens: 0 }, summaryRow);
+}
 
 /** Why a fold ran. The notice names the cause, never just "compacted". */
 export type FoldCause = 'auto' | 'manual' | 'idle';
@@ -126,6 +257,8 @@ export interface FoldRequest {
   cause: FoldCause;
   /** `/compact <text>`: what the user asked the summary to keep. */
   focus?: string;
+  /** Fixed prompt overhead included in the retained total this fold measures. */
+  overheadTokens?: number;
 }
 
 export interface FoldOutcome {
@@ -311,7 +444,8 @@ function summaryRequest(prompt: string, model: string): Parameters<ChatProvider[
  */
 export async function foldConversation(request: FoldRequest): Promise<FoldOutcome> {
   const rows = [...request.rows];
-  const tokens = historyTokens(rows);
+  const overhead = request.overheadTokens ?? 0;
+  const tokens = retainedTokens(rows, overhead);
   const share =
     request.maxContext > 0 ? Math.round((tokens / request.maxContext) * 100) : 0;
   // The idle trigger has already decided it is time; like `/compact`, it is
@@ -321,6 +455,7 @@ export async function foldConversation(request: FoldRequest): Promise<FoldOutcom
     maxContext: request.maxContext,
     threshold: request.threshold,
     manual: request.cause !== 'auto',
+    overheadTokens: overhead,
   });
   if (plan === null) {
     return { rows, folded: false, notice: null, share, tokens };

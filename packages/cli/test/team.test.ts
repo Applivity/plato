@@ -470,6 +470,8 @@ describe('philosopher context (D49hd)', () => {
       afterTokens: 200,
       summaryTokens: 300,
       keptMessages: 3,
+      summary: 'Earlier work summarised.',
+      keptFrom: { kind: 'end' },
     });
     await watchers.reviewTurn();
     return { seen, checks };

@@ -13,6 +13,7 @@ import {
   createWorkspaceDiffReader,
   runAgentLoop,
   seedVault,
+  type AgentEvent,
   type ApprovalRequest,
   type ChatProvider,
   type LoopResult,
@@ -40,7 +41,14 @@ import {
   taskAttachments,
   type AttachmentStoreRef,
 } from './attachments.js';
-import type { StoredAttachment } from './compaction.js';
+import {
+  chatRowsFromHistory,
+  toolRowFromEvent,
+  withCompactionRow,
+  type ChatRow,
+  type PendingCompaction,
+  type StoredAttachment,
+} from './compaction.js';
 import { type PlatoConfig } from './config.js';
 import {
   createObservers,
@@ -82,6 +90,10 @@ export interface ToolEvent {
   phase: string;
   ok?: boolean;
   reason?: string;
+  /** The provider's tool-use id for this call. */
+  id?: string;
+  /** Bounded, post-scrub excerpt of a finished call's output. */
+  excerpt?: string;
   /**
    * The call's arguments. The trace reads ONE identifying value out of them
    * (a path, a pattern, a command); nothing here is written to the transcript,
@@ -106,6 +118,18 @@ export interface RunSink {
    * rate. A sink without it shows the rate once the run ends.
    */
   usage?(used: { inputTokens: number; outputTokens: number; costUsd: number }): void;
+  /**
+   * The loop's context measurement for a turn: `overhead` is the fixed prompt
+   * overhead (base system prompt plus tool definitions) that the retained
+   * memory figure adds to history.
+   */
+  context?(event: Extract<AgentEvent, { type: 'context' }>): void;
+  /**
+   * A successful in-run compaction, with the summary and the log boundary.
+   * A host keeps the last record of the run and persists one compact row at
+   * the boundary when the run ends.
+   */
+  compacted?(event: Extract<AgentEvent, { type: 'context-compacted' }>): void;
   tool(event: ToolEvent): void;
   approve(request: ApprovalRequest): Promise<boolean>;
   askUser(request: AskRequest): Promise<string[]>;
@@ -500,6 +524,16 @@ export async function executeTask(
   bus.on((event) => {
     if (event.type === 'usage' && event.runId === currentRunId) {
       sink.usage?.(event);
+    }
+  });
+  // The worker run's retained-memory measurement and its in-run compactions;
+  // observers share the bus, so only this run's events reach the sink.
+  bus.on((event) => {
+    if (event.runId !== currentRunId) return;
+    if (event.type === 'context') {
+      sink.context?.(event);
+    } else if (event.type === 'context-compacted') {
+      sink.compacted?.(event);
     }
   });
   const requestMode = sink.requestMode;
@@ -1021,11 +1055,50 @@ export async function runTask(options: TaskOptions): Promise<number> {
   }
 
   let result: LoopResult;
-  // What the turn carried, so the saved session records it beside the message.
-  let stored: StoredAttachment[] = [];
   const sink = createStreamSink(io, options.outputFormat);
+  // A one-shot continuation carries its receipts forward: a legacy session
+  // with only flat history gets a log now, so the next request sees what this
+  // run read, ran and compacted.
+  const session = options.session;
+  let log: ChatRow[] | undefined =
+    session === undefined
+      ? undefined
+      : (session.log ?? (session.log = chatRowsFromHistory(session.history)));
+  let openingRow: number | undefined;
+  let userRow: ChatRow | undefined;
+  if (log !== undefined) {
+    userRow = { k: 'msg', cls: 'you', text: options.task };
+    log.push(userRow);
+    openingRow = log.length - 1;
+  }
+  let pendingCompaction: PendingCompaction | undefined;
+  const baseTool = sink.tool.bind(sink);
+  sink.tool = (event) => {
+    if (
+      log !== undefined &&
+      (event.phase === 'done' ||
+        event.phase === 'refused' ||
+        event.phase === 'declined')
+    ) {
+      log.push(toolRowFromEvent(event));
+      if (session !== undefined) session.log = log;
+    }
+    baseTool(event);
+  };
+  sink.compacted = (event) => {
+    // Keep the LAST record: one summary row of the run's final compacted state.
+    pendingCompaction = { summary: event.summary, keptFrom: event.keptFrom };
+  };
+  const applyPendingCompaction = (): void => {
+    if (log === undefined || pendingCompaction === undefined) return;
+    log = withCompactionRow(log, pendingCompaction, openingRow);
+    if (session !== undefined) session.log = log;
+    pendingCompaction = undefined;
+  };
   sink.attached = (attachments) => {
-    stored = attachments;
+    if (userRow !== undefined && attachments.length > 0) {
+      userRow.attachments = attachments;
+    }
   };
   // D49hf: keep the observer totals for the machine-readable result.
   let observerUsage:
@@ -1059,6 +1132,8 @@ export async function runTask(options: TaskOptions): Promise<number> {
       controller,
     );
   } catch (error) {
+    // A failed run that compacted before it failed still keeps its summary.
+    applyPendingCompaction();
     const message = error instanceof Error ? error.message : String(error);
     io.err(`plato: ${message}\n`);
     if (options.outputFormat !== 'text') {
@@ -1069,24 +1144,19 @@ export async function runTask(options: TaskOptions): Promise<number> {
     process.off('SIGINT', onSigint);
   }
 
+  // The summary row lands before the final answer row, then the answer joins
+  // the same log so the next continuation replays the receipts in order.
+  applyPendingCompaction();
   if (options.session !== undefined) {
     options.session.history.push(
       { role: 'user', text: options.task },
       { role: 'assistant', text: result.finalText },
     );
-    // A saved conversation that carries a row log is updated in the same way,
-    // so a one-shot continuation leaves the next session the same summary the
-    // interactive host would.
-    options.session.log?.push(
-      // The stored account only: paths, names, sizes, digests and text bodies.
-      {
-        k: 'msg',
-        cls: 'you',
-        text: options.task,
-        ...(stored.length === 0 ? {} : { attachments: stored }),
-      },
-      { k: 'msg', cls: 'bot', text: result.finalText },
-    );
+    if (log !== undefined) {
+      log.push({ k: 'msg', cls: 'bot', text: result.finalText });
+      options.session.log = log;
+    }
+    options.session.overheadTokens = result.overheadTokens;
     options.session.model = options.model ?? options.config.model;
     options.session.mode = options.mode;
     options.session.team = options.config.team;

@@ -35,6 +35,12 @@ export interface StoredSession {
    * before the log existed resumes unchanged.
    */
   log?: ChatRow[];
+  /**
+   * Fixed prompt overhead measured by the last run (base system prompt plus
+   * offered tool definitions). The retained-memory figure is this plus the
+   * history the log would send; saved so a resume shows the same number.
+   */
+  overheadTokens?: number;
 }
 
 export function sessionsDir(root: string, env: Env = process.env): string {
@@ -202,6 +208,9 @@ function parseLog(value: unknown): ChatRow[] | undefined {
         ? { cls: r['cls'] }
         : {}),
       ...(typeof r['digest'] === 'string' ? { digest: r['digest'] } : {}),
+      ...(typeof r['excerpt'] === 'string' ? { excerpt: r['excerpt'] } : {}),
+      ...(typeof r['callId'] === 'string' ? { callId: r['callId'] } : {}),
+      ...(typeof r['reason'] === 'string' ? { reason: r['reason'] } : {}),
       ...(typeof r['tool'] === 'string' ? { tool: r['tool'] } : {}),
       ...(typeof r['phase'] === 'string' ? { phase: r['phase'] } : {}),
       ...(typeof r['ok'] === 'boolean' ? { ok: r['ok'] } : {}),
@@ -252,6 +261,10 @@ function parseSession(text: string): StoredSession | null {  try {
         record['team'] === 'duo' || record['team'] === 'academy' ? record['team'] : 'solo',
       history,
       ...(log === undefined ? {} : { log }),
+      ...(typeof record['overheadTokens'] === 'number' &&
+      Number.isFinite(record['overheadTokens'])
+        ? { overheadTokens: record['overheadTokens'] }
+        : {}),
     };
   } catch {
     return null;

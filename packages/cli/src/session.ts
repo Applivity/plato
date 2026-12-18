@@ -27,13 +27,10 @@ import {
   decideWithArgs,
   declineSource,
   detectSkillChanges,
-  digestToolCall,
-  estimateTokens,
   executeTool,
   expandSkillBodyWithShell,
   grantCardBody,
   grantRevokedLine,
-  historyTokens,
   hookCardBody,
   hookSetHash,
   seedVault,
@@ -47,6 +44,7 @@ import {
   parseModelRef,
   planFold,
   recentWorkBlock,
+  retainedTokens,
   removeSkillCopy,
   removeSkillSource,
   setSkillEnabledInStore,
@@ -82,14 +80,20 @@ import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { replayAttachments } from './attachments.js';
 import {
+  LEGACY_OVERHEAD_TOKENS,
   chatRowsFromHistory,
   foldConversation,
   historyFromRows,
+  overheadFor,
   requestHistory,
   resolveContextWindowInfo,
+  retainedContextTokens,
+  toolRowFromEvent,
+  withCompactionRow,
   type ChatRow,
   type ContextWindowInfo,
   type FoldCause,
+  type PendingCompaction,
 } from './compaction.js';
 import { COMMANDS, slashText } from './completion.js';
 import { loadConfig, saveConfig, type ConnectionConfig, type PlatoConfig, type Team } from './config.js';
@@ -652,7 +656,11 @@ function conversationFacts(stored: StoredSession, now = Date.now()): {
   const history =
     stored.history.length > 0 ? stored.history : historyFromRows(stored.log ?? []);
   const turns = history.filter((entry) => entry.role === 'user').length;
-  const tokens = historyTokens(chatRowsFromHistory(history));
+  const rows = stored.log ?? chatRowsFromHistory(history);
+  const overhead =
+    stored.overheadTokens ??
+    (stored.log !== undefined && stored.log.length > 0 ? LEGACY_OVERHEAD_TOKENS : 0);
+  const tokens = retainedTokens(rows, overhead);
   const parts = [
     relativeTime(stored.updatedAt, now),
     `${turns} ${turns === 1 ? 'turn' : 'turns'}`,
@@ -730,6 +738,14 @@ export class Session {
   private lastTask = '';
   /** The tool call in flight, so Ctrl+O can say when it started and how long it took. */
   private openTool: { tool: string; requestedAt: number; startedAt?: number } | null = null;
+  /** Fixed prompt overhead measured by the last run's context event. */
+  private overheadTokens: number | undefined;
+  /** The last in-run compaction of the run in flight, persisted at run end. */
+  private runCompaction: PendingCompaction | undefined;
+  /** True when the run that just ended compacted in-run. */
+  private compactedThisRun = false;
+  /** The log index of the run's opening task row, for boundary mapping. */
+  private runOpeningRow: number | undefined;
 
   mode: Mode;
   model: string;
@@ -809,6 +825,7 @@ export class Session {
       team,
     };
     this.log = stored?.log ?? chatRowsFromHistory(stored?.history ?? []);
+    this.overheadTokens = stored?.overheadTokens;
     const fresh = createSession(this.model, this.mode, team);
     this.sessionId = stored?.id ?? fresh.id;
     this.createdAt = stored?.createdAt ?? fresh.createdAt;
@@ -828,7 +845,7 @@ export class Session {
         outputTokens: 0,
         costUsd: 0,
         turns: 0,
-        contextTokens: historyTokens(this.log),
+        contextTokens: this.retainedTokensAt(undefined),
       },
       observers: [],
       running: false,
@@ -839,7 +856,7 @@ export class Session {
     };
     this.idleFold = new IdleFold({
       enabled: () => this.config.compactionIdle === true,
-      tokens: () => historyTokens(this.log),
+      tokens: () => this.retainedThreshold(this.state.status.contextWindow),
       busy: () => this.state.running || this.state.card !== null || this.folding,
       fold: async () => {
         await this.foldNow('idle');
@@ -1405,11 +1422,44 @@ export class Session {
     }
   }
 
+  /**
+   * The log as the next request will read it: a pending in-run summary is
+   * previewed at its mapped boundary so the share stays accurate during the
+   * run, before the one compact row is written at run end.
+   */
+  private measurementLog(): readonly ChatRow[] {
+    if (this.runCompaction === undefined) return this.log;
+    return withCompactionRow(this.log, this.runCompaction, this.runOpeningRow);
+  }
+
+  /** Retained memory shown on the status line: overhead + capped request history. */
+  private retainedTokensAt(window: number | undefined): number {
+    const rows = this.measurementLog();
+    return retainedContextTokens(
+      rows,
+      overheadFor(rows, this.overheadTokens, window),
+      window,
+      this.config.compactionThreshold,
+    );
+  }
+
+  /** Retained memory for the fold threshold — uncapped, matching core's fold. */
+  private retainedThreshold(window: number | undefined): number {
+    const rows = this.measurementLog();
+    return retainedTokens(rows, overheadFor(rows, this.overheadTokens, window));
+  }
+
   /** The status fields that depend on how full the conversation is. */
-  private statusFor(tokens: number): SessionStatus {
+  private statusFor(): SessionStatus {
     const window = this.state.status.contextWindow;
+    const tokens = this.retainedTokensAt(window);
     const due =
-      window !== undefined && shouldAutoCompact(tokens, window, this.config.compactionThreshold);
+      window !== undefined &&
+      shouldAutoCompact(
+        this.retainedThreshold(window),
+        window,
+        this.config.compactionThreshold,
+      );
     return {
       ...this.state.status,
       contextTokens: tokens,
@@ -1417,12 +1467,17 @@ export class Session {
     };
   }
 
-  /** Recomputes the share from the log and whatever is streaming now. */
+  /** Recomputes the retained share from the log; streaming text is not retained. */
   private refreshUsage(): void {
-    const tokens =
-      historyTokens(this.log) +
-      (this.state.streaming.length === 0 ? 0 : estimateTokens(this.state.streaming));
-    this.update({ status: this.statusFor(tokens) });
+    this.update({ status: this.statusFor() });
+  }
+
+  /** Writes the run's one summary row at its mapped boundary, if it compacted. */
+  private applyRunCompaction(): void {
+    const pending = this.runCompaction;
+    this.runCompaction = undefined;
+    if (pending === undefined) return;
+    this.log = withCompactionRow(this.log, pending, this.runOpeningRow);
   }
 
   /**
@@ -1542,7 +1597,7 @@ export class Session {
       this.model = config.model;
       this.window = null;
       this.update({
-        status: { ...this.statusFor(historyTokens(this.log)), model: this.model },
+        status: { ...this.statusFor(), model: this.model },
       });
     }
   }
@@ -1729,6 +1784,9 @@ export class Session {
     // D49dl: a new message cancels a pending idle fold. The clock starts again
     // when this run ends.
     this.idleFold.cancel();
+    this.runCompaction = undefined;
+    this.compactedThisRun = false;
+    this.runOpeningRow = undefined;
     // The log BEFORE this task: the request carries what was said and done up
     // to now, and the loop adds this task as its opening user turn. A copy,
     // because the row below is pushed to `this.log` for the view and the store
@@ -1751,6 +1809,14 @@ export class Session {
       const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
       this.log.push(userRow);
       this.attachingTo = userRow;
+      this.runOpeningRow = this.log.length - 1;
+    } else {
+      // An inbound run's opening task row is the `↳ from …` row drawn just
+      // before submit; it is what a `task` compaction boundary names.
+      const last = this.log.length - 1;
+      if (last >= 0 && this.log[last]?.k === 'msg' && this.log[last]?.cls === 'in') {
+        this.runOpeningRow = last;
+      }
     }
     this.lastTask = task;
     this.stopNoticed = false;
@@ -1767,7 +1833,7 @@ export class Session {
       pause: 'none',
       observers: [],
       status: {
-        ...this.statusFor(historyTokens(this.log)),
+        ...this.statusFor(),
         activity: undefined,
         startedAt: Date.now(),
         runOutputTokens: 0,
@@ -1854,13 +1920,16 @@ export class Session {
 
     try {
       const result = await executeTask(options, this.sink(), controller);
+      this.overheadTokens = result.overheadTokens;
+      // One summary row at the mapped boundary, before the final answer row.
+      this.applyRunCompaction();
       // `/continue` reads this after the run: a stopped run is over, and saying
       // so is kinder than claiming a pause that no longer exists.
       this.lastRunStopped = result.reason === 'cancelled';
       this.log.push({ k: 'msg', cls: 'bot', text: result.finalText });
       this.update({
         status: {
-          ...this.statusFor(historyTokens(this.log)),
+          ...this.statusFor(),
           turns: this.state.status.turns + result.turns,
           inputTokens: this.state.status.inputTokens + result.inputTokens,
           outputTokens: this.state.status.outputTokens + result.outputTokens,
@@ -1882,8 +1951,11 @@ export class Session {
       this.append('notice', summary(result));
       this.save();
     } catch (error) {
+      // A failed run that compacted before it failed still keeps its summary.
+      this.applyRunCompaction();
       const message = error instanceof HostError ? error.message : (error as Error).message;
       this.append('error', message);
+      if (this.compactedThisRun) this.save();
     } finally {
       this.controller = null;
       this.activeSkills = undefined;
@@ -1905,7 +1977,7 @@ export class Session {
         streaming: '',
         pause: 'none',
         status: {
-          ...this.statusFor(historyTokens(this.log)),
+          ...this.statusFor(),
           // The line keeps the finished run's rate and wall time when it is
           // idle: the at-a-glance copy of the run summary.
           ...(runMs === undefined ? {} : { lastRunMs: runMs }),
@@ -2138,7 +2210,7 @@ export class Session {
     }
     this.update({
       streaming: held,
-      status: this.statusFor(historyTokens(this.log) + estimateTokens(held)),
+      status: this.statusFor(),
     });
   }
 
@@ -2194,6 +2266,9 @@ export class Session {
         team: this.config.team,
         history: this.history,
         log: this.log,
+        ...(this.overheadTokens === undefined
+          ? {}
+          : { overheadTokens: this.overheadTokens }),
       });
       return true;
     } catch (error) {
@@ -2259,11 +2334,15 @@ export class Session {
 
   /** After every run: fold at the user's threshold, then start the idle clock. */
   private async afterRun(): Promise<void> {
-    try {
-      await this.foldNow('auto');
-    } catch {
-      // A fold is never a reason for a completed run to look failed. The next
-      // run end tries again.
+    // A run that compacted in-run already wrote its summary row; folding again
+    // here would summarise the same history a second time.
+    if (!this.compactedThisRun) {
+      try {
+        await this.foldNow('auto');
+      } catch {
+        // A fold is never a reason for a completed run to look failed. The next
+        // run end tries again.
+      }
     }
     this.scheduleIdleFold();
   }
@@ -2286,9 +2365,15 @@ export class Session {
     const threshold = this.config.compactionThreshold;
     // The automatic trigger is the only one gated by size; checking it here
     // avoids building a provider for a conversation nowhere near the line.
+    const overhead = overheadFor(this.log, this.overheadTokens, maxContext);
     if (
       cause === 'auto' &&
-      planFold(this.log, { maxContext, threshold, manual: false }) === null
+      planFold(this.log, {
+        maxContext,
+        threshold,
+        manual: false,
+        overheadTokens: overhead,
+      }) === null
     ) {
       return;
     }
@@ -2303,10 +2388,11 @@ export class Session {
         maxContext,
         threshold,
         cause,
+        overheadTokens: overhead,
         ...(focus.length === 0 ? {} : { focus }),
       });
       this.log = outcome.rows;
-      this.update({ status: this.statusFor(historyTokens(this.log)) });
+      this.update({ status: this.statusFor() });
       if (outcome.folded) {
         if (outcome.notice !== null) this.append('notice', outcome.notice);
         this.save();
@@ -2445,6 +2531,10 @@ export class Session {
     const knownApprox = sameModel ? this.state.status.contextWindowApprox : false;
 
     this.log = stored.log ?? chatRowsFromHistory(stored.history);
+    this.overheadTokens = stored.overheadTokens;
+    this.runCompaction = undefined;
+    this.compactedThisRun = false;
+    this.runOpeningRow = undefined;
     // Fresh ids, never reused: `<Static>` writes an item once and remembers
     // its key, so a loaded conversation must not borrow the ids of the rows
     // already on screen or it would never be drawn.
@@ -2474,7 +2564,13 @@ export class Session {
     this.openTool = null;
     this.outsideAllowed = false;
     this.modeRequestsThisRun = 0;
-    const tokens = historyTokens(this.log);
+    const overhead = overheadFor(this.log, stored.overheadTokens, knownWindow);
+    const tokens = retainedContextTokens(
+      this.log,
+      overhead,
+      knownWindow,
+      this.config.compactionThreshold,
+    );
     this.update({
       rows,
       streaming: '',
@@ -2495,7 +2591,7 @@ export class Session {
               contextWindow: knownWindow,
               contextWindowApprox: knownApprox === true,
               ...(shouldAutoCompact(
-                tokens,
+                retainedTokens(this.log, overhead),
                 knownWindow,
                 this.config.compactionThreshold,
               )
@@ -2626,7 +2722,7 @@ export class Session {
         return 'handled';
       case '/new': {
         this.log = [];
-        this.update({ status: this.statusFor(0) });
+        this.update({ status: this.statusFor() });
         this.idleFold.cancel();
         // A new conversation asks about outside paths again.
         this.outsideAllowed = false;
@@ -2745,7 +2841,7 @@ export class Session {
         }
         this.update({
           streaming: soFar,
-          status: this.statusFor(historyTokens(this.log) + estimateTokens(soFar)),
+          status: this.statusFor(),
         });
       },
       textCommitted: (text) => {
@@ -2753,7 +2849,7 @@ export class Session {
         this.append('assistant', text);
         this.update({
           streaming: '',
-          status: this.statusFor(historyTokens(this.log) + estimateTokens(text)),
+          status: this.statusFor(),
         });
       },
       usage: (used) => {
@@ -2764,6 +2860,16 @@ export class Session {
             runInputTokens: (this.state.status.runInputTokens ?? 0) + used.inputTokens,
           },
         });
+      },
+      context: (event) => {
+        this.overheadTokens = event.overhead;
+        this.update({ status: this.statusFor() });
+      },
+      compacted: (event) => {
+        // Keep the LAST record of the run: one summary row written at run end.
+        this.runCompaction = { summary: event.summary, keptFrom: event.keptFrom };
+        this.compactedThisRun = true;
+        this.update({ status: this.statusFor() });
       },
       tool: (event) => {
         // A pause that was held for a possible approval card lands here: the
@@ -2802,13 +2908,7 @@ export class Session {
           event.phase === 'refused' ||
           event.phase === 'declined'
         ) {
-          this.log.push({
-            k: 'tool',
-            tool: event.tool,
-            phase: event.phase,
-            ...(event.ok === undefined ? {} : { ok: event.ok }),
-            digest: digestToolCall(event.tool, event.args ?? {}),
-          });
+          this.log.push(toolRowFromEvent(event));
         }
         const line = toolLine(event);
         if (line !== null) {
