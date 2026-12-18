@@ -167,7 +167,7 @@ export function chatHtml(
   #rsel[hidden] { display:none; }
   /* D39b: chat log grows to fill available space; the footer (now
      two rows) takes its own intrinsic height. The textbox grows
-     vertically up to its capped height (about 17 lines, or less in a
+     vertically up to its capped height (about 13 lines, or less in a
      short pane) and the textbox itself is taller by default (rows=3,
      min-height 56px was 44px) so the user has more room to think
      before reaching the cap. */
@@ -258,7 +258,7 @@ export function chatHtml(
      corner; the textarea's padding-left reserves room for it. */
   .textarea-wrap { position:relative; }
   #q { width:100%; flex:1; resize:none; min-height:56px;
-       max-height:min(353px, calc(100vh - 200px));
+       max-height:min(275px, calc(100vh - 200px));
        padding:9px 42px 9px 11px; font-family:var(--vscode-font-family);
        font-size:13px; line-height:1.5; border-radius:6px;
        border:1px solid var(--pl-border); outline:none;
@@ -5393,7 +5393,7 @@ export function chatHtml(
   }
   // 2026-12-18: capped auto-grow for the composer. It starts at its rows="3"
   // height (about 79px), grows as text is typed or pasted, and stops at the
-  // CSS max-height (about 17 lines, or less in a short pane); past the cap it
+  // CSS max-height (about 13 lines, or less in a short pane); past the cap it
   // scrolls. The @media (max-height:300px) rule owns the fixed one-line box,
   // so the inline height is cleared there. scrollHeight excludes borders while
   // box-sizing is border-box, so add them back; without that the last line

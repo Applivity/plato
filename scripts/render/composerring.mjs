@@ -5,13 +5,13 @@
  * and the ring sits left of it with the text clear of both, at the normal
  * composer size and in the short-pane rule (max-height: 300px). The box starts
  * at its rows="3" height, grows with typed, pasted, deleted and restored text,
- * stops at the CSS cap (about 17 lines, or less in a short pane), and then
+ * stops at the CSS cap (about 13 lines, or less in a short pane), and then
  * scrolls.
  *
  * Real DOM checks:
  *   - empty box is 3 lines; typed 10 lines grows by about 7 lines;
- *   - a pasted 100-line block stops at the cap (353px at 800px, less at short
- *     viewports) with an 8px scrollbar and does not auto-grow further;
+ *   - a pasted 100-line block stops at the cap (275px at 800/600px, less at
+ *     short viewports) with an 8px scrollbar and does not auto-grow further;
  *   - ring, scrollbar and text content do not intersect; the ring stays at the
  *     top-right and clickable (pins its panel);
  *   - deleting back to one line returns to 3 lines;
@@ -217,8 +217,8 @@ function assertLanes(tag, m) {
   const pasted = await measure(p);
   check('a pasted 100-line block arrives in the composer',
     pasted.valueLines === 100, pasted.valueLines);
-  check('the pasted block stops at the 17-line cap (353px)',
-    Math.abs(pasted.q.height - 353) <= 1.5 && pasted.cap === 353,
+  check('the pasted block stops at the 13-line cap (275px)',
+    Math.abs(pasted.q.height - 275) <= 1.5 && pasted.cap === 275,
     { height: pasted.q.height, cap: pasted.cap });
   check('past the cap the composer overflows with an 8px scrollbar',
     pasted.overflow === true && pasted.sb.width > 0 && pasted.sb.width <= 10,
@@ -288,7 +288,7 @@ function assertLanes(tag, m) {
   await p.fill('#q', LONG);
   await p.waitForTimeout(160);
   const capAt = [
-    [800, 353], [600, 353], [460, 260], [307, 107],
+    [800, 275], [600, 275], [460, 260], [307, 107],
   ];
   for (const [h, want] of capAt) {
     await p.setViewportSize({ width: 760, height: h });
@@ -319,7 +319,7 @@ function assertLanes(tag, m) {
   await p.waitForTimeout(160);
   const backCross = await measure(p);
   check('crossing back to 800px restores the capped grown box',
-    Math.abs(backCross.q.height - 353) <= 1.5
+    Math.abs(backCross.q.height - 275) <= 1.5
       && backCross.overflow === true && backCross.sb.width > 0,
     { height: backCross.q.height, overflow: backCross.overflow, sb: backCross.sb });
   assertLanes('back at 800 capped', backCross);
