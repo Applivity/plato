@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Threading;
@@ -61,6 +62,23 @@ namespace Plato.Vs
         private const uint SwpNoZOrder = 0x0004;
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpNoOwnerZOrder = 0x0200;
+        private const uint GaRoot = 2;
+
+        // 2026-12-18: a WebView2 native child window draws above all WPF
+        // content in its Visual Studio window (airspace). Visual Studio does
+        // not send the pane an OnShow event when another tool window's
+        // auto-hide flyout slides over a pinned pane, so check the WPF tree at
+        // a few points inside the pane and hide only this pane's browser
+        // while another visual covers it.
+        private static readonly TimeSpan OcclusionInterval = TimeSpan.FromMilliseconds(120);
+        private static readonly Point[] OcclusionSamples =
+        {
+            new Point(0.5, 0.5),
+            new Point(0.1, 0.1), new Point(0.9, 0.1),
+            new Point(0.1, 0.9), new Point(0.9, 0.9),
+            new Point(0.1, 0.5), new Point(0.9, 0.5),
+            new Point(0.5, 0.1), new Point(0.5, 0.9),
+        };
 
         private readonly JoinableTaskFactory _jtf;
         private readonly TaskCompletionSource<bool> _surface =
@@ -102,6 +120,10 @@ namespace Plato.Vs
         private bool _suspendRequested;
         private Task? _suspendTask;
         private bool _boundsResyncScheduled;
+        private DispatcherTimer? _occlusionWatch;
+        private bool _occluded;
+        private DependencyObject? _occluder;
+        private bool _focusWasInBrowser;
 
         internal PlatoWebViewControl(SidecarHost sidecar, bool skipAutoOpen = false)
         {
@@ -147,6 +169,7 @@ namespace Plato.Vs
             if (_coreReady && !_paneHidden)
             {
                 EnsureResumed();
+                RefreshOcclusion();
                 SetBrowserChildrenVisible(true);
                 ScheduleBoundsResync();
                 DrainOutbox();
@@ -235,6 +258,9 @@ namespace Plato.Vs
                 }
 
                 _paneHidden = true;
+                _occluded = false;
+                _occluder = null;
+                _focusWasInBrowser = false;
                 if (alreadyHidden)
                 {
                     SetBrowserChildrenVisible(false);
@@ -280,6 +306,7 @@ namespace Plato.Vs
             NoteSurface();
             if (view != null)
             {
+                RefreshOcclusion();
                 SetBrowserChildrenVisible(true);
             }
 
@@ -335,6 +362,7 @@ namespace Plato.Vs
 
                 EnsureResumed();
                 DrainOutbox();
+                RefreshOcclusion();
             }), DispatcherPriority.Background);
         }
 
@@ -610,34 +638,24 @@ namespace Plato.Vs
         private void SetBrowserChildrenVisible(bool visible)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var source = PresentationSource.FromVisual(this) as HwndSource;
-            if (source == null || source.Handle == IntPtr.Zero)
+            if (visible && _occluded)
             {
-                return;
+                visible = false;
             }
 
-            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            var host = GetBrowserHostHandle();
+            if (host == IntPtr.Zero)
             {
                 return;
             }
 
             var count = 0;
-            EnumChildWindows(source.Handle, (child, _) =>
+            VisitBrowserChildren(host, child =>
             {
-                if (ClassOf(child) != BrowserChildClass)
-                {
-                    return true;
-                }
-
-                if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
-                {
-                    return true;
-                }
-
                 ShowWindow(child, visible ? SwShowNoActivate : SwHide);
                 count += 1;
                 return true;
-            }, IntPtr.Zero);
+            });
             if (_browserChildrenVisible != visible || _browserChildCount != count)
             {
                 _browserChildrenVisible = visible;
@@ -645,6 +663,52 @@ namespace Plato.Vs
                 _sidecar.LogNote(
                     "browser child " + (visible ? "shown" : "hidden") + " (count " + count + ")");
             }
+        }
+
+        /// <summary>
+        /// The native window that hosts this control's browser element. Every
+        /// geometry call is scoped to it: the Visual Studio main window also
+        /// contains the browsers of every other Plato pane.
+        /// </summary>
+        private IntPtr GetBrowserHostHandle()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var view = _webView;
+            if (view == null)
+            {
+                return IntPtr.Zero;
+            }
+
+            try
+            {
+                return view.Handle;
+            }
+            catch (Exception)
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        /// <summary>
+        /// Visits the direct Chrome_WidgetWin_0 children of this browser's
+        /// HwndHost window. The visitor returns false to stop enumeration.
+        /// </summary>
+        private static void VisitBrowserChildren(IntPtr host, Func<IntPtr, bool> visit)
+        {
+            if (host == IntPtr.Zero)
+            {
+                return;
+            }
+
+            EnumChildWindows(host, (child, _) =>
+            {
+                if (GetParent(child) != host || ClassOf(child) != BrowserChildClass)
+                {
+                    return true;
+                }
+
+                return visit(child);
+            }, IntPtr.Zero);
         }
 
         private async Task OpenChatGuardedAsync()
@@ -721,6 +785,7 @@ namespace Plato.Vs
 
             _coreReady = true;
             StartHealthCheck();
+            StartOcclusionWatch();
             InjectFaultIfAsked();
 
             if (_pendingHtml != null)
@@ -864,6 +929,11 @@ namespace Plato.Vs
             _suspendRequested = false;
             _boundsResyncScheduled = false;
             _focusRestorePending = false;
+            _occluded = false;
+            _occluder = null;
+            _focusWasInBrowser = false;
+            _browserChildrenVisible = null;
+            _browserChildCount = -1;
             if (view == null)
             {
                 return;
@@ -1392,6 +1462,296 @@ namespace Plato.Vs
             });
         }
 
+        /* ----------------------------------------------------------- occlusion */
+
+        private void StartOcclusionWatch()
+        {
+            if (_occlusionWatch != null || _disposed)
+            {
+                return;
+            }
+
+            _occlusionWatch = new DispatcherTimer { Interval = OcclusionInterval };
+            _occlusionWatch.Tick += (_, __) => OcclusionTick();
+            _occlusionWatch.Start();
+        }
+
+        private void OcclusionTick()
+        {
+            if (_disposed || !_coreReady || _paneHidden || !SurfaceReady)
+            {
+                return;
+            }
+
+            RefreshOcclusion();
+        }
+
+        /// <summary>
+        /// Hides only this pane's browser child while another WPF visual (an
+        /// auto-hide flyout, for example) is over the pane, and shows it again
+        /// when the visual is gone. The pane stays visible and awake: its DOM,
+        /// draft and scroll position are untouched.
+        /// </summary>
+        private void RefreshOcclusion()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_disposed || _paneHidden || !_coreReady || !SurfaceReady)
+            {
+                return;
+            }
+
+            var view = _webView;
+            if (view == null || view.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            if (!IsVsWindowActive())
+            {
+                return;
+            }
+
+            var occluder = FindOccludingVisual();
+            var occluded = occluder != null;
+            if (occluded == _occluded)
+            {
+                if (occluded)
+                {
+                    _occluder = occluder;
+                    if (_browserChildrenVisible != false)
+                    {
+                        SetBrowserChildrenVisible(false);
+                    }
+                }
+                return;
+            }
+
+            if (occluded)
+            {
+                _occluded = true;
+                _occluder = occluder;
+                _focusWasInBrowser = FocusIsInBrowser(GetBrowserHostHandle(), view);
+                _sidecar.LogNote("browser hidden: another panel is over the pane");
+                SetBrowserChildrenVisible(false);
+                return;
+            }
+
+            _occluded = false;
+            var previous = _occluder;
+            _occluder = null;
+            _sidecar.LogNote("browser shown: another panel is no longer over the pane");
+            SetBrowserChildrenVisible(true);
+            RestoreOcclusionFocus(view, previous);
+        }
+
+        private bool IsVsWindowActive()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var window = Window.GetWindow(this);
+            if (window != null && window.IsActive)
+            {
+                return true;
+            }
+
+            var source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.Handle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (foreground == source.Handle)
+            {
+                return true;
+            }
+
+            var ours = GetAncestor(source.Handle, GaRoot);
+            return ours != IntPtr.Zero && GetAncestor(foreground, GaRoot) == ours;
+        }
+
+        /// <summary>
+        /// Returns the topmost WPF visual at the first sample point that does
+        /// not belong to this control's branch of the tree (or one of its
+        /// ancestors). Null means nothing is over the pane.
+        /// </summary>
+        private DependencyObject? FindOccludingVisual()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var root = (PresentationSource.FromVisual(this) as HwndSource)?.RootVisual as Visual;
+            if (root == null)
+            {
+                return null;
+            }
+
+            var width = ActualWidth;
+            var height = ActualHeight;
+            if (width <= 0 || height <= 0)
+            {
+                return null;
+            }
+
+            GeneralTransform transform;
+            try
+            {
+                transform = TransformToAncestor(root);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            foreach (var sample in OcclusionSamples)
+            {
+                Point point;
+                try
+                {
+                    point = transform.Transform(new Point(width * sample.X, height * sample.Y));
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+
+                HitTestResult? hit;
+                try
+                {
+                    hit = VisualTreeHelper.HitTest(root, point);
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+
+                var visual = hit?.VisualHit;
+                if (visual == null)
+                {
+                    continue;
+                }
+
+                if (!IsOwnBranchOrAncestor(visual))
+                {
+                    return visual;
+                }
+            }
+
+            return null;
+        }
+
+        private bool IsOwnBranchOrAncestor(DependencyObject node) =>
+            IsDescendantOrSelf(node, this) || IsDescendantOrSelf(this, node);
+
+        private static bool IsDescendantOrSelf(DependencyObject? node, DependencyObject? ancestor)
+        {
+            if (node == null || ancestor == null)
+            {
+                return false;
+            }
+
+            for (var current = node; current != null; current = ParentOf(current))
+            {
+                if (ReferenceEquals(current, ancestor))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static DependencyObject? ParentOf(DependencyObject node)
+        {
+            try
+            {
+                if (node is Visual || node is System.Windows.Media.Media3D.Visual3D)
+                {
+                    return VisualTreeHelper.GetParent(node);
+                }
+
+                return LogicalTreeHelper.GetParent(node);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private bool FocusIsInBrowser(IntPtr host, WebView2 view)
+        {
+            try
+            {
+                if (view.IsKeyboardFocusWithin || view.IsFocused || IsKeyboardFocusWithin)
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall through to the native focus check.
+            }
+
+            if (host == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var root = GetAncestor(host, GaRoot);
+            for (var current = GetFocus(); current != IntPtr.Zero; current = GetParent(current))
+            {
+                if (current == host)
+                {
+                    return true;
+                }
+
+                if (current == root)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Gives keyboard focus back to the page only when focus is still on
+        /// this control or on the visual that covered it. Focus that the user
+        /// moved elsewhere (for example, clicking the editor to dismiss the
+        /// flyout) is left alone.
+        /// </summary>
+        private void RestoreOcclusionFocus(WebView2 view, DependencyObject? occluder)
+        {
+            if (!_focusWasInBrowser)
+            {
+                return;
+            }
+
+            _focusWasInBrowser = false;
+            var focused = Keyboard.FocusedElement as DependencyObject;
+            if (focused == null)
+            {
+                return;
+            }
+
+            if (!IsOwnBranchOrAncestor(focused) && !IsDescendantOrSelf(focused, occluder))
+            {
+                return;
+            }
+
+            try
+            {
+                view.Focus();
+                Keyboard.Focus(view);
+            }
+            catch (Exception)
+            {
+                // Focus is best effort; the page keeps its state either way.
+            }
+        }
+
         /* ------------------------------------------------------------ health */
 
         private void StartHealthCheck()
@@ -1474,26 +1834,21 @@ namespace Plato.Vs
         private bool HasBrowserChild()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var source = PresentationSource.FromVisual(this) as HwndSource;
-            if (source == null || source.Handle == IntPtr.Zero)
+            var host = GetBrowserHostHandle();
+            if (host == IntPtr.Zero)
             {
                 return false;
             }
 
-            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            if (!TryGetClientRectInScreen(host, out var pane))
             {
                 return false;
             }
 
             var found = false;
-            EnumChildWindows(source.Handle, (child, _) =>
+            VisitBrowserChildren(host, child =>
             {
-                if (ClassOf(child) != BrowserChildClass)
-                {
-                    return true;
-                }
-
-                if (!IsWindowVisible(child))
+                if (!_occluded && !IsWindowVisible(child))
                 {
                     return true;
                 }
@@ -1505,30 +1860,30 @@ namespace Plato.Vs
 
                 found = true;
                 return false;
-            }, IntPtr.Zero);
+            });
             return found;
         }
 
         /// <summary>
-        /// The pane's client area in screen coordinates. This comes from
+        /// A window's client area in screen coordinates. This comes from
         /// Win32, so it is the same unit as GetWindowRect at any DPI.
         /// </summary>
-        private static bool TryGetPaneClientRect(IntPtr paneHandle, out RECT rect)
+        private static bool TryGetClientRectInScreen(IntPtr handle, out RECT rect)
         {
             rect = new RECT();
-            if (paneHandle == IntPtr.Zero || !GetClientRect(paneHandle, out var client))
+            if (handle == IntPtr.Zero || !GetClientRect(handle, out var client))
             {
                 return false;
             }
 
             var topLeft = new POINT { X = client.Left, Y = client.Top };
-            if (!ClientToScreen(paneHandle, ref topLeft))
+            if (!ClientToScreen(handle, ref topLeft))
             {
                 return false;
             }
 
             var bottomRight = new POINT { X = client.Right, Y = client.Bottom };
-            if (!ClientToScreen(paneHandle, ref bottomRight))
+            if (!ClientToScreen(handle, ref bottomRight))
             {
                 return false;
             }
@@ -1555,26 +1910,21 @@ namespace Plato.Vs
         private bool BrowserBoundsDrifted()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            var source = PresentationSource.FromVisual(this) as HwndSource;
-            if (source == null || source.Handle == IntPtr.Zero)
+            var host = GetBrowserHostHandle();
+            if (host == IntPtr.Zero)
             {
                 return false;
             }
 
-            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            if (!TryGetClientRectInScreen(host, out var pane))
             {
                 return false;
             }
 
             var drifted = false;
-            EnumChildWindows(source.Handle, (child, _) =>
+            VisitBrowserChildren(host, child =>
             {
-                if (ClassOf(child) != BrowserChildClass || GetParent(child) != source.Handle)
-                {
-                    return true;
-                }
-
-                if (!IsWindowVisible(child) || !GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
+                if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
                 {
                     return true;
                 }
@@ -1586,7 +1936,7 @@ namespace Plato.Vs
                 }
 
                 return true;
-            }, IntPtr.Zero);
+            });
             return drifted;
         }
 
@@ -1652,25 +2002,20 @@ namespace Plato.Vs
                 return;
             }
 
-            var source = PresentationSource.FromVisual(this) as HwndSource;
-            if (source == null || source.Handle == IntPtr.Zero)
+            var host = GetBrowserHostHandle();
+            if (host == IntPtr.Zero)
             {
                 return;
             }
 
-            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            if (!TryGetClientRectInScreen(host, out var pane))
             {
                 return;
             }
 
             SetBrowserChildrenVisible(true);
-            EnumChildWindows(source.Handle, (child, _) =>
+            VisitBrowserChildren(host, child =>
             {
-                if (ClassOf(child) != BrowserChildClass || GetParent(child) != source.Handle)
-                {
-                    return true;
-                }
-
                 if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
                 {
                     return true;
@@ -1682,7 +2027,7 @@ namespace Plato.Vs
                 }
 
                 var origin = new POINT { X = pane.Left, Y = pane.Top };
-                if (ScreenToClient(source.Handle, ref origin))
+                if (ScreenToClient(host, ref origin))
                 {
                     SetWindowPos(
                         child,
@@ -1697,7 +2042,7 @@ namespace Plato.Vs
                 }
 
                 return false;
-            }, IntPtr.Zero);
+            });
         }
 
         /// <summary>
@@ -1733,23 +2078,18 @@ namespace Plato.Vs
                     return;
                 }
 
-                var source = PresentationSource.FromVisual(this) as HwndSource;
-                if (source == null)
+                var host = GetBrowserHostHandle();
+                if (host == IntPtr.Zero)
                 {
                     return;
                 }
 
                 var target = IntPtr.Zero;
-                EnumChildWindows(source.Handle, (child, _) =>
+                VisitBrowserChildren(host, child =>
                 {
-                    if (ClassOf(child) == BrowserChildClass)
-                    {
-                        target = child;
-                        return false;
-                    }
-
-                    return true;
-                }, IntPtr.Zero);
+                    target = child;
+                    return false;
+                });
 
                 if (target != IntPtr.Zero)
                 {
@@ -1818,6 +2158,15 @@ namespace Plato.Vs
         private static extern IntPtr GetParent(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetFocus();
+
+        [DllImport("user32.dll")]
         private static extern bool DestroyWindow(IntPtr hWnd);
 
         private static string ClassOf(IntPtr hWnd)
@@ -1839,6 +2188,12 @@ namespace Plato.Vs
             {
                 _health.Stop();
                 _health = null;
+            }
+
+            if (_occlusionWatch != null)
+            {
+                _occlusionWatch.Stop();
+                _occlusionWatch = null;
             }
 
             ThemeService.Changed -= OnThemeChanged;

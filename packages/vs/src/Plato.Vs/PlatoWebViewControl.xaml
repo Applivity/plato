@@ -5,5 +5,8 @@
   <!-- The browser element is created in code, and only when this control has a
        real surface (loaded, visible, non-zero size). A WebView2 created before
        that can end up attached to a host that the finished dock discards. -->
-  <Grid x:Name="Host" ClipToBounds="True" />
+  <!-- The transparent background makes the pane hit-testable in the WPF
+       visual tree, so an overlay from another branch is told apart from the
+       visual behind this pane. -->
+  <Grid x:Name="Host" ClipToBounds="True" Background="Transparent" />
 </UserControl>

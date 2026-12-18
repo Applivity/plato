@@ -167,9 +167,10 @@ export function chatHtml(
   #rsel[hidden] { display:none; }
   /* D39b: chat log grows to fill available space; the footer (now
      two rows) takes its own intrinsic height. The textbox grows
-     vertically up to 220px (was 160px) and the textbox itself is
-     taller by default (rows=3, min-height 56px was 44px) so the
-     user has more room to think before reaching the cap. */
+     vertically up to its capped height (about 17 lines, or less in a
+     short pane) and the textbox itself is taller by default (rows=3,
+     min-height 56px was 44px) so the user has more room to think
+     before reaching the cap. */
   #log { flex:1; overflow-x:hidden; overflow-y:auto; padding:14px 18px; min-height:0; }
   /* D39b/D49zz: the run controls are ONE family, drawn to the Send button's
      proportions, each with a small icon before its label. Pause is the quiet
@@ -256,13 +257,25 @@ export function chatHtml(
      an overlay. The ring is positioned absolute in the top-left
      corner; the textarea's padding-left reserves room for it. */
   .textarea-wrap { position:relative; }
-  #q { width:100%; flex:1; resize:none; min-height:56px; max-height:220px;
-       padding:9px 38px 9px 11px; font-family:var(--vscode-font-family);
+  #q { width:100%; flex:1; resize:none; min-height:56px;
+       max-height:min(353px, calc(100vh - 200px));
+       padding:9px 42px 9px 11px; font-family:var(--vscode-font-family);
        font-size:13px; line-height:1.5; border-radius:6px;
        border:1px solid var(--pl-border); outline:none;
        background:var(--vscode-input-background);
        color:var(--vscode-input-foreground); }
   #q { border-width:1.5px; }
+  /* 2026-12-18: a long draft scrolls inside #q. An unstyled native scrollbar
+     (about 17px in WebView2) was drawn across the context ring's top-right
+     lane. Give #q a deterministic 8px scrollbar in its own lane to the right,
+     and keep the ring and the text padding clear of it. The thumb is a neutral
+     gray because the Visual Studio host supplies no scrollbar variable. */
+  #q::-webkit-scrollbar { width:8px; }
+  #q::-webkit-scrollbar-track { background:transparent; }
+  #q::-webkit-scrollbar-thumb { background:rgba(128,128,128,.45);
+                                border-radius:4px; }
+  #q::-webkit-scrollbar-thumb:hover { background:rgba(128,128,128,.65); }
+  #q::-webkit-scrollbar-corner { background:transparent; }
   #q:focus { border-color:inherit; box-shadow:none; outline:none; }
   /* D39e: the textbox border tracks the active mode (1.5px) and
      thickens a hair on focus. The footer bottom padding is
@@ -1529,7 +1542,7 @@ export function chatHtml(
   /* D39e: ring sits as a 24px overlay in the top-left corner of the
      textarea. The tooltip opens UPWARD into the chat-log area, so
      the user can read it without it covering typed text. */
-  .ring-wrap { position:absolute; top:9px; right:9px;
+  .ring-wrap { position:absolute; top:9px; right:14px;
                width:24px; height:24px; pointer-events:auto;
                z-index:2; }
   #contextRing { width:24px; height:24px; display:block; cursor:help; }
@@ -1923,9 +1936,9 @@ export function chatHtml(
     #statusbar { padding:2px 12px; gap:6px; }
     footer { padding:4px 8px 4px; }
     #q { height:36px; min-height:36px; max-height:36px;
-         padding:5px 36px 5px 9px; line-height:1.4; }
+         padding:5px 40px 5px 9px; line-height:1.4; }
     .textarea-wrap.park-hint-on #q { height:52px; min-height:52px; max-height:52px; }
-    .ring-wrap { top:6px; right:6px; }
+    .ring-wrap { top:6px; right:13px; }
     .composer-bar { padding:3px 6px 2px; min-height:32px; row-gap:2px; gap:6px; }
   }
   @media (max-height: 260px) {
@@ -5378,6 +5391,34 @@ export function chatHtml(
   function composerHasText() {
     return q.value.trim().length > 0;
   }
+  // 2026-12-18: capped auto-grow for the composer. It starts at its rows="3"
+  // height (about 79px), grows as text is typed or pasted, and stops at the
+  // CSS max-height (about 17 lines, or less in a short pane); past the cap it
+  // scrolls. The @media (max-height:300px) rule owns the fixed one-line box,
+  // so the inline height is cleared there. scrollHeight excludes borders while
+  // box-sizing is border-box, so add them back; without that the last line
+  // clips and a scrollbar appears one line early.
+  function fitComposer() {
+    // Settings and History hide the footer (display:none), where scrollHeight
+    // is 0 and writing that height back would shrink the box on return.
+    if (q.offsetParent === null || q.clientWidth === 0) { return; }
+    // stick is the log's own near-the-bottom flag (kept by its scroll
+    // listener); the gap test also catches a freshly grown log before any
+    // scroll event has updated it.
+    const atBottom = stick || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    if (window.matchMedia('(max-height: 300px)').matches) {
+      q.style.height = '';
+    } else {
+      q.style.height = 'auto';
+      const cs = getComputedStyle(q);
+      const border = (parseFloat(cs.borderTopWidth) || 0)
+        + (parseFloat(cs.borderBottomWidth) || 0);
+      q.style.height = (q.scrollHeight + border) + 'px';
+    }
+    // A height change resizes #log. If the reader was at the bottom, stay
+    // there so the transcript does not jump away from the newest message.
+    if (atBottom) { log.scrollTop = log.scrollHeight; }
+  }
   /**
    * D49bm + "Keep Pause": the whole footer, drawn from four facts \u2014 a run is
    * live, the run is parked at a safe point, the pause has been asked for, and
@@ -5466,6 +5507,9 @@ export function chatHtml(
     } else {
       q.removeAttribute('aria-describedby');
     }
+    // The park's sentence changes the box's min-height (80px, or 52px in the
+    // short pane), so refit after the class and placeholder are current.
+    fitComposer();
   }
   function setRunUi(on) {
     // This is the run's on/off switch: every caller already sets the busy flag
@@ -6610,6 +6654,7 @@ export function chatHtml(
     addMsg('you', 'You', text, false, Date.now(), carried, quotes);
     clearChips();           // local only - the host consumes on ask
     q.value = '';
+    fitComposer();
     busy = true;
     runT0 = Date.now();
     refreshChip();
@@ -7325,6 +7370,7 @@ export function chatHtml(
           for (const chip of snap.quotes) { quoteRow.appendChild(chip); }
           quoteRow.hidden = snap.quotes.length === 0;
           paintFooter();
+          fitComposer();
           q.focus();
         }
         break;
@@ -9405,6 +9451,9 @@ export function chatHtml(
   // a fit changes the box's own height, and a size-observer would loop on it.
   let roleFitW = window.innerWidth;
   window.addEventListener('resize', () => {
+    // 2026-12-18: the composer's cap depends on the viewport height, and
+    // crossing 300px switches between auto-grow and the fixed short-pane box.
+    fitComposer();
     if (window.innerWidth === roleFitW) { return; }
     roleFitW = window.innerWidth;
     fitAllRoles();

@@ -76,7 +76,10 @@ export const academyS = (mode, n) => S({
   },
 });
 
-export const b = await chromium.launch();
+// 2026-12-18: Playwright's headless default passes --hide-scrollbars, which
+// collapses every scrollbar lane to 0px. A styled scrollbar (#q) then cannot be
+// measured, so keep the default browser behaviour and let the lane take space.
+export const b = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
 export const counters = { fail: 0 };
 export const check = (n, ok, x) => {
   if (ok) { console.log('OK  ', n); } else { counters.fail++; console.log('FAIL', n, JSON.stringify(x)); }
