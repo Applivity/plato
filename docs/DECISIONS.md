@@ -12139,3 +12139,153 @@ surfaces (npm, Open VSX, GitHub and both Marketplaces).
   0.5.26 tarball unchanged: `applivity-plato-0.5.26.tgz`, 966,746 bytes,
   SHA-256
   `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`.
+
+**D49ho — shared composer: ring and scrollbar lanes and capped auto-grow (VS Code 0.31.62; Visual Studio 0.5.44 carries the shared webview; CLI 0.5.26 unchanged; 2026-12-19).**
+
+The composer's draft box now has its own scrollbar lane and grows with
+its text up to a cap. Commit `13174d8` ("D49ho/D49hp: composer capped
+auto-grow and ring lanes; hide a pinned pane's browser under overlays")
+carries the change in the shared webview (`packages/vscode/src/webview.ts`).
+Versions are VS Code 0.31.62 (`packages/vscode/package.json` and
+`EDITOR_VERSION` in `skills.ts`), Visual Studio 0.5.44 (shared webview in the
+sidecar bundle) and CLI 0.5.26 unchanged. The commit is on local `main`, not
+pushed and not published.
+
+- **Scrollbar and ring lanes.** `#q` gets a deterministic 8 px scrollbar
+  (`::-webkit-scrollbar`, transparent track, neutral gray thumb at
+  `rgba(128,128,128,.45)` with a `.65` hover, transparent corner) because the
+  Visual Studio host supplies no scrollbar variable. The textarea's right text
+  padding is 42 px and the context ring sits at `right: 14px`, so the WebView2
+  scrollbar stays clear of both the ring and the text. In the short-pane rule
+  (`max-height: 300px`) the right padding is 40 px and the ring is at
+  `right: 13px`.
+- **Capped auto-grow (`fitComposer`).** `#q` grows with typed, pasted,
+  deleted and restored text up to the CSS
+  `max-height: min(353px, calc(100vh - 200px))` (about 17 lines at a viewport
+  600 px or more; 260 px at 460 px; 107 px at 307 px), then scrolls. The
+  `max-height: 300px` rule keeps its fixed 36 px box (52 px with the park
+  hint) and clears the inline height. It runs from `paintParkNote` (which
+  covers typing/paste input and programmatic `q.value` updates), the send
+  clear, refused-draft restore and window resize. It skips hidden footer views
+  (Settings and History, `offsetParent === null` or zero width), adds the
+  borders back to `scrollHeight` (border-box), and keeps the log pinned to the
+  bottom when it was already there.
+- **Render coverage.** New suite `scripts/render/composerring.mjs`
+  (60 assertions) is registered in `scripts/render/run.mjs`;
+  `scripts/render/plib.mjs` launches Chromium with
+  `ignoreDefaultArgs: ['--hide-scrollbars']` so the lane is measurable.
+- **Verification.** Root `tsc -b` exit 0; VS Code package tests 52/52; all 43
+  render suites pass (42 existing plus `composerring` 60/60, run on macOS);
+  Visual Studio host suite (`packages/vs` `pnpm test`) exit 0; MSBuild
+  Release x64 `BUILD_OK` on Windows 11.
+- **Release state (2026-12-19; committed, not pushed, not published).**
+  `13174d8` is on local `main`; nothing is pushed or published, awaiting the
+  founder's go. VS Code 0.31.62 VSIX packaged on macOS and staged in
+  `plato-artifacts/`: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
+  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`.
+  Visual Studio 0.5.44 carries the same shared webview; its live composer
+  check and artifact are recorded under D49hp.
+
+**D49hp — Visual Studio: a pinned Plato pane no longer draws over a panel that covers it (Visual Studio 0.5.44; VS Code 0.31.62 carries only the shared D49ho webview; CLI 0.5.26 unchanged; 2026-12-19).**
+
+A pinned Plato pane in Visual Studio no longer draws its browser over an
+auto-hide flyout or a sliding pane that covers it. Commit `13174d8` adds a
+120 ms occlusion watch to `PlatoWebViewControl.xaml.cs` and bumps Visual
+Studio to 0.5.44 (`PlatoVersion` in the csproj and
+`source.extension.vsixmanifest`). The commit is on local `main`, not pushed and
+not published.
+
+- **Occlusion hit-test (120 ms).** A `DispatcherTimer` ticks every 120 ms and
+  hit-tests this pane's WPF visual tree at nine interior sample points (center,
+  0.1/0.9 corners and mid-edges) against `HwndSource.RootVisual`. A hit
+  outside this control's own branch or ancestors is an overlay (an auto-hide
+  flyout, a sliding Plato pane). The watch skips when the pane is hidden, not
+  ready, disposed, or the Visual Studio window is inactive. The `Host` grid
+  gets `Background="Transparent"` so hit tests land on the pane's visual.
+- **Only this pane's browser is hidden.** On occlusion only this pane's
+  browser child is hidden with `ShowWindow` `SW_HIDE`, and shown again when the
+  overlay is gone. The pane stays visible and awake (no navigation, suspend or
+  DOM change), so draft, conversation and scroll survive. Occlusion log
+  transitions are `browser hidden: another panel is over the pane` and
+  `browser shown: another panel is no longer over the pane`.
+- **Focus.** Focus returns to the browser only if focus was there and is still
+  on this branch or the former occluder; focus the user moved elsewhere (for
+  example, clicking the Explorer tree or Developer PowerShell) is left alone.
+- **Geometry helpers rescoped to this pane's `HwndHost`.** `GetBrowserHostHandle()`
+  returns `WebView2.Handle`; `VisitBrowserChildren` enumerates only its direct
+  `Chrome_WidgetWin_0` children. The old code hid every `Chrome_WidgetWin_0`
+  under Visual Studio, and its bounds resync never matched because the parent
+  is `Static`, not the WPF source handle. `TryGetClientRectInScreen` replaces
+  `TryGetPaneClientRect`; the health check, `HasBrowserChild`,
+  `BrowserBoundsDrifted` and `ResyncBrowserBounds` use the host handle (the
+  health check accepts the browser as present while intentionally occluded).
+- **Verification.** Root `tsc -b` exit 0; VS Code package tests 52/52; all 43
+  render suites pass (42 existing plus `composerring` 60/60, run on macOS);
+  Visual Studio host suite (`packages/vs` `pnpm test`) exit 0; MSBuild Release
+  x64 `BUILD_OK` on Windows 11. Live on Windows 11 Visual Studio 2026 with
+  `Demo.sln` and the installed build carrying this C# source (evidence
+  `C:\src\plato-vs-field\evidence\fix213-*` and `/tmp/win-evidence`): the
+  Solution Explorer auto-hide flyout over pinned Plato 2 hid the browser within
+  the 120 ms tick and showed it on dismiss; Plato 3 sliding out over pinned
+  Plato 2 hid Plato 2 and showed Plato 3's live welcome page, then restored
+  Plato 2 when dismissed; auto-hiding and sliding Plato 2 itself showed its
+  browser again (no false occlusion); the draft "draft that must survive the
+  flyout", 30 injected messages, the marker `window.__occMarker alive-123` and
+  the scroll position survived all of it with no page navigation or sidecar
+  restart; no spurious occlusion, rebuild, navigation or error log lines; idle
+  `devenv` CPU 0.141 s over 10 s; opening the flyout moved focus to the
+  Explorer tree and clicking Developer PowerShell left focus there (not stolen
+  back); occlusion log transitions matched every real overlay open/dismissal
+  1:1.
+- **Live checks on the final 0.5.44 build (2026-12-19).** Windows 11 field box,
+  Visual Studio 2026 (IDE self-updated to 18.13.12514.329 / 18.13.2 when it
+  was closed for the install), installed 0.5.44 extension in profile folder
+  `atxdzmbp.xrf` with DLL SHA-256 `5a1025f4…5290` and manifest 0.5.44.
+  Composer in the real WebView2 pane (`DemoShot` solution, live Plato 4, pane
+  viewport 535×579, computed `max-height` 353 px; evidence
+  `C:\src\plato-vs-field\evidence\0544-composer-capped-live.png`): empty box
+  79 px; 10 typed lines 215 px (7 added lines, no scrollbar, ring clear of
+  text); programmatic clear back to 79 px; a 100-line paste stops at 353 px
+  (17 lines visible; 1,968 px content), overflow true, deterministic 8 px
+  scrollbar lane, ring clear of the scrollbar and text clear of the ring. The
+  screenshot shows Lines 1–17 and the ring left of the scrollbar. Overlap
+  re-check on 0.5.44: the auto-hide Solution Explorer flyout opened over live
+  Plato 4 hid its browser within the tick (log 11:35:55 "browser hidden:
+  another panel is over the pane" and "browser child hidden (count 1)";
+  screenshot `0544-now5.png` shows the full Solution Explorer over a blank
+  pane) and showed it again when the flyout was dismissed by clicking
+  Developer PowerShell (log 11:36:38 "browser shown: another panel is no
+  longer over the pane" and "browser child shown (count 1)").
+- **Field observation — Visual Studio self-update (not a known defect).**
+  Visual Studio's pending self-update started when the IDE was closed for
+  installation and took about 15 minutes; the first launch after the update
+  took several minutes to load the restored solution, and Visual Studio's
+  extension-slowdown banner named Plato 0.5.44 ("stopped responding for 12
+  seconds"). Windows logged `AppHangTransient` entries for `devenv.exe`
+  18.13.12514.329 at 11:22 during that update/restart window only; no hang
+  events after that, the IDE was responsive, and the new occlusion timer runs
+  only once a live WebView2 is ready (restored empty panes do not start it).
+  Idle `devenv` CPU with the live pane was 0.141 s over 8 s. A warm restart
+  check to confirm the banner does not recur is optional and pending founder
+  agreement.
+- **Release state (2026-12-19; committed, not pushed, not published).**
+  `13174d8` is on local `main`; nothing is pushed or published, awaiting the
+  founder's go. VS Code 0.31.62 VSIX packaged on macOS and staged in
+  `plato-artifacts/`: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
+  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`.
+  Visual Studio 0.5.44 VSIX built on Windows 11: `Plato.Vs.0.5.44.vsix`,
+  34,131,404 bytes, SHA-256
+  `815a754de65169a5cf1474e30d8cdfbdc7561621ea7d9782f5a8960948b12268`,
+  manifest 0.5.44, embedded `Plato.Vs.dll` SHA-256
+  `5a1025f4118a846c8b1b1ed4209d345e464db052db74cc1b9560f54a90505290`, embedded
+  sidecar bundle SHA-256
+  `2ea0b99bbafcd38ca904d8000a53525ddaa21f0f7e790c12619c5f39d489fbcd`; installed
+  into the Visual Studio 2026 profile on the field box (hash matched) and into
+  Visual Studio 2022 by the same installer. Both artifacts are staged in
+  `/Users/ai/Desktop/plato-artifacts/` with hashes verified:
+  `Plato.Vs.0.5.44.vsix` (34,131,404 bytes, SHA-256
+  `815a754de65169a5cf1474e30d8cdfbdc7561621ea7d9782f5a8960948b12268`) and
+  `plato-0.31.62.vsix` (812,414 bytes, SHA-256
+  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`). Status:
+  local `main` at `13174d8`, not pushed and not published; awaiting the
+  founder's go.
