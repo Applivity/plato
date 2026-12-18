@@ -209,10 +209,10 @@ function packList(items: readonly string[], max: number): string {
 }
 
 /**
- * A bounded, single-line digest of unknown MCP arguments: short scalar values
- * are named, long strings are reduced to their length, and containers to their
- * size. It follows the same argument policy as the named tools — enough to find
- * or repeat the call, never a whole body.
+ * A bounded, single-line digest of unknown MCP arguments. An MCP server's
+ * argument schema is not known here, so no value is stored: keys are named,
+ * strings by length, and containers by size or shape. A short `token=abc` or
+ * `query=hello` would otherwise be persisted and re-sent as part of the log.
  */
 function mcpArgsDigest(args: Record<string, unknown>): string {
   const pieces: string[] = [];
@@ -220,10 +220,9 @@ function mcpArgsDigest(args: Record<string, unknown>): string {
     const v = args[key];
     if (v === undefined) continue;
     if (typeof v === 'string') {
-      const s = v.replace(/\s+/g, ' ').trim();
-      pieces.push(s.length <= 40 ? `${key}=${s}` : `${key}(${v.length} chars)`);
+      pieces.push(`${key}(${v.length} chars)`);
     } else if (typeof v === 'number' || typeof v === 'boolean') {
-      pieces.push(`${key}=${String(v)}`);
+      pieces.push(`${key}(${typeof v})`);
     } else if (Array.isArray(v)) {
       pieces.push(`${key}[${v.length}]`);
     } else if (v !== null && typeof v === 'object') {

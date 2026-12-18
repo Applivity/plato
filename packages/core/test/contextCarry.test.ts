@@ -306,10 +306,21 @@ describe('receipt coverage (digest + excerpt)', () => {
         limit: 5,
         body: 'z'.repeat(5_000),
       }),
-    ).toContain('query=hello limit=5 body(5000 chars)');
+    ).toBe('query(5 chars) limit(number) body(5000 chars)');
     expect(
       digestToolCall('mcp__server__search', { body: 'z'.repeat(5_000) }),
     ).not.toContain('zzzz');
+    // Unknown MCP schemas may carry secrets in short string or scalar fields.
+    const auth = digestToolCall('mcp__server__auth', {
+      token: 'abc123',
+      apiKey: 'sk-live-999',
+      pin: 1234,
+      query: 'hello',
+    });
+    expect(auth).toBe('token(6 chars) apiKey(11 chars) pin(number) query(5 chars)');
+    for (const secret of ['abc123', 'sk-live-999', '1234', 'hello']) {
+      expect(auth).not.toContain(secret);
+    }
   });
 
   it('keeps both ends of a long shell command and the background marker', () => {
