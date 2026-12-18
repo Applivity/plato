@@ -12031,7 +12031,8 @@ The Plato tool window now comes back after a Visual Studio restart. `3f11ec7`
 persistent and keeps its conversation across an IDE shutdown.
 It amends D49cs's `Transient = true` choice ("we create windows"; restore was
 out of that slice). Versions are Visual Studio 0.5.43 (bumped in `3f11ec7`),
-VS Code 0.31.61 and CLI 0.5.26; all unpublished.
+VS Code 0.31.61 and CLI 0.5.26; all published 2026-12-18 (npm, Open VSX and
+GitHub; the two Marketplaces remain the founder's manual uploads).
 
 - **Persistent tool windows; D49cs amended.** `[ProvideToolWindow]` no longer
   sets `Transient = true` (the attribute is persistent, with
@@ -12098,9 +12099,23 @@ VS Code 0.31.61 and CLI 0.5.26; all unpublished.
   Studio processes on the same project are last-writer-wins (no cross-process
   merge). There is no archive-resume fallback if the state is absent or
   corrupt. Visual Studio 2022 targeting remains.
-- **Release state (unpublished).** Visual Studio 0.5.43 (bumped in `3f11ec7`),
-  VS Code 0.31.61 and CLI 0.5.26. `3f11ec7` is local on `main`, not pushed;
-  nothing is published. Final artifacts: `Plato.Vs.0.5.43.vsix`, built from
+- **Release state (published 2026-12-18).** Visual Studio 0.5.43 (bumped in
+  `3f11ec7`), VS Code 0.31.61 and CLI 0.5.26; all published 2026-12-18 with the
+  public checks verified. `main` now has `3f11ec7` and `d46c133` on
+  `origin/main` (push `f7bea3f..d46c133`). npm `@applivity/plato` 0.5.26 is
+  `latest` (registry version endpoint 200; the local tarball matches the served
+  shasum `8fcaa8134b12210bd9b90ea387a0e2c8fb888371`, integrity
+  `sha512-nadWTahUWfQvcDw+DbPyx4fsASXsY7wJ72oL8z1+uT/GZcktDIiOIJrg3xxtse9xP2ClgtnXEmHAlqt7qXZOXw==`).
+  Open VSX `applivity.plato` 0.31.61 is latest (version endpoint 200; the
+  served VSIX was downloaded and its SHA-256 matches our artifact
+  `486fe72e…7b1b`). GitHub releases `cli-v0.5.26`, `vscode-v0.31.61` and
+  `vs-v0.5.43` were created at target `d46c133`; each asset was downloaded
+  back byte-identical, `vs-v0.5.43` is marked Latest, and previous releases
+  are marked superseded. The VS Code Marketplace and Visual Studio Marketplace
+  are **not** published by us: both upload files are staged for the founder in
+  `plato-artifacts/marketplace-2026-12-18/` (`plato-0.31.61.vsix`,
+  `Plato.Vs.0.5.43.vsix`, `README.txt`) and remain the founder's manual
+  uploads, still outstanding. Final artifacts: `Plato.Vs.0.5.43.vsix`, built from
   exact `3f11ec7` on the Windows 11 box and installed and smoke-verified on
   Visual Studio 2026, 34,128,949 bytes, SHA-256
   `144bd6e30095e9cc80c5de0e26a3e5f80a8eb5e2ed1254f5f8c5310357f623d8`,
