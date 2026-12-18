@@ -11936,7 +11936,7 @@ published (see the release state at the end).
   PID, no reload, no lost messages; bug 2 PASS in a 760×490 window / 346×307
   pane (document scrollHeight 307 == innerHeight, no outer or horizontal bar,
   composer at the bottom, `#log` scrolls; noted edge: a 247 px pane clips the
-  Send button); memory: visible WebView2 108.7 MB + sidecar 8.4 MB, hidden
+  Send button — fixed in D49hm); memory: visible WebView2 108.7 MB + sidecar 8.4 MB, hidden
   ~2 min WebView2 21.2 MB + sidecar 5.6 MB, two windows WebView2 157.9 MB +
   sidecars 48.9 MB; idle CPU ~0–0.047 s per 5 s; bugs 5 and 6 status verified
   live; bug 4 ring restore verified live (4%, 4.6k/128k, last 100). Evidence
@@ -11955,7 +11955,68 @@ published (see the release state at the end).
   `applivity-plato-0.5.26.tgz`, 966,746 bytes, SHA-256
   `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`. The VS
   Code 0.31.61 VSIX and the CLI 0.5.26 tarball are built and staged, not
-  published.
+  published. **Rebuilt for D49hm:** the VS Code 0.31.61 VSIX was rebuilt with
+  D49hm (`plato-0.31.61.vsix`, 812,072 bytes, SHA-256
+  `b2f438b45180df476ae7cf8fa8f35e1416e463b9f06590c6864d6ceb052c662c`), and the
+  Visual Studio 0.5.42 VSIX was rebuilt from the same shared output
+  (`Plato.Vs.0.5.42.vsix`, 34,124,814 bytes, SHA-256
+  `76e9340e45262a58cbe68b8c5048a05ded4ff0d78faf6453b389c177371d946d`); the
+  CLI 0.5.26 tarball is unchanged. The figures above are the D49hl build.
 - **Product-surface docs swept.** The root README, the three package READMEs,
   `docs/ARCHITECTURE.md`, `docs/BLUEPRINT.md` and `docs/SUBSCRIPTIONS.md`
   carry no wording that the six fixes make false; no change was needed there.
+
+**D49hm — composer and Send button stay visible in very short chat panes (VS Code 0.31.61, Visual Studio 0.5.42, 2026-12-18).**
+
+The founder asked to fix the 247 px clipping edge left by D49hl: at a pane
+346 px wide and 247 px tall the Send button was clipped. `a009082` ("D49hm:
+keep the composer and Send button visible in very short panes") adds a compact
+layout to the shared webview; versions stay 0.31.61 / 0.5.42 / 0.5.26 because
+that round is unpublished.
+
+- **Compact layout at 300 px or less.** `@media (max-height: 300px)`: the
+  header, statusbar and footer reduce their padding; the composer `#q` becomes
+  a one-line 36 px box (52 px while the park hint shows) that scrolls its own
+  text; the context ring is repositioned; and the toolbar rows tighten.
+- **Below 260 px.** `@media (max-height: 260px)` hides the header's status
+  row (`header .hstatus`, the title and orchestration chip) so the transcript
+  keeps room.
+- **Controls keep their heights.** Send/Stop/Pause stay 28 px, the mode
+  control 25 px, and icon controls 24 px; the layout above 300 px is
+  unchanged.
+- **Version alignment.** `EDITOR_VERSION` in `packages/vscode/src/skills.ts`
+  is aligned from 0.31.60 to 0.31.61 (the package version was bumped in
+  D49hl; the package-identity test requires equality).
+- **Verification.** Root `tsc -b` exit 0; VS Code package 51/51; all 42 render
+  suites pass. New `scripts/render/scroll.mjs` assertions at 346×247, 760×247
+  and 300×220 (idle and busy/statusbar): all composer controls are in the
+  viewport and hit-testable at the click centre, there is no outer or
+  horizontal scroll, `#log` still scrolls, and hit heights are preserved;
+  normal 760×520 metrics are unchanged; the boundary is checked (300 compact,
+  301 normal). Live Visual Studio 2026 short-pane results on the rebuilt
+  bundle: at 346×247 and 300×220 the outer document equals the viewport
+  (247 == 247, 220 == 220), overflow hidden, scrollY 0; the composer `#q` is
+  330×36 in view, the footer bottom equals the viewport and Send is fully in
+  view; during a run at 300×220 Pause (76×28) and Stop (70×28) are fully in
+  view and real mouse clicks paused and stopped the run; `#log` still scrolls;
+  the `hstatus` row is hidden; normal 346×307 and 346×607 are unchanged (no
+  compact media, header 73 px, `#q` 79 px, Send fully in view). A D49hl sanity
+  re-check on the new bundle passed: tab switch and hide/return log
+  TabDeactivated/WinHidden → hidden, suspended, draft and scroll preserved,
+  return focus restored to `#q` with real OS keys appending; settings scroll
+  retained 300; no rebuild or navigation. Evidence:
+  `C:\src\plato-vs-field\evidence\live-0542\d49hm-*` (screenshots, metrics and
+  `host-d49hm-short-pane-sanity.log`).
+- **Artifacts and release state (not published).** The VS Code 0.31.61 VSIX
+  was rebuilt with D49hm: `plato-0.31.61.vsix`, 812,072 bytes, SHA-256
+  `b2f438b45180df476ae7cf8fa8f35e1416e463b9f06590c6864d6ceb052c662c` (the
+  D49hl build was 811,947 bytes, `fe7d38cf…`). The CLI 0.5.26 tarball is
+  unchanged: `applivity-plato-0.5.26.tgz`, 966,746 bytes, SHA-256
+  `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`. The
+  Visual Studio 0.5.42 VSIX was rebuilt from the same shared output
+  (`webview.js` `39c9b8e0…`): `Plato.Vs.0.5.42.vsix`, 34,124,814 bytes,
+  SHA-256 `76e9340e45262a58cbe68b8c5048a05ded4ff0d78faf6453b389c177371d946d`,
+  manifest 0.5.42, embedded sidecar `plato-host.cjs` SHA-256
+  `cad08da2359d79ab8956bf034df29736d0bc61039dcebdc29d0b0ac9a6202de6`, embedded
+  `Plato.Vs.dll` unchanged `847ae0f7…`; it is installed on the field box.
+  Nothing is pushed or published; `a009082` is local on `main`.
