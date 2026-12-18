@@ -20,15 +20,35 @@ plan and the definition of done.
 The plan above ends at M5. A capability added after it: **Visual Studio can
 show several Plato windows at once**, each with its own sidecar process and its
 own live state, sharing one History that is merged under a lock. It is
-multi-instance tool windows (`MultiInstances`, `Transient`), a New Window
-command, ids issued by the package, one WebView2 environment, and focus-based
-command routing. Field-verified on 2026 and 2022; the evidence is
-`C:\src\plato-vs-field\evidence\multi-window\`. Not verified: restoring
-windows across an IDE restart, which is out of the slice. The shared shell
-carries the peer list and the incoming-message shape for session messaging, and
-since 0.2.0 the send feature is wired into this host: a Visual Studio window can
-message another session and receive a reply. It was field-verified on Visual
-Studio 2026 and 2022.
+multi-instance tool windows (`MultiInstances`; `Transient` at the time, removed
+in D49hn), a New Window command, ids issued by the package, one WebView2
+environment, and focus-based command routing. Field-verified on 2026 and 2022;
+the evidence is `C:\src\plato-vs-field\evidence\multi-window\`. Restoring
+windows across an IDE restart was out of the D49cs slice; it is done in D49hn
+(below). The shared shell carries the peer list and the incoming-message shape
+for session messaging, and since 0.2.0 the send feature is wired into this
+host: a Visual Studio window can message another session and receive a reply.
+It was field-verified on Visual Studio 2026 and 2022.
+
+## After the slice: windows restore across a restart (2026-12-18, D49hn)
+
+The tool window is no longer `Transient`: `[ProvideToolWindow]` is persistent
+with `MultiInstances = true`, so Visual Studio saves and restores the frames
+with their dock layout, auto-hide/background-tab state and conversation, and an
+explicit X close removes the frame from the layout. A per-project mapping in
+`%APPDATA%\Plato\workspace-state\<projectKey>-windows.json` maps the Visual
+Studio frame instance number to the window's `StateId` and caption `Number`, so
+restored frames keep their conversations and ids are still never reused. An
+IDE shutdown preserves the tab keys (`keepState`); an explicit close archives
+and clears them. **Live-verified on Visual Studio 2026 (Windows 11) with a stub
+model** (front, auto-hidden and background restore; two windows; lazy ids;
+explicit close; no-solution startup); evidence
+`C:\src\plato-vs-field\evidence\live-0542\restore\`. **Not restored:** drafts,
+pending cards, the queue, in-memory grants and hook consents. Background and
+auto-hidden frames construct lazily when selected. Floating geometry and Visual
+Studio 2022 restore were not separately live-tested. The decision record is
+D49hn in [`docs/DECISIONS.md`](../../docs/DECISIONS.md); shipped in Visual
+Studio 0.5.43 (unpublished at the time of writing).
 
 ## Read this first
 

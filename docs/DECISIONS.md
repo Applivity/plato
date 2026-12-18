@@ -7627,7 +7627,10 @@ passed to `FindToolWindow`), and both supported hosts load our 17.14 SDK package
   on the previous code by losing exactly that chat. The merge may hold one entry
   over the 30 cap until the next archive trims it; that is recorded, not fixed.
 - **Ids are ours, and never reused.** `Transient` because we create the windows;
-  a reused frame id would inherit a closed window's live log.
+  a reused frame id would inherit a closed window's live log. (D49hn later
+  amended the `Transient` part: Visual Studio now saves and restores the frames,
+  and a per-project mapping from the frame instance number to our own `StateId`
+  keeps ids from being reused.)
 - **Commands follow focus**, not creation: the pane reports activation and the
   package moves it to the front, so New Chat acts on the window in front of the
   user.
@@ -12020,3 +12023,99 @@ that round is unpublished.
   `cad08da2359d79ab8956bf034df29736d0bc61039dcebdc29d0b0ac9a6202de6`, embedded
   `Plato.Vs.dll` unchanged `847ae0f7…`; it is installed on the field box.
   Nothing is pushed or published; `a009082` is local on `main`.
+
+**D49hn — Visual Studio restores its Plato tool windows across a restart (Visual Studio 0.5.43; VS Code 0.31.61 and CLI 0.5.26 unchanged; 2026-12-18).**
+
+The Plato tool window now comes back after a Visual Studio restart. `3f11ec7`
+("D49hn: restore Visual Studio tool windows across restart") makes the window
+persistent and keeps its conversation across an IDE shutdown.
+It amends D49cs's `Transient = true` choice ("we create windows"; restore was
+out of that slice). Versions are Visual Studio 0.5.43 (bumped in `3f11ec7`),
+VS Code 0.31.61 and CLI 0.5.26; all unpublished.
+
+- **Persistent tool windows; D49cs amended.** `[ProvideToolWindow]` no longer
+  sets `Transient = true` (the attribute is persistent, with
+  `MultiInstances = true`), so Visual Studio itself saves and restores frames
+  with their dock layout, auto-hide and background-tab state, and an explicit X
+  close removes the frame from the Visual Studio layout. D49cs's "ids are ours,
+  and never reused" rule still holds through the per-project mapping below.
+- **Per-project window identity.** A mapping file
+  `%APPDATA%\Plato\workspace-state\<projectKey>-windows.json` maps the Visual
+  Studio frame instance number (`VSFPROPID_MultiInstanceToolNum`) to the
+  window's `StateId` and caption `Number`. `GetAsyncToolWindowFactory` and
+  `InitializeToolWindowAsync` give the package the real instance id before
+  construction; restored frames reuse their saved `StateId` and `Number`; new
+  windows still get fresh `StateId`s; an explicit close removes the mapping;
+  writes are atomic (temp file plus replace). Pending slots are keyed by
+  instance id, so overlapping initialization cannot give two frames one
+  `StateId`. A restored frame with no saved conversation waits for an explicit
+  Open Chat (no blank chat, no startup modal); there is no archive-resume
+  fallback.
+- **Conversation preserved across IDE shutdown (`keepState`).** C#
+  `PlatoToolWindow.Dispose` uses
+  `VsShellUtilities.ShutdownToken.IsCancellationRequested` to tell IDE shutdown
+  from an explicit X close. `SidecarHost.StopAsync(bool keepState)` sends
+  `panel.close { keepState }`: an explicit close passes false and archives and
+  clears the tab keys; shutdown passes true. In the shared host `main.ts`,
+  `panel.close` defaults to false, while `shutdown()`, stdin close and SIGTERM
+  preserve (`disposeAsync(true)`). The Visual Studio shim's
+  `disposeAsync(keepState = false)` delivers `{ keepState }` to dispose
+  listeners. The shared extension's `ChatSurface.onDispose` receives the
+  option and, when `keepState` is true, still awaits `host.dispose()` (cancel or
+  await the run, archive, write the linked chat id) but skips the `TAB_INDEX`
+  and per-tab workspace-state clears. VS Code behavior is unchanged (its
+  `onDidDispose` passes no argument).
+- **Supporting repairs.** Restored auto-open checks disposal in the webview and
+  sidecar start paths so closing a pane mid-start cannot orphan a sidecar;
+  automatic-open failures and empty-root opens log and show a status-bar
+  message instead of modal dialogs; `BindWindow` moves a null-root or
+  root-changed window's mapping to the known root; mapping read failures no
+  longer poison the cache; the shared extension adopts a linked History row's
+  title when a restored tab has an empty title, and a title-only rename updates
+  its History row in place.
+- **Verification.** Root `tsc -b` exit 0; VS Code package 52/52 (new
+  keep-state-dispose test); Visual Studio host suite passes including the new
+  restore/keepState host test; MSBuild `BUILD_OK` on Windows 11. Final sidecar
+  bundle SHA-256
+  `a268862adf669d4d2f26de57f2d77857ca9b71abdb8de602ea89a777af309446`; final
+  DLL SHA-256
+  `d11ce5ba15774294bf24007cccae7d87c4ff753096da5ed360cfc5288bb59fc7`. Live on
+  Windows 11 Visual Studio 2026 with a stub model and `Demo.sln` (evidence
+  `C:\src\plato-vs-field\evidence\live-0542\restore\`): visible front-tab
+  restore with conversation; auto-hidden restore and conversation on click;
+  background-tab restore and conversation on selection; two windows with
+  distinct conversations; lazy restored ids not reused by New Window; explicit
+  X close removed the mapping and state and did not restore; a stale mapping
+  for an unconstructed, middle-click-closed lazy tab leaves an id gap only;
+  no-solution startup restores no frame and shows no dialog. Package-`Dispose`-
+  first ordering was covered by code and tests, not observed live (pane-first
+  was observed).
+- **Limits and risks.** Drafts, pending cards, the queue and in-memory grants
+  and hook consents are not restored; only the persisted conversation, title,
+  mode, context and chat link are. Background and auto-hidden frames construct
+  lazily when selected. Floating window geometry and Visual Studio 2022 restore
+  were not separately live-tested. Concurrent mapping writes from two Visual
+  Studio processes on the same project are last-writer-wins (no cross-process
+  merge). There is no archive-resume fallback if the state is absent or
+  corrupt. Visual Studio 2022 targeting remains.
+- **Release state (unpublished).** Visual Studio 0.5.43 (bumped in `3f11ec7`),
+  VS Code 0.31.61 and CLI 0.5.26. `3f11ec7` is local on `main`, not pushed;
+  nothing is published. Final artifacts: `Plato.Vs.0.5.43.vsix`, built from
+  exact `3f11ec7` on the Windows 11 box and installed and smoke-verified on
+  Visual Studio 2026, 34,128,949 bytes, SHA-256
+  `144bd6e30095e9cc80c5de0e26a3e5f80a8eb5e2ed1254f5f8c5310357f623d8`,
+  manifest and ProductInfo 0.5.43, embedded `Plato.Vs.dll` SHA-256
+  `d11ce5ba15774294bf24007cccae7d87c4ff753096da5ed360cfc5288bb59fc7`, embedded
+  sidecar bundle SHA-256
+  `a268862adf669d4d2f26de57f2d77857ca9b71abdb8de602ea89a777af309446`; installed
+  hashes matched. Final smoke on `Demo.sln` with a stub model confirmed a clean
+  IDE restart restored Plato 1 and the same conversation, and an explicit X
+  close cleared the saved state and mapping and it did not return (evidence
+  `C:\src\plato-vs-field\evidence\live-0542\restore\final-0543-*`, screenshots
+  `final-0543-restored.png` and `final-0543-xclosed-restart.png`); Visual
+  Studio 2022 restore was not attempted. Rebuilt VS Code 0.31.61 VSIX from the
+  final code tree: `plato-0.31.61.vsix`, 812,157 bytes, SHA-256
+  `486fe72eb838ce912b620f525f6fbb15d7c77003fb8d996272496d42792d7b1b`. CLI
+  0.5.26 tarball unchanged: `applivity-plato-0.5.26.tgz`, 966,746 bytes,
+  SHA-256
+  `3727bc64cd5dc5a863aacbdaa51e42fa7a1b0b82de8c6b0c8f4b622abbd4c9d3`.
