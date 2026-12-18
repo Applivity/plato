@@ -69,31 +69,46 @@ export function approvalHeading(tool: string, args: Record<string, unknown>): st
 }
 
 /**
- * The session button: the same action as the heading, widened to the session.
+ * The action phrase shared by the session button and the record of a call a
+ * session approval already covers, e.g. `every edit`. Keeping one source is
+ * what stops the two sentences from naming the same permission differently.
  *
  * A host-scoped approval must name the host, because it covers that host and no
  * other — the D49p rule. A tool with no host gets the action's own noun, so the
- * button never reads "allow all requests to write_file this session".
+ * phrase never reads "every request to write_file".
  */
-export function approvalAllowAll(tool: string, host?: string): string {
+function allowedAction(tool: string, host?: string): string {
   if (typeof host === 'string' && host.length > 0) {
-    return `Allow every request to ${host} this session`;
+    return `every request to ${host}`;
   }
   switch (tool) {
     case 'write_file':
     case 'apply_diff':
     case 'apply_patch':
-      return 'Allow every edit this session';
+      return 'every edit';
     case 'shell':
     case 'kill_shell':
-      return 'Allow every command this session';
+      return 'every command';
     case 'web_fetch':
-      return 'Allow every fetch this session';
+      return 'every fetch';
     default:
-      return tool.startsWith('mcp_')
-        ? 'Allow every use of this tool this session'
-        : 'Allow every request this session';
+      return tool.startsWith('mcp_') ? 'every use of this tool' : 'every request';
   }
+}
+
+/**
+ * The session button: the same action as the heading, widened to the session.
+ */
+export function approvalAllowAll(tool: string, host?: string): string {
+  return `Allow ${allowedAction(tool, host)} this session`;
+}
+
+/**
+ * What the card says instead of asking when an earlier session approval already
+ * covers this call. It names the permission that was given, never the tool.
+ */
+export function approvalAllowedEarlier(tool: string, host?: string): string {
+  return `You allowed ${allowedAction(tool, host)} this session, so Plato did not ask.`;
 }
 
 /**

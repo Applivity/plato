@@ -276,6 +276,24 @@ await assert.rejects(
   (error) => error instanceof host.LanguageModelError && error.code === 'Blocked',
 );
 
+// The C# bridge's idle deadline answers Failure with a plain-English error;
+// the shim must surface that sentence as the turn's error.
+const idleMessage =
+  'GitHub Copilot in Visual Studio did not answer within 10 minutes. Plato cancelled the request; send again to retry.';
+responder = async (method) => {
+  if (method === 'copilot.send') {
+    return { status: 'Failure', parts: [], error: idleMessage };
+  }
+  return {};
+};
+await assert.rejects(
+  () => models[0].sendRequest([host.LanguageModelChatMessage.User('hi')], undefined, abortSource.token),
+  (error) =>
+    error instanceof Error &&
+    !(error instanceof host.LanguageModelError) &&
+    error.message === idleMessage,
+);
+
 // ---- cancellation sends copilot.cancel and surfaces AbortError ----------
 let releaseSend;
 const pendingSend = new Promise((resolve) => {

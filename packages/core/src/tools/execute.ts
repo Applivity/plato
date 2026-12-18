@@ -855,6 +855,8 @@ async function shellTool(
         cwd: root,
         timeout: ctx.shellTimeoutMs ?? 120_000,
         maxBuffer: 1_000_000,
+        // Stop interrupts a running command instead of waiting for it to exit.
+        ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
         ...(invocation.windowsHide === true ? { windowsHide: true } : {}),
         ...(invocation.windowsVerbatimArguments === true
           ? { windowsVerbatimArguments: true }

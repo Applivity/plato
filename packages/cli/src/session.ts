@@ -2336,8 +2336,9 @@ export class Session {
   private async askOutsidePath(
     card: OutsidePathCard,
   ): Promise<'once' | 'session' | 'deny'> {
+    // The session answer covers every later outside path, read or write; the
+    // card already said so, and later calls are allowed without a repeat notice.
     if (this.outsideAllowed) {
-      this.append('notice', 'Plato did not ask — you allowed outside paths for this session.');
       return 'session';
     }
     // Core owns the labels and the hints; the number is the host's own key.

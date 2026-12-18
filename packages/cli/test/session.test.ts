@@ -2335,13 +2335,14 @@ describe('conversation parity in the terminal', () => {
     expect(readFileSync(two, 'utf8')).toBe('written-outside-body');
     const sent = JSON.stringify(requests.at(-1));
     expect(sent).toContain('first-outside-body');
+    // The session grant is stated on the card, not repeated on later calls.
     expect(
-      active.getSnapshot().rows.some((row) =>
-        row.text.includes(
-          'Plato did not ask — you allowed outside paths for this session.',
-        ),
+      active.getSnapshot().rows.some(
+        (row) =>
+          row.text.includes('Plato did not ask') ||
+          row.text.includes('you allowed outside paths'),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('names every path in a call that leaves the project', async () => {

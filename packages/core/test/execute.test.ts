@@ -961,6 +961,50 @@ describe('ignored paths are visible by default and labelled', () => {
   });
 });
 
+describe('the foreground shell honours the run signal', () => {
+  it('stops a running command when the signal aborts', async () => {
+    const root = tempRoot();
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 100);
+    const t0 = Date.now();
+    const r = await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING },
+      { signal: ctrl.signal },
+    );
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(r.ok).toBe(false);
+    // A user stop must not be reported as the command timing out.
+    expect(r.timeout).toBeUndefined();
+  });
+
+  it('bash_output returns promptly when the signal is already aborted', async () => {
+    const root = tempRoot();
+    const m = new ShellManager();
+    const ctx = { shells: m };
+    await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING, run_in_background: true },
+      ctx,
+    );
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const t0 = Date.now();
+    const r = await executeTool(
+      root,
+      'bash_output',
+      { id: 1, wait_ms: 20_000 },
+      { shells: m, signal: ctrl.signal },
+    );
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('running');
+    await m.killAll();
+  });
+});
+
 describe('the shell timeout flag (D49gd)', () => {
   it('marks a killed command with timeout:true and no output as a failed outcome', async () => {
     const root = tempRoot();

@@ -5,13 +5,22 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { Message, MessageParam, ContentBlockParam, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages';
-import { toProviderError } from './errors.js';
+import { ProviderError, toProviderError } from './errors.js';
 import type {
   CanonicalContent,
   ChatProvider,
   TurnRequest,
   TurnResponse,
 } from './types.js';
+
+/** How long a streaming turn may be silent before Plato gives up on it. */
+const STREAM_IDLE_MS = 120_000;
+
+/** Overridable so a test does not wait in real time. */
+export interface AnthropicNativeTimeouts {
+  /** Max silence, in ms, before a streaming turn is abandoned. */
+  streamIdleMs?: number;
+}
 
 function stripPrefix(ref: string): string {
   const i = ref.indexOf(':');
@@ -85,11 +94,18 @@ export class AnthropicNativeProvider implements ChatProvider {
    * A connection may still name its own base URL; that is configuration the user
    * can see. What is gone is the invisible third source.
    */
-  constructor(apiKey: string, baseUrl?: string) {
+  constructor(
+    apiKey: string,
+    baseUrl?: string,
+    private readonly timeouts: AnthropicNativeTimeouts = {},
+  ) {
     this.client = new Anthropic({
       apiKey,
       baseURL: baseUrl ?? 'https://api.anthropic.com',
       authToken: null,
+      // Core's withRetry is the single retry authority. SDK retries would
+      // multiply the loop's attempts and hide the waits the UI announces.
+      maxRetries: 0,
     });
   }
 
@@ -191,6 +207,7 @@ export class AnthropicNativeProvider implements ChatProvider {
     const options = { signal: req.signal };
 
     let res: Message;
+    let stalled = false;
     try {
       if (req.onDelta) {
         // D49j: stream when someone is watching the answer being written.
@@ -198,12 +215,44 @@ export class AnthropicNativeProvider implements ChatProvider {
         // is what keeps a mid-stream failure a normal rejection instead of an
         // unhandled one, and it aborts through the same `signal` as `create`.
         const stream = this.client.messages.stream(params, options);
+        const idleMs = this.timeouts.streamIdleMs ?? STREAM_IDLE_MS;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const clearWatchdog = (): void => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
+        // Reset only on parsed stream progress, never on a bare comment.
+        const bump = (): void => {
+          clearWatchdog();
+          timer = setTimeout(() => {
+            stalled = true;
+            stream.abort();
+          }, idleMs);
+        };
         stream.on('text', req.onDelta);
-        res = await stream.finalMessage();
+        stream.on('streamEvent', bump);
+        bump();
+        try {
+          res = await stream.finalMessage();
+        } finally {
+          clearWatchdog();
+        }
       } else {
         res = await this.client.messages.create(params, options);
       }
     } catch (e) {
+      if (stalled) {
+        const idle = this.timeouts.streamIdleMs ?? STREAM_IDLE_MS;
+        const waited =
+          idle >= 1000 ? `${Math.round(idle / 1000)}s` : `${idle}ms`;
+        throw new ProviderError(
+          null,
+          `the stream stalled with no data for ${waited}`,
+          'anthropic',
+        );
+      }
       // D49d: previously this file had NO error handling — the SDK's error
       // escaped raw and the shell replaced it with a fixed sentence. The SDK
       // puts the HTTP status on the error object; keep it.

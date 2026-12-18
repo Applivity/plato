@@ -238,6 +238,7 @@ export class ShellManager {
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (!m.running) return Promise.resolve(true);
+    if (signal?.aborted) return Promise.resolve(false);
     return new Promise((resolve) => {
       let done = false;
       const finish = (exited: boolean): void => {

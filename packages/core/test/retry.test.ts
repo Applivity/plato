@@ -186,6 +186,33 @@ describe('withRetry', () => {
     expect(calls).toBe(1);
   });
 
+  it('wakes from the backoff wait and stops when cancelled', async () => {
+    const ac = new AbortController();
+    let calls = 0;
+    setTimeout(() => ac.abort(), 20);
+    const t0 = Date.now();
+    await expect(
+      withRetry(
+        async () => {
+          calls += 1;
+          throw http(429, 20_000); // far longer than the test allows
+        },
+        {
+          signal: ac.signal,
+          random: () => 1,
+          policy: {
+            attempts: 3,
+            baseDelayMs: 20_000,
+            maxDelayMs: 20_000,
+            maxElapsedMs: 90_000,
+          },
+        },
+      ),
+    ).rejects.toThrow(/429/);
+    expect(calls).toBe(1);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
+
   it('reports each retry so the UI can explain the wait', async () => {
     const { sleep } = recorder();
     const seen: { attempt: number; reason: string }[] = [];

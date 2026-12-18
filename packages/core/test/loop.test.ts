@@ -544,15 +544,14 @@ describe('runAgentLoop truncation handling', () => {
 });
 
 describe('runAgentLoop context + compaction (D37)', () => {
-  it('emits a context event before every turn', async () => {
-    // One-turn run: the assistant returns plain text and the loop
-    // completes. We just verify a `context` event fires before the
-    // model call and carries the right shape.
+  it('emits a context event before every turn and one after the loop exits', async () => {
+    // One-turn run: one `context` before the model call and one final event
+    // after the loop exits, so the ring reflects the committed answer.
     const p: ChatProvider = {
       id: 'anthropic',
       async completeTurn(): Promise<TurnResponse> {
         return {
-          content: [{ type: 'text', text: 'ok' }],
+          content: [{ type: 'text', text: 'a final answer long enough to count' }],
           usage: { inputTokens: 5, outputTokens: 2 },
           stopReason: 'stop',
         };
@@ -572,7 +571,7 @@ describe('runAgentLoop context + compaction (D37)', () => {
       }
     });
     await runAgentLoop({ ...BASE, provider: p, bus });
-    expect(events.length).toBe(1);
+    expect(events.length).toBe(2);
     expect(events[0]?.turn).toBe(1);
     expect(events[0]?.total).toBeGreaterThan(0);
     // D49bf: nothing advertised a window, and the shipped catalog no longer
@@ -580,6 +579,48 @@ describe('runAgentLoop context + compaction (D37)', () => {
     // rather than printing an assumption as a fact.
     expect(events[0]?.maxContext).toBeNull();
     expect(events[0]?.lastInputTokens).toBeUndefined();
+    // The final event carries the committed answer and the real usage count.
+    expect(events[1]?.turn).toBe(1);
+    expect(events[1]?.total).toBeGreaterThan(events[0]!.total);
+    expect(events[1]?.maxContext).toBeNull();
+    expect(events[1]?.lastInputTokens).toBe(5);
+  });
+
+  it('carries priorInputTokens on turn 1, then real usage replaces it', async () => {
+    let calls = 0;
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(): Promise<TurnResponse> {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            content: [
+              { type: 'tool_use', id: 't1', name: 'read_file', input: { path: 'a.ts' } },
+            ],
+            usage: { inputTokens: 5, outputTokens: 2 },
+            stopReason: 'tool_use',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'done' }],
+          usage: { inputTokens: 9, outputTokens: 3 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const bus = new AgentBus();
+    const seen: { turn: number; lastInputTokens?: number }[] = [];
+    bus.on((e) => {
+      if (e.type === 'context') {
+        seen.push({ turn: e.turn, lastInputTokens: e.lastInputTokens });
+      }
+    });
+    await runAgentLoop({ ...BASE, provider: p, bus, priorInputTokens: 1234 });
+    // Turn 1 pre-flight carries the previous run's count; turn 2 pre-flight
+    // and the final event carry real usage from the turns in this run.
+    expect(seen[0]).toEqual({ turn: 1, lastInputTokens: 1234 });
+    expect(seen[1]).toEqual({ turn: 2, lastInputTokens: 5 });
+    expect(seen[seen.length - 1]).toEqual({ turn: 2, lastInputTokens: 9 });
   });
 
   it('carries the CONNECTION\'s window to the event, its only source (D49bf)', async () => {
@@ -604,7 +645,7 @@ describe('runAgentLoop context + compaction (D37)', () => {
       bus,
       advertised: { context: 131_072 },
     });
-    expect(seen).toEqual([131_072]);
+    expect(seen).toEqual([131_072, 131_072]);
   });
 
   it('auto-compacts when the estimate crosses the threshold', async () => {
@@ -726,8 +767,9 @@ describe('runAgentLoop context + compaction (D37)', () => {
     expect(notices.join(' ')).toMatch(/no summary/);
     expect(compactedSeen).toBe(false);
     // A successful compaction re-emits `context` with the smaller total; a
-    // declined one re-emits nothing, so the single pre-turn event stands.
-    expect(contextEvents).toBe(1);
+    // declined one re-emits nothing, so the pre-turn event plus the final
+    // event after the loop exits stand.
+    expect(contextEvents).toBe(2);
   });
 
   /**
@@ -823,6 +865,53 @@ describe('runAgentLoop context + compaction (D37)', () => {
     });
     expect(summariseCalls).toBe(1);
     expect(mode).toBe('manual');
+  });
+
+  it('the final context event reflects post-compaction state', async () => {
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req) {
+        if (req.system.startsWith('You are a context compactor')) {
+          return {
+            content: [{ type: 'text', text: 'short summary' }],
+            usage: { inputTokens: 5, outputTokens: 2 },
+            stopReason: 'stop',
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const totals: number[] = [];
+    let compactedAfter = 0;
+    bus.on((e) => {
+      if (e.type === 'context') totals.push(e.total);
+      if (e.type === 'context-compacted') compactedAfter = e.afterTokens;
+    });
+    controller.requestCompact();
+    await runAgentLoop({
+      ...BASE,
+      provider: p,
+      bus,
+      controller,
+      compact: { mode: 'manual' },
+      history: [
+        { role: 'user', text: 'a'.repeat(4_000) },
+        { role: 'assistant', text: 'b'.repeat(4_000) },
+        { role: 'user', text: 'do it' },
+      ],
+    });
+    // Pre-turn estimate, re-emitted post-compaction estimate, then the final
+    // event after the loop exits.
+    expect(totals).toHaveLength(3);
+    expect(totals[1]).toBe(compactedAfter);
+    expect(totals[2]).toBeGreaterThanOrEqual(compactedAfter);
+    expect(totals[2]).toBeLessThan(totals[0]!);
   });
 
   it('manual mode never auto-triggers even when the estimate is high', async () => {

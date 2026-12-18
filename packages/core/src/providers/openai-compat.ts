@@ -23,11 +23,11 @@ type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
  * The turn call had no read timeout: a server that accepted the connection and
  * then stopped talking held the run open until the user pressed Cancel, and the
  * retry policy could not help, because a stalled socket never throws. The clock
- * is reset by every chunk RECEIVED, never by a particular field — a model that
- * streams reasoning fragments this adapter does not read still proves the
- * connection is alive, and a keepalive that reset the clock without carrying
- * progress would defeat the guard. Silence for this long means the socket is
- * dead, not slow.
+ * is reset only by PARSED progress — a model chunk carrying a choice or usage,
+ * including reasoning fragments this adapter does not read. SSE comments and
+ * other keep-alive frames do not reset it, because a keepalive that reset the
+ * clock without carrying progress would defeat the guard. Silence for this
+ * long means the socket is dead, not slow.
  */
 const STREAM_IDLE_MS = 120_000;
 
@@ -145,7 +145,6 @@ async function consumeSse(
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      bump();
       // `{stream: true}` keeps a multi-byte character split across chunk
       // boundaries whole; a `data:` line split across reads is handled by
       // holding the unterminated tail in `buf`.
@@ -169,6 +168,11 @@ async function consumeSse(
           chunk = JSON.parse(payload) as ChatCompletionsResponse;
         } catch {
           continue; // a keep-alive that is not JSON; ignore it
+        }
+        // Only parsed model progress resets the idle clock. Comments and
+        // keep-alives without a choice or usage do not prove the stream lives.
+        if (chunk.choices?.[0] !== undefined || chunk.usage !== undefined) {
+          bump();
         }
         const choice = chunk.choices?.[0];
         const delta = choice?.delta;

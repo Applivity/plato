@@ -629,6 +629,12 @@ export interface LoopOptions {
   price?: ModelPrice;
   /** Composite model ref, e.g. 'anthropic:claude-sonnet-4-5'. */
   model: string;
+  /**
+   * The provider-reported input tokens from the previous run, when the host
+   * carries over a chat. Initialises the context ring's authoritative count so
+   * turn 1 shows it; after turn 1, real usage replaces it.
+   */
+  priorInputTokens?: number;
   /** Extra system text appended for this run (D31: team coder role). */
   role?: string;
   /**
@@ -1006,8 +1012,9 @@ async function runLoop(
   // call reads the latest value.
   let currentSystem = workerRole.system;
   // D37: the provider's authoritative inputTokens from the previous
-  // turn. Used as a secondary line in the context tooltip.
-  let lastInputTokens: number | undefined;
+  // turn. Used as a secondary line in the context tooltip. A resumed chat
+  // hands in the previous run's last count so turn 1 already shows it.
+  let lastInputTokens: number | undefined = opts.priorInputTokens;
   // D49cq: a run may message other sessions at most this many times. The depth
   // rule stops A→B→C; this stops A→B, A→B, A→B from becoming a spam loop.
   let sessionSends = 0;
@@ -1747,6 +1754,9 @@ async function runLoop(
     mode: opts.getMode(),
   });
 
+  const maxCtx = resolveMaxContext(opts.advertised?.context);
+  // Latest tool set offered to the model; kept for the final context event.
+  let offeredTools = allTools;
   // D49ab: no turn bound. The loop ends when the model stops calling tools —
   // see the note in modes.ts for why the count was removed and what it cost.
   let turn = 1;
@@ -1799,7 +1809,7 @@ async function runLoop(
     // tools. The list is built once (allTools); each request filters it, so a
     // disallowed tool is gone from the model's next request and a direct call
     // is also refused at the gate below.
-    const offeredTools = opts.skills?.filterOffered(allTools) ?? allTools;
+    offeredTools = opts.skills?.filterOffered(allTools) ?? allTools;
     bus.emit({ type: 'turn-started', runId, turn });
 
     // D37: emit the live context estimate before this turn goes out so
@@ -1808,7 +1818,6 @@ async function runLoop(
     // shipped catalog used to supply a window for known names; it is gone, so a
     // model the connection said nothing about leaves this null and the trip
     // below assumes DEFAULT_CONTEXT_WINDOW.
-    const maxCtx = resolveMaxContext(opts.advertised?.context);
     const breakDown = promptBreakdown(currentSystem, messages, offeredTools);
     bus.emit({
       type: 'context',
@@ -2273,6 +2282,23 @@ async function runLoop(
     finalText += '\n' + capNote;
     bus.emit({ type: 'text', runId, text: '\n' + capNote });
   }
+  // Final context estimate after the loop exits, so the ring reflects the
+  // final answer or last completed tool exchange rather than the request that
+  // produced it. Recomputed from the live system and messages, so it includes
+  // any compaction.
+  const finalBreakDown = promptBreakdown(currentSystem, messages, offeredTools);
+  bus.emit({
+    type: 'context',
+    runId,
+    turn,
+    maxContext: maxCtx,
+    total: finalBreakDown.total,
+    system: finalBreakDown.system,
+    user: finalBreakDown.user,
+    assistant: finalBreakDown.assistant,
+    tool: finalBreakDown.tool,
+    ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
+  });
   bus.emit({
     type: 'run-completed',
     runId,

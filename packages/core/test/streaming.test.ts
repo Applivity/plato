@@ -11,11 +11,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const H = vi.hoisted(() => ({
   create: vi.fn(),
   stream: vi.fn(),
+  ctorCalls: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
     messages = { create: H.create, stream: H.stream };
+    constructor(opts: Record<string, unknown>) {
+      H.ctorCalls.push(opts);
+    }
   },
 }));
 
@@ -116,6 +120,74 @@ describe('AnthropicNativeProvider streaming (D49j)', () => {
     expect(opts.signal).toBe(ctrl.signal);
   });
 
+  it('disables SDK retries so core withRetry is the single authority', () => {
+    H.ctorCalls.length = 0;
+    new AnthropicNativeProvider('sk-test');
+    expect(H.ctorCalls[0]?.['maxRetries']).toBe(0);
+  });
+
+  it('aborts a stalled stream with a clear error', async () => {
+    let aborted = false;
+    let rejectFinal: ((e: Error) => void) | undefined;
+    H.stream.mockImplementation(() => ({
+      on() {
+        return this;
+      },
+      abort() {
+        aborted = true;
+        rejectFinal?.(new Error('Request was aborted.'));
+      },
+      finalMessage() {
+        return new Promise((_resolve, reject) => {
+          rejectFinal = reject;
+        });
+      },
+    }));
+    const p = new AnthropicNativeProvider('sk-test', undefined, {
+      streamIdleMs: 25,
+    });
+    await expect(
+      p.completeTurn(turn({ onDelta: () => {} })),
+    ).rejects.toMatchObject({
+      status: null,
+      provider: 'anthropic',
+      message: expect.stringMatching(/stalled/),
+    });
+    expect(aborted).toBe(true);
+  });
+
+  it('resets the idle watchdog on parsed stream progress', async () => {
+    let progress: (() => void) | undefined;
+    let aborted = false;
+    H.stream.mockImplementation(() => {
+      const s = {
+        on(ev: string, fn: () => void) {
+          if (ev === 'streamEvent') progress = fn;
+          return s;
+        },
+        abort() {
+          aborted = true;
+        },
+        async finalMessage() {
+          // Four 30ms gaps total 120ms, past the 100ms idle window; each
+          // parsed event resets the clock so the stream completes.
+          for (let i = 0; i < 4; i++) {
+            await new Promise((r) => setTimeout(r, 30));
+            progress!();
+          }
+          return REPLY;
+        },
+      };
+      return s;
+    });
+    const p = new AnthropicNativeProvider('sk-test', undefined, {
+      streamIdleMs: 100,
+    });
+    const res = await p.completeTurn(turn({ onDelta: () => {} }));
+    expect(res.content).toEqual([{ type: 'text', text: 'Hello' }]);
+    expect(aborted).toBe(false);
+  });
+
   it('normalises a mid-stream failure into a ProviderError', async () => {
     H.stream.mockImplementation(() => ({
       on() {
@@ -137,6 +209,39 @@ describe('AnthropicNativeProvider streaming (D49j)', () => {
 // ---------------------------------------------------------------------------
 
 const enc = new TextEncoder();
+
+/** D49bp: an SSE body that sends only comments / non-JSON keep-alives. */
+function keepAliveOnly(intervalMs: number, totalMs: number): Response {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        const started = Date.now();
+        let n = 0;
+        timer = setInterval(() => {
+          if (Date.now() - started >= totalMs) {
+            clearInterval(timer);
+            try {
+              c.close();
+            } catch {
+              // Already cancelled by the watchdog.
+            }
+            return;
+          }
+          try {
+            c.enqueue(enc.encode(n++ % 2 === 0 ? ': keep-alive\n\n' : 'data: ping\n\n'));
+          } catch {
+            clearInterval(timer);
+          }
+        }, intervalMs);
+      },
+      cancel() {
+        if (timer !== undefined) clearInterval(timer);
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  );
+}
 
 /** A `text/event-stream` response whose body is delivered in these chunks. */
 function sse(chunks: string[], contentType = 'text/event-stream'): Response {
@@ -457,6 +562,51 @@ describe('OpenAICompatProvider SSE parsing (D49j)', () => {
     await expect(
       p.completeTurn(turn({ model: 'openai:gpt-4o', onDelta: () => {} })),
     ).rejects.toMatchObject({ status: null });
+  });
+
+  it('does not reset the idle clock for SSE comments or keep-alives', async () => {
+    const f = fetchReturning(keepAliveOnly(10, 500));
+    const p = new OpenAICompatProvider('sk-test', 'https://router.example/v1/', f, {
+      streamIdleMs: 60,
+    });
+    const t0 = Date.now();
+    await expect(
+      p.completeTurn(turn({ model: 'openai:gpt-4o', onDelta: () => {} })),
+    ).rejects.toMatchObject({
+      status: null,
+      message: expect.stringMatching(/stalled/),
+    });
+    // It must trip on silence well before the keep-alive stream ends at 500ms.
+    expect(Date.now() - t0).toBeLessThan(400);
+  });
+
+  it('resets the idle clock on parsed model progress', async () => {
+    const chunks = [
+      line({ choices: [{ delta: { content: 'a' } }] }),
+      line({ choices: [{ delta: { content: 'b' } }] }),
+      'data: [DONE]\n\n',
+    ];
+    const f = fetchReturning(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(c) {
+            for (const ch of chunks) {
+              await new Promise((r) => setTimeout(r, 30));
+              c.enqueue(enc.encode(ch));
+            }
+            c.close();
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    );
+    const p = new OpenAICompatProvider('sk-test', 'https://router.example/v1/', f, {
+      streamIdleMs: 70,
+    });
+    const res = await p.completeTurn(
+      turn({ model: 'openai:gpt-4o', onDelta: () => {} }),
+    );
+    expect(res.content).toEqual([{ type: 'text', text: 'ab' }]);
   });
 
   // D49bp: the connection itself can hang before a single header arrives.

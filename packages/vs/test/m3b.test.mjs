@@ -368,20 +368,36 @@ try {
     1,
     'the second write was answered by session memory, not a card',
   );
-  assert.ok(
+  assert.equal(
     posts.some(
       (m, i) =>
         i >= mark &&
         m.type === 'notice' &&
         m.text === 'Plato did not ask — you already allowed this for the session.',
     ),
-    'the notice says why no card appeared',
+    false,
+    'the old repeated notice is gone',
   );
-  assert.ok(
-    posts.some(
+  const secondWriteDone = posts.find(
+    (m, i) =>
+      i >= mark &&
+      m.type === 'tool' &&
+      m.tool === 'write_file' &&
+      m.phase === 'done' &&
+      m.digest === 'session-b.txt',
+  );
+  assert.ok(secondWriteDone, 'the second write finished');
+  assert.equal(
+    secondWriteDone.approvalNote,
+    'You allowed every edit this session, so Plato did not ask.',
+    'the explanation rides the second call itself',
+  );
+  assert.equal(
+    posts.filter(
       (m, i) => i >= mark && m.type === 'notice' && m.text === 'Plato will not ask about this again this session.',
-    ),
-    'the session answer is acknowledged',
+    ).length,
+    1,
+    'the session answer is acknowledged once',
   );
 
   // -- a mode switch clears the session memory (host contract) ----------

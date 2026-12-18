@@ -1069,6 +1069,57 @@ describe('attachments from anywhere', () => {
     expect(JSON.stringify(requests)).not.toContain('outside-body');
   });
 
+  it('allows a second outside read silently after the session allowance', async () => {
+    const root = tempDir('plato-cli-attach-root-');
+    const outside = tempDir('plato-cli-attach-outside-');
+    const one = join(outside, 'one.txt');
+    const two = join(outside, 'two.txt');
+    writeFileSync(one, 'first-outside-body');
+    writeFileSync(two, 'second-outside-body');
+    const requests: TurnRequest[] = [];
+    const asked: string[] = [];
+    const prompter: Prompter = {
+      ask: async (question) => {
+        asked.push(question);
+        return '2';
+      },
+      secret: async () => '',
+    };
+    const io = capture();
+    const code = await runTask({
+      root,
+      task: 'read both files with the tool',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: config(),
+      env: environment(),
+      io: {
+        out: io.io.out,
+        err: io.io.err,
+        input: io.io.input,
+        prompter,
+      },
+      provider: scripted(
+        [
+          { tool: { name: 'read_file', input: { path: one } } },
+          { tool: { name: 'read_file', input: { path: two } } },
+          { text: 'Read both.' },
+        ],
+        (request) => requests.push(request),
+      ),
+      fetchImpl: offline,
+    });
+
+    expect(code).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(io.err().match(/Read a file outside the project\?/g)).toHaveLength(1);
+    expect(io.err()).not.toContain('Plato did not ask');
+    expect(io.err()).not.toContain('you allowed outside paths');
+    const sent = JSON.stringify(requests.at(-1));
+    expect(sent).toContain('first-outside-body');
+    expect(sent).toContain('second-outside-body');
+  });
+
   it('tells the model the platform, the shell, and the workspace root', async () => {
     const root = tempDir('plato-cli-env-root-');
     const requests: TurnRequest[] = [];

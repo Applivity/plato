@@ -191,6 +191,7 @@ describe('the Anthropic client never inherits from the environment (D49u)', () =
       apiKey: 'sk-plato',
       baseURL: 'https://api.anthropic.com',
       authToken: null,
+      maxRetries: 0,
     });
   });
 

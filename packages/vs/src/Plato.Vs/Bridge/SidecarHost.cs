@@ -27,6 +27,11 @@ namespace Plato.Vs.Bridge
                 new TaskCompletionSource<JObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
+        // 2026-12-18: a stuck sidecar must not hold the write gate (or its
+        // callers) forever. A write that cannot enter the pipe in this time
+        // surfaces a TimeoutException instead.
+        private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(30);
+
         private readonly IServiceProvider _serviceProvider;
         private readonly JoinableTaskFactory _jtf;
         private readonly string _nodePath;
@@ -43,6 +48,7 @@ namespace Plato.Vs.Bridge
         private Process? _process;
         private long _nextId;
         private bool _disposed;
+        private volatile bool _writeStuck;
         private Task? _stop;
 
         public SidecarHost(
@@ -182,6 +188,7 @@ namespace Plato.Vs.Bridge
             var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
             process.Exited += (_, __) => OnProcessExited(process);
             process.Start();
+            _writeStuck = false;
             _process = process;
             Log("sidecar started: pid " + process.Id + " runtime " + ProcessImagePath(process));
 
@@ -227,7 +234,19 @@ namespace Plato.Vs.Bridge
                 _pending[id] = pending;
             }
 
-            await WriteLineAsync(Protocol.Request(id, method, parameters)).ConfigureAwait(false);
+            try
+            {
+                await WriteLineAsync(Protocol.Request(id, method, parameters)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                lock (_pending)
+                {
+                    _pending.Remove(id);
+                }
+
+                throw;
+            }
 
             using (var delayGate = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
@@ -278,9 +297,25 @@ namespace Plato.Vs.Bridge
                 throw new InvalidOperationException("The Plato agent process is not running.");
             }
 
-            await _writeGate.WaitAsync().ConfigureAwait(false);
+            if (_writeStuck)
+            {
+                throw new TimeoutException("The Plato agent process is not accepting input.");
+            }
+
+            if (!await _writeGate.WaitAsync(WriteTimeout).ConfigureAwait(false))
+            {
+                throw new TimeoutException(
+                    "The Plato agent process is busy; no write slot was free within " +
+                    (int)WriteTimeout.TotalSeconds + " s.");
+            }
+
             try
             {
+                if (_writeStuck)
+                {
+                    throw new TimeoutException("The Plato agent process is not accepting input.");
+                }
+
                 // D49ch: the protocol is UTF-8, and `StandardInput` is a
                 // StreamWriter whose encoding is the system ANSI codepage on
                 // .NET Framework (StandardInputEncoding does not exist there).
@@ -290,13 +325,68 @@ namespace Plato.Vs.Bridge
                 // arrived corrupted. Write the bytes ourselves.
                 var bytes = Encoding.UTF8.GetBytes(line + "\n");
                 var stream = process.StandardInput.BaseStream;
-                await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
-                await stream.FlushAsync().ConfigureAwait(false);
+                using (var cancel = new CancellationTokenSource())
+                {
+                    var write = stream.WriteAsync(bytes, 0, bytes.Length, cancel.Token);
+                    if (!await CompletesWithin(write, WriteTimeout).ConfigureAwait(false))
+                    {
+                        _writeStuck = true;
+                        cancel.Cancel();
+                        ObserveAbandoned(write);
+                        throw new TimeoutException(
+                            "The Plato agent process did not accept a write within " +
+                            (int)WriteTimeout.TotalSeconds + " s.");
+                    }
+
+                    await write.ConfigureAwait(false);
+                    var flush = stream.FlushAsync(cancel.Token);
+                    if (!await CompletesWithin(flush, WriteTimeout).ConfigureAwait(false))
+                    {
+                        _writeStuck = true;
+                        cancel.Cancel();
+                        ObserveAbandoned(flush);
+                        throw new TimeoutException(
+                            "The Plato agent process did not accept a write within " +
+                            (int)WriteTimeout.TotalSeconds + " s.");
+                    }
+
+                    await flush.ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException(
+                    "The Plato agent process did not accept a write within " +
+                    (int)WriteTimeout.TotalSeconds + " s.");
             }
             finally
             {
                 _writeGate.Release();
             }
+        }
+
+        private static async Task<bool> CompletesWithin(Task operation, TimeSpan timeout)
+        {
+            using (var delayGate = new CancellationTokenSource())
+            {
+                var delay = Task.Delay(timeout, delayGate.Token);
+                if (await Task.WhenAny(operation, delay).ConfigureAwait(false) != operation)
+                {
+                    return false;
+                }
+
+                delayGate.Cancel();
+                return true;
+            }
+        }
+
+        private static void ObserveAbandoned(Task task)
+        {
+            _ = task.ContinueWith(
+                completed => { _ = completed.Exception; },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         private async Task ReadStdoutAsync(Process process)
@@ -313,7 +403,17 @@ namespace Plato.Vs.Bridge
 
                     if (line.Length > 0)
                     {
-                        HandleLine(line);
+                        // 2026-12-18: one bad line or a throwing event handler
+                        // must not end the reader for the life of the window.
+                        // Log it and keep reading the next line.
+                        try
+                        {
+                            HandleLine(line);
+                        }
+                        catch (Exception lineError)
+                        {
+                            Log("stdout line failed: " + lineError.GetType().Name + ": " + lineError.Message);
+                        }
                     }
                 }
             }
@@ -801,13 +901,24 @@ namespace Plato.Vs.Bridge
             {
                 if (!SafeHasExited(process))
                 {
-                    var shutdown = Protocol.Request(Interlocked.Increment(ref _nextId), "shutdown", new { });
-                    if (_writeGate.Wait(500))
+                    if (!_writeStuck && _writeGate.Wait(500))
                     {
                         try
                         {
-                            process.StandardInput.WriteLine(shutdown);
-                            process.StandardInput.Flush();
+                            var shutdown = Protocol.Request(Interlocked.Increment(ref _nextId), "shutdown", new { });
+                            var writer = Task.Run(() =>
+                            {
+                                process.StandardInput.WriteLine(shutdown);
+                                process.StandardInput.Flush();
+                            });
+                            if (!writer.Wait(2000))
+                            {
+                                ObserveAbandoned(writer);
+                            }
+                        }
+                        catch (Exception error)
+                        {
+                            Log("shutdown write: " + error.Message);
                         }
                         finally
                         {

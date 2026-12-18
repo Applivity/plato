@@ -50,28 +50,89 @@ namespace Plato.Vs
         /// working in. Visual Studio calls this for tab and floating-window
         /// activation; the pane then moves itself to the end of the package's
         /// ordered list, which is where the command target is read from.
+        ///
+        /// 2026-12-18: the same notification is also the signal that a tab
+        /// pane lost or regained its tab. A WPF WebView2 hosts a native child
+        /// window (airspace) and Visual Studio keeps a tabbed pane's frame
+        /// alive while another tab is in front, so the browser window stayed
+        /// above Git Changes and Developer PowerShell. Hide the browser on
+        /// every hide reason and show it again on every show reason.
         /// </summary>
         public int OnShow(int fShow)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (fShow == (int)__FRAMESHOW.FRAMESHOW_WinShown ||
-                fShow == (int)__FRAMESHOW.FRAMESHOW_TabActivated ||
-                fShow == 12)
+            var name = FrameShowName(fShow);
+            switch (fShow)
             {
-                PlatoPackage.Instance?.NoteActive(this);
+                case (int)__FRAMESHOW.FRAMESHOW_WinShown:
+                case (int)__FRAMESHOW.FRAMESHOW_TabActivated:
+                case (int)__FRAMESHOW.FRAMESHOW_AutoHideSlideBegin:
+                case (int)__FRAMESHOW3.FRAMESHOW_WinActivated:
+                    _sidecar.LogNote("OnShow " + fShow + " (" + name + ") -> show");
+                    PlatoPackage.Instance?.NoteActive(this);
+                    WebViewControl?.SetPaneVisible(true, name);
+                    break;
+                case (int)__FRAMESHOW.FRAMESHOW_WinHidden:
+                case (int)__FRAMESHOW.FRAMESHOW_TabDeactivated:
+                case (int)__FRAMESHOW2.FRAMESHOW_BeforeWinHidden:
+                case (int)__FRAMESHOW2.FRAMESHOW_AutoHideSlideEnd:
+                    _sidecar.LogNote("OnShow " + fShow + " (" + name + ") -> hide");
+                    WebViewControl?.SetPaneVisible(false, name);
+                    break;
+                default:
+                    _sidecar.LogNote("OnShow " + fShow + " (" + name + ") -> no change");
+                    break;
             }
 
             return VSConstants.S_OK;
         }
 
+        /// <summary>
+        /// The names recorded by reflection from Microsoft.VisualStudio.Interop
+        /// on the field box (2026-12-18): __FRAMESHOW carries 0-9, __FRAMESHOW2
+        /// adds BeforeWinHidden=10 and AutoHideSlideEnd=11, and __FRAMESHOW3
+        /// adds WinActivated=12.
+        /// </summary>
+        private static string FrameShowName(int fShow)
+        {
+            switch (fShow)
+            {
+                case 0: return "WinHidden";
+                case 1: return "WinShown";
+                case 2: return "TabActivated";
+                case 3: return "TabDeactivated";
+                case 4: return "WinRestored";
+                case 5: return "WinMinimized";
+                case 6: return "WinMaximized";
+                case 7: return "WinClosed";
+                case 8: return "DestroyMultInst";
+                case 9: return "AutoHideSlideBegin";
+                case 10: return "BeforeWinHidden";
+                case 11: return "AutoHideSlideEnd";
+                case 12: return "WinActivated";
+                default: return "Reason" + fShow;
+            }
+        }
+
         public int OnClose(ref uint pgrfSaveOptions) => VSConstants.S_OK;
 
-        public int OnMove(int x, int y, int w, int h) => VSConstants.S_OK;
+        public int OnMove(int x, int y, int w, int h)
+        {
+            WebViewControl?.NotifyFrameGeometryChanged();
+            return VSConstants.S_OK;
+        }
 
-        public int OnSize(int x, int y, int w, int h) => VSConstants.S_OK;
+        public int OnSize(int x, int y, int w, int h)
+        {
+            WebViewControl?.NotifyFrameGeometryChanged();
+            return VSConstants.S_OK;
+        }
 
-        public int OnDockableChange(int fDockable, int x, int y, int w, int h) =>
-            VSConstants.S_OK;
+        public int OnDockableChange(int fDockable, int x, int y, int w, int h)
+        {
+            WebViewControl?.NotifyFrameGeometryChanged();
+            return VSConstants.S_OK;
+        }
 
         protected override void Dispose(bool disposing)
         {

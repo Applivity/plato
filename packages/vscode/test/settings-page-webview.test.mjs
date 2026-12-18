@@ -44,7 +44,7 @@ for (const page of ['show-settings', 'show-history']) {
 /* ------------------------------------------------------- the error tone */
 
 const flash = script.slice(script.indexOf('if (d.flash) {'));
-const flashBlock = flash.slice(0, flash.indexOf('wrap.appendChild(f)'));
+const flashBlock = flash.slice(0, flash.indexOf('flashBox.appendChild(f)'));
 assert.match(
   flashBlock,
   /d\.flashError === true[\s\S]{0,160}'note flash-err' : 'note'/,
@@ -54,6 +54,13 @@ assert.match(
   flashBlock,
   /flash-err[\s\S]*errorBorder[\s\S]*errorForeground/,
   'an error flash carries the host error border and text colour',
+);
+// 2026-12-18: the flash sits in its own bar above #sbody, so it stays visible
+// without the re-render resetting the settings scroll position.
+assert.match(
+  html,
+  /<div id="settingsFlash" hidden><\/div>\s*<div id="sbody">/,
+  'the flash has its own non-scrolling bar between the header and #sbody',
 );
 
 /* ------------------------------------------------ the host names failures */
@@ -86,7 +93,7 @@ assert.match(
   'a failed model fetch is an error flash',
 );
 
-console.log('settings page: 8 checks passed');
+console.log('settings page: 9 checks passed');
 
 /* --------------------------------- project files: the plain copy (2026-12-11) */
 

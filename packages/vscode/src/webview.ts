@@ -77,7 +77,11 @@ export function chatHtml(
     --pl-accent: var(--vscode-focusBorder, #4a90d9);
   }
   * { box-sizing: border-box; }
-  body { margin:0; height:100vh; display:flex; flex-direction:column;
+  /* 2026-12-18: the page itself never scrolls; only its named regions do.
+     Without this, any child taller than the viewport gave the whole chat a
+     second, outer scrollbar that moved the composer too. */
+  html, body { height:100%; overflow:hidden; }
+  body { margin:0; display:flex; flex-direction:column;
          font-family:var(--vscode-font-family); font-size:13px;
          color:var(--vscode-editor-foreground);
          background:var(--vscode-editor-background); }
@@ -166,7 +170,7 @@ export function chatHtml(
      vertically up to 220px (was 160px) and the textbox itself is
      taller by default (rows=3, min-height 56px was 44px) so the
      user has more room to think before reaching the cap. */
-  #log { flex:1; overflow-y:auto; padding:14px 18px; min-height:0; }
+  #log { flex:1; overflow-x:hidden; overflow-y:auto; padding:14px 18px; min-height:0; }
   /* D39b/D49zz: the run controls are ONE family, drawn to the Send button's
      proportions, each with a small icon before its label. Pause is the quiet
      one; Stop is the only filled destructive control on the screen; the
@@ -217,8 +221,8 @@ export function chatHtml(
                color:var(--pl-muted); }
   #welcome .welcome-hint { margin:10px 0 0; font-size:11px;
                            color:var(--pl-muted); }
-  #emptyState { flex:1; display:flex; align-items:center;
-                justify-content:center; padding:24px; }
+  #emptyState { flex:1; min-height:0; overflow-y:auto; display:flex;
+                align-items:center; justify-content:center; padding:24px; }
   #emptyState[hidden] { display:none; }
   .empty-card { max-width:340px; text-align:center; }
   .empty-card .empty-logo { width:34px; height:34px; margin:0 0 10px;
@@ -275,7 +279,7 @@ export function chatHtml(
      44x44 square styling is gone; the send button is a normal
      pill that lives in .composer-bar. */
   .msg { margin:0 0 12px; line-height:1.6; white-space:pre-wrap;
-         word-break:break-word; }
+         word-break:break-word; overflow-wrap:anywhere; }
   /* D49fg: the chain's one line. It used to be a filled chip with an accent
      bar, and a reader said it took his eye before the answer did. It is now
      plain muted text: 10.5px monospace is genuinely smaller than the 13px
@@ -725,7 +729,12 @@ export function chatHtml(
   body.show-settings #welcome { display:none !important; }
   #settingsPage { display:none; }
   body.show-settings #settingsPage { display:flex; flex-direction:column;
-                                     height:100vh; }
+                                     height:100%; overflow:hidden; }
+  /* 2026-12-18: the settings flash sits outside #sbody, so a settings
+     re-render keeps the scroll position the reader had. */
+  #settingsFlash { flex:0 0 auto; padding:12px 20px 0; }
+  #settingsFlash[hidden] { display:none; }
+  #settingsFlash .note { max-width:720px; margin:0 auto; }
   body.show-history header:not(.shead), body.show-history #log,
   body.show-history #obs, body.show-history footer,
   body.show-history #statusbar, body.show-history #emptyState,
@@ -736,7 +745,7 @@ export function chatHtml(
      height, so a long list scrolls inside its region instead of the whole page
      sliding under the controls (the founder's screenshot). */
   body.show-history #historyPage { display:flex; flex-direction:column;
-                                   height:100vh; overflow:hidden; }
+                                   height:100%; overflow:hidden; }
   #historyPage header.shead, #historyPage #hsearch,
   #historyPage #htabs { flex:0 0 auto; }
   /* D49cd: search sits above the tabs, and the tabs above the list. */
@@ -817,7 +826,8 @@ export function chatHtml(
                               text-decoration:underline; }
   header.shead .sback::before { content:'\u2190\u00a0'; opacity:.7; }
   /* --- Settings page (D38: full rewrite) --- */
-  #sbody { flex:1; overflow-y:auto; padding:24px 20px; }
+  #sbody { flex:1; min-height:0; overflow-x:hidden; overflow-y:auto;
+           padding:24px 20px; }
   #sbody .wrap { max-width:720px; margin:0 auto; }
   /* D47h: #sbody is a flex item. Its automatic min-width is the min-content
      width of the widest Settings child, so a wide card held the page wider than
@@ -1998,7 +2008,8 @@ export function chatHtml(
         <div class="row"><span class="lbl">tool</span><span class="val" id="ctxb-tool">--</span></div>
         <div class="row"><span class="lbl">max</span><span class="val" id="ctxb-max">--</span></div>
         <div class="row"><span class="lbl">last request</span><span class="val" id="ctxb-last">--</span></div>
-        <div class="note" id="ctxb-note">estimate, ~4 chars/token</div>
+        <div class="note" id="ctxb-note">estimate, ~4 chars/token · the ring is for the next request</div>
+        <div class="note" id="ctxb-next-note">Earlier tool output is summarised between runs, so a drop after a turn is expected.</div>
         <div id="ctxb-compaction">
           <div class="ctxsep"></div>
           <h4>Compaction</h4>
@@ -2100,6 +2111,7 @@ export function chatHtml(
     <span class="stitle">Plato Settings</span>
     <button id="sback" class="sback" type="button">All settings</button>
   </header>
+  <div id="settingsFlash" hidden></div>
   <div id="sbody"></div>
 </div>
 <div id="historyPage">
@@ -2183,6 +2195,11 @@ export function chatHtml(
   let lastMaxContext = null;
   let lastThreshold = 0.8;
   let lastModelMaxContext = null;
+  // 2026-12-18: the last context payload's total (so a model change can
+  // re-size the ring) and the last request's measured input tokens — kept
+  // when a context event omits them, cleared only by the idle/empty payload.
+  let lastContextTotal = null;
+  let lastInputTokens = null;
   // D43: no provider connected yet — drives the empty composer state.
   let hasConnections = true;
   // 2026-12-07: once a conversation has a row, the welcome block stays gone
@@ -2220,15 +2237,38 @@ export function chatHtml(
     if (clamped >= 0.9) ring.classList.add('crit');
     else if (clamped >= 0.7) ring.classList.add('warn');
   }
+  // 2026-12-18: back to the initial unknown state — no conversation snapshot
+  // (a restored chat stored before snapshots existed) or the host asked to
+  // clear after a chat switch.
+  function clearContext() {
+    lastMaxContext = null;
+    lastContextTotal = null;
+    lastInputTokens = null;
+    setRing(null);
+    for (const id of [
+      'ctxb-total', 'ctxb-system', 'ctxb-user', 'ctxb-assistant',
+      'ctxb-tool', 'ctxb-max', 'ctxb-last',
+    ]) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '--';
+    }
+  }
   function applyContext(c) {
     if (typeof c.maxContext === 'number') {
       lastMaxContext = c.maxContext;
     } else if (c.maxContext === null) {
       lastMaxContext = null;
     }
+    if (typeof c.total === 'number') lastContextTotal = c.total;
+    // A run's first context event has no last request yet and omits it, so
+    // the number already on screen stays; the idle/empty payload sends null
+    // explicitly to clear it.
+    if (typeof c.lastInputTokens === 'number') lastInputTokens = c.lastInputTokens;
+    else if (c.lastInputTokens === null) lastInputTokens = null;
     const pct =
-      typeof lastMaxContext === 'number' && lastMaxContext > 0
-        ? c.total / lastMaxContext
+      typeof lastMaxContext === 'number' && lastMaxContext > 0 &&
+      typeof lastContextTotal === 'number'
+        ? lastContextTotal / lastMaxContext
         : null;
     setRing(pct);
     // Breakdown.
@@ -2236,7 +2276,7 @@ export function chatHtml(
       const el = document.getElementById(id);
       if (el) el.textContent = fmtTok(v);
     };
-    put('ctxb-total', c.total);
+    put('ctxb-total', lastContextTotal);
     put('ctxb-system', c.system);
     put('ctxb-user', c.user);
     put('ctxb-assistant', c.assistant);
@@ -2245,8 +2285,8 @@ export function chatHtml(
     const last = document.getElementById('ctxb-last');
     if (last) {
       last.textContent =
-        typeof c.lastInputTokens === 'number'
-          ? fmtTok(c.lastInputTokens)
+        typeof lastInputTokens === 'number'
+          ? fmtTok(lastInputTokens)
           : '--';
     }
   }
@@ -2347,6 +2387,12 @@ export function chatHtml(
     }
   }
   setInterval(refreshChip, 1000);
+  // 2026-12-18: while a run is busy the page tells the host it is still alive.
+  // A frozen webview cannot report that it froze; the host logs a missing
+  // heartbeat during an active run and uses it as a diagnostic.
+  setInterval(() => {
+    if (busy) { vsapi.postMessage({ type: 'hb', t: Date.now() }); }
+  }, 2000);
 
   /**
    * 2026-12-07: a configured new chat draws the welcome block instead of a
@@ -3619,40 +3665,50 @@ export function chatHtml(
    */
   const fitRole = (t) => {
     if (!t.isConnected) { return; }
+    // 2026-12-18: a hidden box measures width 0, and the old code cached a
+    // 20px mirror on t.__mirror for ever. showSettings threw its role boxes
+    // away without cleanup, so after Settings closed a window resize
+    // re-measured detached textareas and left a tall element on body — the
+    // double scrollbar. Skip hidden boxes and make the mirror disposable.
+    if (t.clientWidth === 0 || t.offsetParent === null) { return; }
     const cs = getComputedStyle(t);
     const lh = parseFloat(cs.lineHeight) || 18.75;
     const padT = parseFloat(cs.paddingTop) || 0;
     const padB = parseFloat(cs.paddingBottom) || 0;
     const border = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-    let mirror = t.__mirror;
-    if (!mirror) {
-      mirror = document.createElement('div');
-      mirror.style.position = 'absolute';
-      mirror.style.visibility = 'hidden';
-      mirror.style.pointerEvents = 'none';
-      mirror.style.whiteSpace = 'pre-wrap';
-      mirror.style.wordBreak = 'break-word';
-      mirror.style.top = '0';
-      mirror.style.left = '0';
-      document.body.appendChild(mirror);
-      t.__mirror = mirror;
+    const mirror = document.createElement('div');
+    mirror.style.position = 'absolute';
+    mirror.style.visibility = 'hidden';
+    mirror.style.pointerEvents = 'none';
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.wordBreak = 'break-word';
+    mirror.style.top = '0';
+    mirror.style.left = '0';
+    document.body.appendChild(mirror);
+    try {
+      mirror.style.font = cs.font;
+      mirror.style.letterSpacing = cs.letterSpacing;
+      mirror.style.lineHeight = cs.lineHeight;
+      // clientWidth is the content width; the textarea reserves its own scrollbar.
+      mirror.style.width = Math.max(20, t.clientWidth) + 'px';
+      mirror.textContent = t.value.length > 0 ? t.value : (t.placeholder || ' ');
+      const textH = mirror.getBoundingClientRect().height;
+      const lines = Math.max(1, Math.round(textH / lh));
+      // Exactly ONE spare line below the text.
+      t.style.height = ((lines + 1) * lh + padT + padB + border) + 'px';
+    } finally {
+      mirror.remove();
     }
-    mirror.style.font = cs.font;
-    mirror.style.letterSpacing = cs.letterSpacing;
-    mirror.style.lineHeight = cs.lineHeight;
-    // clientWidth is the content width; the textarea reserves its own scrollbar.
-    mirror.style.width = Math.max(20, t.clientWidth) + 'px';
-    mirror.textContent = t.value.length > 0 ? t.value : (t.placeholder || ' ');
-    const textH = mirror.getBoundingClientRect().height;
-    const lines = Math.max(1, Math.round(textH / lh));
-    // Exactly ONE spare line below the text.
-    t.style.height = ((lines + 1) * lh + padT + padB + border) + 'px';
   };
   // One observer for the whole settings page: a fit is only needed when the
   // WIDTH changes (the box's own height change must not re-trigger it).
   const roleBoxes = [];
   let roleLastW = 0;
-  const fitAllRoles = () => { for (const t of roleBoxes) { if (t.isConnected) { fitRole(t); } } };
+  const fitAllRoles = () => {
+    for (const t of roleBoxes) {
+      if (t.isConnected && t.offsetParent !== null && t.clientWidth > 0) { fitRole(t); }
+    }
+  };
 
   /** The "n / max" counter that lives at the right of a field label row. */
   const charCount = (box) => {
@@ -3863,23 +3919,31 @@ export function chatHtml(
     // 2026-12-10: a failure takes the error tone. It used to share the
     // neutral note style, so a refused key read like a saved setting. The
     // host names the tone (flashError); the page never infers it from words.
-    if (d.flash) {
-      const isErr = d.flashError === true;
-      const f = el('div', isErr ? 'note flash-err' : 'note');
-      f.style.padding = '8px 12px';
-      f.style.marginBottom = '16px';
-      f.style.borderRadius = '6px';
-      f.style.border = isErr
-        ? '1px solid var(--vscode-inputValidation-errorBorder,#be1100)'
-        : '1px solid var(--pl-border)';
-      f.style.background = isErr
-        ? 'rgba(190,17,0,.08)'
-        : 'rgba(128,128,128,.05)';
-      if (isErr) {
-        f.style.color = 'var(--vscode-errorForeground,#f14c4c)';
+    // 2026-12-18: the flash lives in #settingsFlash (outside #sbody), so it
+    // stays visible without the re-render resetting the reader's scroll.
+    const flashBox = document.getElementById('settingsFlash');
+    if (flashBox) {
+      flashBox.textContent = '';
+      if (d.flash) {
+        const isErr = d.flashError === true;
+        const f = el('div', isErr ? 'note flash-err' : 'note');
+        f.style.padding = '8px 12px';
+        f.style.borderRadius = '6px';
+        f.style.border = isErr
+          ? '1px solid var(--vscode-inputValidation-errorBorder,#be1100)'
+          : '1px solid var(--pl-border)';
+        f.style.background = isErr
+          ? 'rgba(190,17,0,.08)'
+          : 'rgba(128,128,128,.05)';
+        if (isErr) {
+          f.style.color = 'var(--vscode-errorForeground,#f14c4c)';
+        }
+        f.textContent = String(d.flash);
+        flashBox.appendChild(f);
+        flashBox.hidden = false;
+      } else {
+        flashBox.hidden = true;
       }
-      f.textContent = String(d.flash);
-      wrap.appendChild(f);
     }
 
     // ---- 1. Providers (collapsed, auto-opens when zero providers) ----
@@ -5170,10 +5234,10 @@ export function chatHtml(
       }
       const sb = document.getElementById('sbody');
       if (sb) {
-        // 2026-12-11: an outcome flash lives at the top of the page. Restoring
-        // the old scroll position hid it, so "Check again" looked like nothing
-        // happened. A payload with a flash wins over the restore.
-        sb.scrollTop = d.flash ? 0 : (settingsScroll !== null ? settingsScroll : sb.scrollTop);
+        // 2026-12-18: the flash sits in its own bar above #sbody, so it is
+        // visible without moving the body: a re-render always restores the
+        // reader's scroll position, including after a mode change.
+        sb.scrollTop = settingsScroll !== null ? settingsScroll : sb.scrollTop;
       }
       settingsScroll = null;
     }
@@ -6616,6 +6680,15 @@ export function chatHtml(
       time.textContent = tail;
       row.appendChild(time);
     }
+    // 2026-12-18: why no card appeared for a call covered by a session
+    // approval. It sits on the call's own row, behind a "?", not repeated as
+    // a noticed line under every call; the summary button is untouched.
+    if (call.approvalNote) {
+      const note = iHelp(String(call.approvalNote));
+      note.setAttribute('aria-label', 'Why Plato did not ask');
+      note.addEventListener('click', (ev) => ev.stopPropagation());
+      row.appendChild(note);
+    }
     return row;
   }
 
@@ -6735,6 +6808,20 @@ export function chatHtml(
             authoritative ? authoritative.maxContext : null,
           );
         }
+        // 2026-12-18: a model change can change the window the ring divides
+        // by. When a context snapshot is already on screen, re-size the ring
+        // from the selected model's window (unknown stays unknown).
+        if (lastContextTotal !== null) {
+          const nextMax = typeof currentModelMaxCtx === 'number' && currentModelMaxCtx > 0
+            ? currentModelMaxCtx
+            : null;
+          if (nextMax !== lastMaxContext) {
+            lastMaxContext = nextMax;
+            setRing(nextMax !== null ? lastContextTotal / nextMax : null);
+            const maxEl = document.getElementById('ctxb-max');
+            if (maxEl) maxEl.textContent = fmtTok(nextMax);
+          }
+        }
         // Reasoning control (D28 phase 2): visible only for capable models.
         rsel.hidden = !m.reasoningCapable;
         if (typeof m.reasoning === 'string') {
@@ -6749,7 +6836,10 @@ export function chatHtml(
           ? m.hasConnections : lastModelItems.length > 0);
         break;
       }
-      case 'context': applyContext(m); break;
+      case 'context':
+        if (m.clear === true) clearContext();
+        else applyContext(m);
+        break;
       case 'context-compacted': {
         // Force a brief animation by re-applying; the user already sees
         // the chat-log notice that the host pushes.
@@ -6908,6 +6998,19 @@ export function chatHtml(
         // D43: empty-composer state rides the same restore payload.
         applyEmptyState(typeof m.hasConnections === 'boolean'
           ? m.hasConnections : true);
+        // 2026-12-18: a saved context snapshot rides the restore, so a
+        // reopened conversation shows the ring it had when it closed.
+        if (m.context && typeof m.context === 'object') {
+          // A restore replaces the conversation: a missing last-request figure
+          // must clear the previous chat's number, not keep it.
+          const ctx = Object.assign({}, m.context);
+          if (ctx.lastInputTokens === undefined) ctx.lastInputTokens = null;
+          applyContext(ctx);
+        } else {
+          // No snapshot for this conversation: clear the previous chat's ring
+          // and popover rather than leaving them on screen.
+          clearContext();
+        }
         break;
       // D49bm: the run's own account of whether it is stopped. The payload is
       // read from m.text because the host's send() builds {type, text, ...meta}
@@ -6943,6 +7046,9 @@ export function chatHtml(
         const el = document.getElementById('streaming');
         if (el) { el.removeAttribute('id'); addReplyCopy(el); stampTime(el, Date.now()); }
         streaming = false;
+        // 2026-12-18: a turn boundary means Plato is thinking about the next
+        // turn, not still running the tool whose words were last shown.
+        setStatus('Plato is thinking');
         break;
       }
       case 'notice': {
@@ -6985,12 +7091,19 @@ export function chatHtml(
             ok: m.ok,
             digest: m.digest,
             ms: m.ms,
+            ...(m.approvalNote ? { approvalNote: m.approvalNote } : {}),
           });
           scheduleToolFlush();
         }
         refreshChip();
-        // D49ba: "running a command", not "using shell".
-        setStatus(wordsFor(String(m.tool)).doing);
+        // 2026-12-18: the doing-words belong to the call being requested or
+        // started; once it has ended, Plato is thinking again about the answer.
+        if (m.phase === 'requested' || m.phase === 'allowed') {
+          // D49ba: "running a command", not "using shell".
+          setStatus(wordsFor(String(m.tool)).doing);
+        } else if (m.phase === 'done' || m.phase === 'denied' || m.phase === 'declined') {
+          setStatus('Plato is thinking');
+        }
         break;
       case 'approval':
         flushToolBuffer();
@@ -7305,6 +7418,7 @@ export function chatHtml(
             ok: t.ok,
             digest: t.digest,
             ms: t.ms,
+            ...(t.approvalNote ? { approvalNote: t.approvalNote } : {}),
           });
         }
         break;

@@ -359,8 +359,18 @@ assert.match(
 
 assert.match(
   script,
-  /sb\.scrollTop = d\.flash \? 0/,
-  'a payload with a flash scrolls the page to it instead of restoring the old position',
+  /sb\.scrollTop = settingsScroll !== null \? settingsScroll : sb\.scrollTop/,
+  'a settings re-render always restores the reader\'s scroll position',
+);
+assert.equal(
+  /sb\.scrollTop = d\.flash \? 0/.test(script),
+  false,
+  'a flash no longer scrolls the settings body to the top',
+);
+assert.match(
+  html,
+  /<div id="settingsFlash" hidden><\/div>\s*<div id="sbody">/,
+  'the flash has its own non-scrolling bar above the settings body',
 );
 assert.match(
   html,
@@ -378,4 +388,4 @@ assert.match(
   'the page reads the host capability from the restore payload',
 );
 
-console.log('copilot card: 24 checks passed');
+console.log('copilot card: 26 checks passed');

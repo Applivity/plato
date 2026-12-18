@@ -164,6 +164,7 @@ import {
   sweepRuns,
   // D49ba: what an approval card says — the situation, not the tool's name.
   approvalAllowAll,
+  approvalAllowedEarlier,
   approvalAnswered,
   approvalAnsweredSession,
   approvalCancelled,
@@ -793,6 +794,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         await ctx.workspaceState.update(tabTitleKey(tabId), undefined);
         await ctx.workspaceState.update(tabModeKey(tabId), undefined);
         await ctx.workspaceState.update(tabChatIdKey(tabId), undefined);
+        await ctx.workspaceState.update(tabContextKey(tabId), undefined);
         await ctx.workspaceState.update(tabSkillsPageKey(tabId), undefined);
         closing.delete(tabId);
       })();
@@ -1255,6 +1257,8 @@ const tabModeKey = (id: string): string => `plato.chat.${id}.mode`;
  * a restored conversation cannot archive itself again.
  */
 const tabChatIdKey = (id: string): string => `plato.chat.${id}.chatId`;
+/** 2026-12-18: the last context snapshot of this tab, for reload and History. */
+const tabContextKey = (id: string): string => `plato.chat.${id}.context`;
 /**
  * 2026-12-02: whether `/skills` was open when the panel last drew it. The page
  * is a view of the catalog, not part of the transcript, so a reload rebuilds
@@ -1392,6 +1396,27 @@ interface StoredChat {
   title: string;
   ts: string;
   log: Entry[];
+  /**
+   * 2026-12-18: the conversation's last measured context, so reopening it from
+   * History restores the context ring and its popover instead of "unknown".
+   */
+  context?: ContextSnapshot;
+}
+
+/**
+ * 2026-12-18: what the context ring reads. The totals are the estimate core's
+ * loop reported (or the host's fold-adjusted estimate between runs);
+ * `lastInputTokens` is the provider-reported count of the last request, when
+ * one has been measured.
+ */
+interface ContextSnapshot {
+  maxContext: number | null;
+  total: number;
+  system: number;
+  user: number;
+  assistant: number;
+  tool: number;
+  lastInputTokens?: number;
 }
 
 /**
@@ -1603,6 +1628,12 @@ type Entry =
       ok?: boolean;
       /** D49as: set only on phase 'refused' — which guard stopped the call. */
       reason?: RefusalReason;
+      /**
+       * 2026-12-18: why no approval card appeared — a session approval already
+       * covered this call. Shown behind the row's "?" and carried through a
+       * reload instead of repeating a notice line under every call.
+       */
+      approvalNote?: string;
     }
   /**
    * D49ba: `heading` and `allowAll` are the card's own words, built in core.
@@ -1845,6 +1876,54 @@ class ChatHost {
    */
   private copilotValidation: Promise<void> | undefined;
   private readonly sessionApprovals = new Set<string>();
+  /**
+   * 2026-12-18: the approval explanation for the call in flight when a
+   * session approval answered it without a card. Cleared when a new call is
+   * requested or a real card is answered; attached to the ended tool event so
+   * the row can say why there was no card.
+   */
+  private pendingApprovalNote: string | null = null;
+  /**
+   * 2026-12-18: start the page-heartbeat diagnostic for a run. The page beats
+   * every 2 s while busy; if none arrives for more than 6 s the extension log
+   * receives one warning for that gap (repeated gaps warn again). Cheap: one
+   * timer that lives only while a run is active.
+   */
+  private startHeartbeatWatch(): void {
+    this.lastPageHeartbeat = Date.now();
+    this.heartbeatWarned = false;
+    if (this.heartbeatWatch !== undefined) return;
+    this.heartbeatWatch = setInterval(() => {
+      if (!this.running) return;
+      const age = Date.now() - this.lastPageHeartbeat;
+      if (age > 6000 && !this.heartbeatWarned) {
+        this.heartbeatWarned = true;
+        console.warn(
+          `[plato] the chat page sent no heartbeat for ${Math.round(age / 1000)}s while a run was active`,
+        );
+      }
+    }, 2000);
+  }
+
+  private stopHeartbeatWatch(): void {
+    if (this.heartbeatWatch !== undefined) {
+      clearInterval(this.heartbeatWatch);
+      this.heartbeatWatch = undefined;
+    }
+    this.heartbeatWarned = false;
+  }
+  /**
+   * 2026-12-18: the conversation's last measured context, restored on reload
+   * and saved with History so a reopened chat shows its ring again.
+   */
+  private contextSnapshot: ContextSnapshot | null = null;
+  /**
+   * 2026-12-18: the page's last heartbeat while a run is busy, and the watch
+   * that logs a missing beat as a diagnostic.
+   */
+  private lastPageHeartbeat = 0;
+  private heartbeatWarned = false;
+  private heartbeatWatch: ReturnType<typeof setInterval> | undefined;
   /**
    * D49bc: protected files the user chose to show IN FULL this session.
    *
@@ -2211,6 +2290,14 @@ class ChatHost {
     // The link survives a reload too, which is what stops a restored
     // conversation from archiving itself as a second History entry on close.
     this.linkedChatId = ctx.workspaceState.get<string>(tabChatIdKey(tabId), '');
+    const storedContext = ctx.workspaceState.get<ContextSnapshot | null>(
+      tabContextKey(tabId),
+      null,
+    );
+    this.contextSnapshot =
+      storedContext !== null && typeof storedContext === 'object'
+        ? storedContext
+        : null;
     // The `/skills` page survives a reload as an intent: the page itself is
     // rebuilt from a fresh catalog, so the rows cannot be stale.
     this.skillsPageWanted = ctx.workspaceState.get<boolean>(tabSkillsPageKey(tabId), false) === true;
@@ -2284,7 +2371,14 @@ class ChatHost {
       async (m: { type?: string; [k: string]: unknown }) => {
         // 2026-12-09: the window's targeting signal. Anything the page posts
         // after its load handshake means the person did something here.
-        if (m.type !== 'ready') this.onPageMessage?.();
+        if (m.type !== 'ready' && m.type !== 'hb') this.onPageMessage?.();
+        // 2026-12-18: the page's liveness beat while a run is busy. Recorded
+        // here; the watchdog in run() warns if beats stop during a run.
+        if (m.type === 'hb') {
+          this.lastPageHeartbeat = Date.now();
+          this.heartbeatWarned = false;
+          return;
+        }
         if (m.type === 'mode' && typeof m.value === 'string') {
           // D49bj validated the STORED value because it comes off disk. This
           // message is the other boundary that reaches the permission table, and
@@ -2360,6 +2454,7 @@ class ChatHost {
           const resolve = this.pendingApproval;
           this.pendingApproval = null;
           this.pendingApprovalCard = null;
+          this.pendingApprovalNote = null;
           const ok = m.value === 'yes';
           resolve(ok);
           if (card !== null) {
@@ -2395,6 +2490,7 @@ class ChatHost {
           const resolve = this.pendingApproval;
           this.pendingApproval = null;
           this.pendingApprovalCard = null;
+          this.pendingApprovalNote = null;
           resolve(true);
           if (card !== null) {
             this.push({
@@ -3334,6 +3430,10 @@ class ChatHost {
             // keeping its own copy that would drift.
             queue: this.queue.map((q) => q.text),
             queueHeld: this.queueHeld,
+            // 2026-12-18: restore the ring's snapshot with the conversation.
+            ...(this.contextSnapshot !== null
+              ? { context: this.restoreContextPayload() }
+              : {}),
           });
           // After the restore, never before it: the restore clears and rebuilds
           // the transcript, so this is the first moment a card survives.
@@ -6091,6 +6191,7 @@ class ChatHost {
     // fold — and `historyFor` already treats the newest summary row as the
     // boundary of the model's memory. Clearing the log here is what deleted the
     // founder's conversation the moment a run ended.
+    const logBeforeFold = this.log;
     this.log = applyFold(
       this.log,
       plan,
@@ -6100,6 +6201,9 @@ class ChatHost {
       this.recordTrim(LOG_MAX);
     }
     await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    // 2026-12-18: a fold shrinks what the next request carries — update and
+    // post the context snapshot so the ring follows it.
+    this.adjustSnapshotAfterFold(logBeforeFold);
     // A fold adds its summary row, so the live log differs from the stored
     // copy and the next archive updates it instead of being skipped.
     const decorated = this.pageLog();
@@ -6109,6 +6213,9 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       model: this.effectiveModel(),
       title: this.chatTitle,
+      ...(this.contextSnapshot !== null
+        ? { context: this.restoreContextPayload() }
+        : {}),
     });
     // D49aa: the count is what it is, but the old wording — "Compacted N earlier
     // messages into a summary" — now describes something that did NOT happen: the
@@ -6732,41 +6839,139 @@ class ChatHost {
     if (open) { this.refreshStaleModelWindows(); }
   }
 
-  /**
-   * The context panel with no run behind it.
-   *
-   * A window is a fact about the MODEL, not about a conversation: before the
-   * first run the ring and its popover must still say what the chosen model can
-   * hold. The totals are zero because nothing has been sent; `max` comes from
-   * the same pool `ensureModelPool` fills. A model that publishes nothing keeps
-   * `null` — the page draws `--` rather than inventing the compaction fallback.
-   *
-   * Only an empty conversation gets this. Posting zeros over a finished run
-   * would erase the numbers that run measured.
-   */
-  private postIdleContext(): void {
-    if (this.running || this.runInFlight) return;
-    // A notice alone is not a conversation. The user's task or the model's
-    // reply is what proves a run has measured something.
-    if (this.log.some((e) =>
-      e.k === 'msg' && (e.cls === 'you' || e.cls === 'bot'))) return;
+  /** The advertised context window of the model a run would use, or null. */
+  private contextWindowForEffectiveModel(): number | null {
     const parts = splitModelRef(this.effectiveModel());
     const conn = parts
       ? readConnections().find((c) => c.id === parts.connectionId)
       : undefined;
     const advertised =
       conn && parts ? this.advertisedLimits(conn, parts.model) : undefined;
+    return resolveMaxContext(advertised?.context);
+  }
+
+  /** Save this tab's context snapshot (undefined clears the stored key). */
+  private persistContextSnapshot(): Thenable<void> {
+    return this.ctx.workspaceState.update(
+      tabContextKey(this.tabId),
+      this.contextSnapshot ?? undefined,
+    );
+  }
+
+  /**
+   * 2026-12-18: a between-runs fold shrinks the history the next request will
+   * carry. Adjust the snapshot by the history tokens the fold removed
+   * (measured with core's `historyTokens`) so the ring drops straight away;
+   * the next run replaces the estimate with core's measured breakdown.
+   */
+  private adjustSnapshotAfterFold(before: Entry[]): void {
+    const snap = this.contextSnapshot;
+    if (snap === null) return;
+    const removed = Math.max(0, historyTokens(before) - historyTokens(this.log));
+    let left = removed;
+    const cut = (v: number): number => {
+      const d = Math.min(v, left);
+      left -= d;
+      return v - d;
+    };
+    const tool = cut(snap.tool);
+    const user = cut(snap.user);
+    const assistant = cut(snap.assistant);
+    const system = cut(snap.system);
+    this.contextSnapshot = {
+      ...snap,
+      maxContext: this.contextWindowForEffectiveModel() ?? snap.maxContext,
+      total: Math.max(0, snap.total - removed),
+      system,
+      user,
+      assistant,
+      tool,
+    };
+    void this.persistContextSnapshot();
+    this.postContextSnapshot();
+  }
+
+  /**
+   * Keep the snapshot's denominator in step with the effective model. Called
+   * whenever the model list refreshes (the picker, a settings write, a pool
+   * refresh), so a model switch re-sizes the ring without waiting for a run.
+   */
+  private syncContextWindow(): void {
+    if (this.contextSnapshot === null) return;
+    const maxContext = this.contextWindowForEffectiveModel();
+    if (this.contextSnapshot.maxContext === maxContext) return;
+    this.contextSnapshot = { ...this.contextSnapshot, maxContext };
+    void this.persistContextSnapshot();
+  }
+
+  /**
+   * Post the saved context snapshot — what the last run measured — or zeros
+   * for an empty conversation.
+   *
+   * A window is a fact about the MODEL, not about a conversation: before the
+   * first run the ring and its popover must still say what the chosen model can
+   * hold. The totals are zero because nothing has been sent; `max` comes from
+   * the same pool `ensureModelPool` fills. A model that publishes nothing keeps
+   * `null` — the page draws `--` rather than inventing the compaction fallback.
+   * The explicit `lastInputTokens: null` clears the "last request" row on the
+   * idle/empty path; a finished conversation's snapshot carries the number.
+   */
+  private postContextSnapshot(): void {
+    if (this.running || this.runInFlight) return;
+    // A notice alone is not a conversation. The user's task or the model's
+    // reply is what proves a run has measured something.
+    const hasMessages = this.log.some(
+      (e) => e.k === 'msg' && (e.cls === 'you' || e.cls === 'bot'),
+    );
+    if (!hasMessages) {
+      void this.panel.webview.postMessage({
+        type: 'context',
+        runId: '',
+        turn: 0,
+        maxContext: this.contextWindowForEffectiveModel(),
+        total: 0,
+        system: 0,
+        user: 0,
+        assistant: 0,
+        tool: 0,
+        lastInputTokens: null,
+      });
+      return;
+    }
+    const snap = this.contextSnapshot;
+    if (snap === null) {
+      // A conversation with messages but no snapshot (a chat stored before
+      // snapshots existed) has no honest measurement: tell the page to clear
+      // the previous conversation's ring and popover instead of leaving them.
+      void this.panel.webview.postMessage({ type: 'context', clear: true });
+      return;
+    }
     void this.panel.webview.postMessage({
       type: 'context',
       runId: '',
       turn: 0,
-      maxContext: resolveMaxContext(advertised?.context),
-      total: 0,
-      system: 0,
-      user: 0,
-      assistant: 0,
-      tool: 0,
+      maxContext: snap.maxContext,
+      total: snap.total,
+      system: snap.system,
+      user: snap.user,
+      assistant: snap.assistant,
+      tool: snap.tool,
+      ...(snap.lastInputTokens !== undefined
+        ? { lastInputTokens: snap.lastInputTokens }
+        : {}),
     });
+  }
+
+  /**
+   * The snapshot as a restore payload. A snapshot without a last-request
+   * figure sends `lastInputTokens: null` explicitly, so restoring it clears
+   * whatever the previous conversation had on screen.
+   */
+  private restoreContextPayload(): Omit<ContextSnapshot, 'lastInputTokens'> & {
+    lastInputTokens: number | null;
+  } {
+    const snap = this.contextSnapshot as ContextSnapshot;
+    return { ...snap, lastInputTokens: snap.lastInputTokens ?? null };
   }
 
   /**
@@ -7031,6 +7236,9 @@ class ChatHost {
 
   /** Posts grouped dropdown + reasoning state in one payload. */
   private postModelState(): void {
+    // The effective model may have changed (the picker, a settings write, a
+    // refreshed pool) — re-size the context ring's denominator first.
+    this.syncContextWindow();
     void this.panel.webview.postMessage({
       type: 'models',
       // D43: the webview toggles its empty-composer state from this.
@@ -7052,9 +7260,9 @@ class ChatHost {
       // D37: live context UI state.
       compaction: this.compactionState(),
     });
-    // A model change, a settings refresh, or a first load must leave the ring
-    // knowing what the model can hold even though no run has measured anything.
-    this.postIdleContext();
+    // A model change, a settings refresh, a first load or a reopened chat must
+    // leave the ring with the saved snapshot (or zeros on an empty chat).
+    this.postContextSnapshot();
   }
 
   /**
@@ -7640,6 +7848,7 @@ class ChatHost {
             title,
             ts: new Date().toISOString(),
             log: [...this.log],
+            context: this.contextSnapshot ?? undefined,
           }, ...sessions.filter((s) => s !== prev)].slice(0, SESSIONS_MAX),
         );
         return;
@@ -7655,6 +7864,7 @@ class ChatHost {
           ((first && first.k === 'msg' ? first.text : '') || 'Chat').slice(0, 80),
         ts: new Date().toISOString(),
         log: [...this.log],
+        context: this.contextSnapshot ?? undefined,
       });
       await this.ctx.workspaceState.update(
         SESSIONS_KEY,
@@ -7706,6 +7916,14 @@ class ChatHost {
     // the same answer.
     this.linkedChatId = s.id;
     await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), s.id);
+    // 2026-12-18: History carries the conversation's last measured context,
+    // so reopening it restores the ring instead of "unknown".
+    this.contextSnapshot =
+      s.context !== undefined && s.context !== null && typeof s.context === 'object'
+        ? { ...s.context }
+        : null;
+    await this.persistContextSnapshot();
+    this.pendingApprovalNote = null;
     const decorated = this.pageLog();
     void this.panel.webview.postMessage({
       type: 'restore',
@@ -7714,6 +7932,9 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       model: this.effectiveModel(),
       title: this.chatTitle,
+      ...(this.contextSnapshot !== null
+        ? { context: this.restoreContextPayload() }
+        : {}),
     });
     this.postModelState();
   }
@@ -8611,6 +8832,11 @@ class ChatHost {
     this.outsideSession = false;
     this.idleFold.cancel();
     this.replyBuffer = '';
+    // 2026-12-18: a fresh chat has no measured context; the ring goes back to
+    // zeros with the effective model's window.
+    this.contextSnapshot = null;
+    this.pendingApprovalNote = null;
+    await this.ctx.workspaceState.update(tabContextKey(this.tabId), undefined);
     // D49j: the webview is about to be blanked; a pending repaint would post
     // the old conversation's text into the new one.
     this.streamPreview = '';
@@ -8624,6 +8850,7 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       title: '',
     });
+    this.postContextSnapshot();
   }
 
   /** The picker's live choice, else the plato.model setting. */
@@ -9769,6 +9996,10 @@ class ChatHost {
       },
     });
     this.running = true;
+    // 2026-12-18: a fresh run starts with no stale approval note, and with the
+    // page-heartbeat watch running for its duration.
+    this.pendingApprovalNote = null;
+    this.startHeartbeatWatch();
     // D49cq: what another session's `list_sessions` will read. A session-origin
     // task carries the provenance header; the summary must not.
     this.lastTask = ctx.summary ?? task;
@@ -9790,6 +10021,24 @@ class ChatHost {
     // all read from these.
     bus.on((e) => {
       if (e.type === 'context') {
+        // 2026-12-18: keep the conversation's snapshot in step with what the
+        // run measured, persisted per tab and saved with History. An event
+        // that omits lastInputTokens keeps the previous measured count.
+        const prev = this.contextSnapshot;
+        this.contextSnapshot = {
+          maxContext: e.maxContext,
+          total: e.total,
+          system: e.system,
+          user: e.user,
+          assistant: e.assistant,
+          tool: e.tool,
+          ...(e.lastInputTokens !== undefined
+            ? { lastInputTokens: e.lastInputTokens }
+            : prev?.lastInputTokens !== undefined
+              ? { lastInputTokens: prev.lastInputTokens }
+              : {}),
+        };
+        void this.persistContextSnapshot();
         void this.panel.webview.postMessage({
           type: 'context',
           runId: e.runId,
@@ -9805,6 +10054,16 @@ class ChatHost {
             : {}),
         });
       } else if (e.type === 'context-compacted') {
+        // The loop's own `context` event follows with the exact new
+        // breakdown; this keeps the snapshot's total in step immediately and
+        // keeps the last measured request.
+        if (this.contextSnapshot !== null) {
+          this.contextSnapshot = {
+            ...this.contextSnapshot,
+            total: e.afterTokens,
+          };
+          void this.persistContextSnapshot();
+        }
         void this.panel.webview.postMessage({
           type: 'context-compacted',
           runId: e.runId,
@@ -10069,6 +10328,11 @@ class ChatHost {
         },
         provider: this.providerFor(conn, apiKey),
         model: ref,
+        // 2026-12-18: carry the previous run's measured input count into this
+        // run, so the ring's "last request" line is not blank on turn 1.
+        ...(this.contextSnapshot?.lastInputTokens !== undefined
+          ? { priorInputTokens: this.contextSnapshot.lastInputTokens }
+          : {}),
         // D49t: what the connection reported about this model. Without it the
         // run assumes 8192 and summarises far too early.
         ...(advertised ? { advertised } : {}),
@@ -10136,6 +10400,15 @@ class ChatHost {
             ? Date.now() - this.toolStart
             : undefined;
           if (ended) this.toolStart = 0;
+          // 2026-12-18: a new request clears any note left over from the last
+          // call; the ended event takes the session-approval note that answered
+          // it, so the live row and the reloaded row say the same thing.
+          if (e.phase === 'requested') this.pendingApprovalNote = null;
+          let approvalNote: string | undefined;
+          if (ended && this.pendingApprovalNote !== null) {
+            approvalNote = this.pendingApprovalNote;
+            this.pendingApprovalNote = null;
+          }
           // One computation for the wire and the record: the line the person
           // opens and the line a reload draws must name the same target.
           const digest = ended ? digestToolCall(e.tool, e.args) : undefined;
@@ -10149,6 +10422,7 @@ class ChatHost {
             // D49as: the guard's reason. Without it the live log can say a call
             // was stopped but not which guard stopped it.
             reason: e.reason,
+            ...(approvalNote !== undefined ? { approvalNote } : {}),
           });
           // D49as: 'refused' joins the persisted set. The guard's decisions are
           // part of what happened in the run, so a reload must not lose them —
@@ -10170,6 +10444,7 @@ class ChatHost {
               // reports what the live one did instead of going quiet. Rows
               // written before this keep no `ms` and draw no time.
               ...(ms !== undefined ? { ms } : {}),
+              ...(approvalNote !== undefined ? { approvalNote } : {}),
             });
           }
           // D49ah: the plan is shown as it is set, and recorded so a reload
@@ -10376,6 +10651,8 @@ class ChatHost {
         });
       }
       this.running = false;
+      this.stopHeartbeatWatch();
+      this.pendingApprovalNote = null;
       this.stateChanged();
       // Box 2: the run's grants (and its pending card) go with the run; the
       // conversation-lifetime ones live in the store.
@@ -10463,6 +10740,14 @@ class ChatHost {
   }
 
   private async approve(req: ApprovalRequest): Promise<boolean> {
+    // 2026-12-18: an approve-all for this session already covers the call.
+    // promptCard answers it without a card and records the session approval;
+    // without this check the edit-mode branch below would also remember the
+    // path and post "Plato will not ask again before editing …" for every new
+    // file, even though the user already chose every edit for the session.
+    if (this.sessionApprovals.has(this.approvalKey(req))) {
+      return this.promptCard(req);
+    }
     // D49ak: in `edit`, a write is approve-once-per-file-per-session. This is the
     // half of the old `edit` that survived the merge into it — it is what makes
     // the merged mode quieter than the old `act`, which asked on every single
@@ -10492,6 +10777,13 @@ class ChatHost {
             : undefined;
       const ok = await this.promptCard(req, once);
       if (ok) {
+        // The answer may have been "Allow every edit this session": the key is
+        // in sessionApprovals now. That choice already covers this call and
+        // every later edit, so do not record the path or post the per-file
+        // sentence under it.
+        if (this.sessionApprovals.has(this.approvalKey(req))) {
+          return true;
+        }
         for (const p of paths) {
           this.sessionWrites.add(p);
         }
@@ -10651,12 +10943,17 @@ class ChatHost {
     const key = this.approvalKey(req);
     // Check if this tool (and host) is already approved for this session
     if (this.sessionApprovals.has(key)) {
-      // Same fault as the notice below: an internal key as the subject, and no
-      // actor. What the user needs to know is why no card appeared.
-      this.send('notice', 'Plato did not ask — you already allowed this for the session.');
+      // 2026-12-18: a session approval answers this call without a card. The
+      // old notice repeated the same line under every auto-approved call; the
+      // explanation now rides the call's own tool event as `approvalNote`
+      // and shows behind the row's "?".
+      this.pendingApprovalNote = approvalAllowedEarlier(req.tool, req.host);
       this.noteApproval('session-approval', req);
       return Promise.resolve(true);
     }
+    // A real card is being drawn: nothing from an earlier auto-approval may
+    // attach to this call.
+    this.pendingApprovalNote = null;
     this.noteApproval('shown', req);
 
     // D49ba: the copy goes into the log row as well as the wire, so a reloaded

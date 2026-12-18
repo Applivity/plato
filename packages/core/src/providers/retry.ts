@@ -60,7 +60,7 @@ export interface RetryOptions {
   policy?: RetryPolicy;
   onRetry?: (info: RetryAttempt) => void;
   /** Injected so a test does not actually wait. */
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
   random?: () => number;
   /**
@@ -71,8 +71,26 @@ export interface RetryOptions {
   signal?: AbortSignal;
 }
 
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Waits `ms`, but wakes immediately when `signal` aborts. Cancel must not sit
+ * out a backoff wait of up to 20 seconds.
+ */
+const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 
 function retryReason(e: unknown): string {
   if (e instanceof ProviderError) {
@@ -130,7 +148,10 @@ export async function withRetry<T>(
       }
 
       opts.onRetry?.({ attempt, delayMs, reason: retryReason(e) });
-      await sleep(delayMs);
+      await sleep(delayMs, opts.signal);
+      if (opts.signal?.aborted) {
+        throw e; // cancelled during the wait: never start another attempt
+      }
     }
   }
   /* istanbul ignore next — the loop returns or throws. */

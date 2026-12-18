@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.VisualStudio.Shell;
@@ -51,10 +52,27 @@ namespace Plato.Vs
         private const string BrowserChildClass = "Chrome_WidgetWin_0";
         private static readonly TimeSpan HealthInterval = TimeSpan.FromSeconds(2);
 
+        // 2026-12-18: the browser window must stay inside the pane. HwndHost
+        // bounds and GetWindowRect are physical pixels; a few pixels of
+        // rounding at high DPI are not drift.
+        private const int BoundsTolerance = 4;
+        private const int SwHide = 0;
+        private const int SwShowNoActivate = 8;
+        private const uint SwpNoZOrder = 0x0004;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpNoOwnerZOrder = 0x0200;
+
         private readonly JoinableTaskFactory _jtf;
-        private readonly Queue<string> _pendingPosts = new Queue<string>();
         private readonly TaskCompletionSource<bool> _surface =
             new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // 2026-12-18: one ordered path for every message to the page. The
+        // sidecar writes on its reader thread; the pump moves messages onto
+        // the UI thread and the outbox delivers them in order once the page is
+        // ready, visible and awake. Nothing overtakes a pending message.
+        private readonly object _incomingGate = new object();
+        private readonly Queue<string> _incomingPosts = new Queue<string>();
+        private readonly List<string> _outbox = new List<string>();
 
         private Task? _initialize;
         private Task? _opening;
@@ -67,10 +85,22 @@ namespace Plato.Vs
         private bool _navigated;
         private bool _disposed;
         private bool _rebuilding;
-        private bool _rebuildRequested;
-        private string _rebuildReason = "";
+        private bool? _browserChildrenVisible;
+        private int _browserChildCount = -1;
+        private bool _chatOpenRequested;
         private int _misses;
         private int _faultsInjected;
+        private bool _postPumpScheduled;
+        private bool _drainingOutbox;
+        private int _navigationGeneration;
+        private bool _paneHidden;
+        private bool _restoreFocusOnShow;
+        private bool _focusRestorePending;
+        private bool _focusRestoreInFlight;
+        private string _focusIdBeforeHide = "";
+        private bool _suspendRequested;
+        private Task? _suspendTask;
+        private bool _boundsResyncScheduled;
 
         internal PlatoWebViewControl(SidecarHost sidecar)
         {
@@ -92,29 +122,51 @@ namespace Plato.Vs
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
+            _sidecar.LogNote(
+                "control loaded (paneHidden=" + _paneHidden +
+                ", coreReady=" + _coreReady +
+                ", core=" + (_webView?.CoreWebView2 != null) + ")");
             NoteSurface();
             if (!SurfaceReady)
             {
                 _ = WaitForSurfaceAsync();
             }
 
-            if (_rebuildRequested && _coreReady)
+            // A Visual Studio tab switch or dock drag unloads and reloads the
+            // WPF control while the WebView2 core stays alive. That is not a
+            // new page: reattach the browser and keep the DOM, draft, scroll
+            // and sidecar. Only a genuinely missing core is rebuilt.
+            if (_coreReady && !_paneHidden && _webView?.CoreWebView2 == null)
             {
-                _rebuildRequested = false;
-                _ = RebuildAsync(_rebuildReason);
+                _ = RebuildAsync("the browser core was gone after the control loaded again");
                 return;
             }
 
-            _ = OpenChatGuardedAsync();
+            if (_coreReady && !_paneHidden)
+            {
+                EnsureResumed();
+                SetBrowserChildrenVisible(true);
+                ScheduleBoundsResync();
+                DrainOutbox();
+                if (_focusRestorePending && _webView != null)
+                {
+                    ScheduleFocusRestore(_webView);
+                }
+            }
+
+            if (!_chatOpenRequested)
+            {
+                _chatOpenRequested = true;
+                _ = OpenChatGuardedAsync();
+            }
         }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
-            if (_coreReady)
-            {
-                _rebuildRequested = true;
-                _rebuildReason = "the control was unloaded and loaded again";
-            }
+            _sidecar.LogNote(
+                "control unloaded (paneHidden=" + _paneHidden +
+                ", coreReady=" + _coreReady +
+                ", visible=" + IsVisible + ")");
         }
 
         private void OnSurfaceChanged(object sender, SizeChangedEventArgs e) => NoteSurface();
@@ -137,6 +189,453 @@ namespace Plato.Vs
             }
 
             _surface.TrySetResult(true);
+        }
+
+        /* --------------------------------------------------- pane visibility */
+
+        /// <summary>
+        /// Shows or hides the pane's browser on tab and frame changes
+        /// (PlatoToolWindow.OnShow). A WPF WebView2 hosts a native child
+        /// window; in a tab group the frame stays alive while another tab is
+        /// in front, so the child window was drawn above Git Changes and
+        /// Developer PowerShell. Hiding does not unload the control and does
+        /// not navigate: draft text and scroll position stay in the DOM.
+        /// </summary>
+        public void SetPaneVisible(bool visible, string reason)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_disposed)
+            {
+                return;
+            }
+
+            var view = _webView;
+            if (!visible)
+            {
+                var alreadyHidden = _paneHidden;
+                if (!alreadyHidden)
+                {
+                    _restoreFocusOnShow = view != null &&
+                        (view.IsKeyboardFocusWithin || view.IsFocused || IsKeyboardFocusWithin);
+                    _focusRestorePending = false;
+                    _focusIdBeforeHide = "";
+                    if (view != null && _coreReady)
+                    {
+                        _ = CaptureFocusBeforeHideAsync(view, _navigationGeneration);
+                    }
+                }
+
+                _paneHidden = true;
+                if (alreadyHidden)
+                {
+                    SetBrowserChildrenVisible(false);
+                    return;
+                }
+
+                _sidecar.LogNote("pane hidden (" + reason + ")");
+                Visibility = Visibility.Collapsed;
+                if (view != null)
+                {
+                    view.Visibility = Visibility.Collapsed;
+                }
+
+                SetBrowserChildrenVisible(false);
+                if (view != null && _coreReady)
+                {
+                    // Hold outgoing messages until the suspend attempt settles,
+                    // so a message cannot be posted into a WebView that is
+                    // about to sleep (and lost there).
+                    _suspendRequested = true;
+                    if (_suspendTask == null || _suspendTask.IsCompleted)
+                    {
+                        _suspendTask = SuspendForHiddenPaneAsync();
+                    }
+                }
+                else
+                {
+                    _suspendRequested = false;
+                }
+
+                return;
+            }
+
+            var wasHidden = _paneHidden;
+            _paneHidden = false;
+            _sidecar.LogNote("pane shown (" + reason + ")" + (wasHidden ? "" : " (already visible)"));
+            Visibility = Visibility.Visible;
+            if (view != null)
+            {
+                view.Visibility = Visibility.Visible;
+            }
+
+            NoteSurface();
+            if (view != null)
+            {
+                SetBrowserChildrenVisible(true);
+            }
+
+            var pendingSuspend = _suspendTask;
+            if (pendingSuspend == null || pendingSuspend.IsCompleted)
+            {
+                _suspendTask = null;
+                EnsureResumed();
+                _suspendRequested = false;
+                DrainOutbox();
+            }
+            // Otherwise the suspend continuation sees _paneHidden false, wakes
+            // the view if it was suspended, releases the outbox and clears the
+            // flag.
+
+            ScheduleBoundsResync();
+            if (_restoreFocusOnShow && !_focusRestorePending && view != null)
+            {
+                _restoreFocusOnShow = false;
+                try
+                {
+                    view.Focus();
+                    Keyboard.Focus(view);
+                }
+                catch (Exception error)
+                {
+                    _sidecar.LogNote("focus restore failed: " + error.GetType().Name + ": " + error.Message);
+                }
+            }
+            else if (!wasHidden)
+            {
+                ScheduleBoundsResync();
+            }
+            else
+            {
+                _restoreFocusOnShow = false;
+            }
+
+            if (_focusRestorePending && view != null)
+            {
+                ScheduleFocusRestore(view);
+            }
+
+            // A second chance for the outbox once WPF's layout and WebView2's
+            // IsVisibleChanged have settled (Resume is immediate, but a very
+            // fast tab switch can race the wake-up).
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_disposed || _paneHidden)
+                {
+                    return;
+                }
+
+                EnsureResumed();
+                DrainOutbox();
+            }), DispatcherPriority.Background);
+        }
+
+        private void EnsureResumed()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var core = _webView?.CoreWebView2;
+            if (core == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (core.IsSuspended)
+                {
+                    core.Resume();
+                    _sidecar.LogNote("view resumed");
+                }
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("view resume failed: " + error.GetType().Name + ": " + error.Message);
+            }
+        }
+
+        /// <summary>
+        /// A hidden tab keeps its DOM, but the browser selects its first control
+        /// when the pane is focused again. Remember the element the user was in
+        /// so the page focus and keyboard input return to it.
+        /// </summary>
+        private async Task CaptureFocusBeforeHideAsync(WebView2 view, int generation)
+        {
+            try
+            {
+                var core = view.CoreWebView2;
+                if (core == null)
+                {
+                    return;
+                }
+
+                var result = await core.ExecuteScriptAsync(
+                    "(function () { var a = document.activeElement; return a && a.id ? a.id : ''; })()");
+                await _jtf.SwitchToMainThreadAsync();
+                if (_disposed || generation != _navigationGeneration)
+                {
+                    return;
+                }
+
+                var id = JsonConvert.DeserializeObject<string>(result) ?? "";
+                if (id.Length == 0)
+                {
+                    return;
+                }
+
+                _focusIdBeforeHide = id;
+                _focusRestorePending = true;
+                _sidecar.LogNote("focus to restore after show: " + id);
+                if (!_paneHidden && _webView != null)
+                {
+                    ScheduleFocusRestore(_webView);
+                }
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("focus capture failed: " + error.GetType().Name + ": " + error.Message);
+            }
+        }
+
+        private void ScheduleFocusRestore(WebView2 view)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var generation = _navigationGeneration;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_disposed || _paneHidden || !_focusRestorePending || _focusRestoreInFlight ||
+                    generation != _navigationGeneration || !ReferenceEquals(_webView, view))
+                {
+                    return;
+                }
+
+                _ = RestoreFocusAsync(view, generation);
+            }), DispatcherPriority.Background);
+        }
+
+        private async Task RestoreFocusAsync(WebView2 view, int generation)
+        {
+            if (_focusRestoreInFlight)
+            {
+                return;
+            }
+
+            _focusRestoreInFlight = true;
+            try
+            {
+                var core = view.CoreWebView2;
+                if (core == null)
+                {
+                    return;
+                }
+
+                var id = _focusIdBeforeHide;
+                if (id.Length == 0)
+                {
+                    _focusRestorePending = false;
+                    return;
+                }
+
+                try
+                {
+                    view.Focus();
+                    Keyboard.Focus(view);
+                }
+                catch (Exception)
+                {
+                    // The script below still restores the page focus.
+                }
+
+                var script =
+                    "(function () { var el = document.getElementById(" + JsonConvert.SerializeObject(id) +
+                    "); if (!el) { return 'missing'; } try { el.focus(); if (typeof el.setSelectionRange === 'function' && " +
+                    "typeof el.value === 'string') { var n = el.value.length; el.setSelectionRange(n, n); } " +
+                    "return document.activeElement && document.activeElement.id ? document.activeElement.id : ''; } " +
+                    "catch (e) { return ''; } })()";
+                var result = await core.ExecuteScriptAsync(script);
+                await _jtf.SwitchToMainThreadAsync();
+                if (_disposed || generation != _navigationGeneration)
+                {
+                    return;
+                }
+
+                var active = JsonConvert.DeserializeObject<string>(result) ?? "";
+                if (active == id)
+                {
+                    _focusRestorePending = false;
+                    _sidecar.LogNote("view focus restored to " + id);
+                }
+                else if (active == "missing")
+                {
+                    _focusRestorePending = false;
+                    _sidecar.LogNote("focus element no longer on the page: " + id);
+                }
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("focus restore script failed: " + error.GetType().Name + ": " + error.Message);
+            }
+            finally
+            {
+                try
+                {
+                    await _jtf.SwitchToMainThreadAsync();
+                }
+                catch (Exception)
+                {
+                    // Shutting down.
+                }
+
+                _focusRestoreInFlight = false;
+            }
+        }
+
+        /// <summary>
+        /// Memory while hidden: a sleeping tab (TrySuspendAsync) pauses script
+        /// timers and lets the OS reclaim the renderer's memory. The page
+        /// keeps its DOM and resumes without a reload. Any failure (for
+        /// example the controller still being visible) is logged and the page
+        /// simply stays live. Outgoing posts are held in the outbox while the
+        /// attempt is in flight and while the view sleeps.
+        /// </summary>
+        private async Task SuspendForHiddenPaneAsync()
+        {
+            try
+            {
+                // Let WPF's IsVisibleChanged reach WebView2Controller.IsVisible
+                // first: TrySuspendAsync requires an invisible controller.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                await _jtf.SwitchToMainThreadAsync();
+                var view = _webView;
+                var core = view?.CoreWebView2;
+                if (_disposed || !_paneHidden || view == null || core == null)
+                {
+                    _suspendTask = null;
+                    if (!_disposed && !_paneHidden)
+                    {
+                        EnsureResumed();
+                        _suspendRequested = false;
+                        DrainOutbox();
+                    }
+
+                    return;
+                }
+
+                if (core.IsSuspended)
+                {
+                    _sidecar.LogNote("view already suspended while pane hidden");
+                    return;
+                }
+
+                bool suspended;
+                try
+                {
+                    suspended = await core.TrySuspendAsync();
+                }
+                catch (Exception error)
+                {
+                    _sidecar.LogNote("view suspend skipped: " + error.GetType().Name + ": " + error.Message);
+                    await _jtf.SwitchToMainThreadAsync();
+                    _suspendTask = null;
+                    if (!_disposed && _paneHidden)
+                    {
+                        _suspendRequested = false;
+                        DrainOutbox();
+                    }
+
+                    return;
+                }
+
+                await _jtf.SwitchToMainThreadAsync();
+                _suspendTask = null;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (!_paneHidden)
+                {
+                    // Shown again while TrySuspendAsync ran: wake the view and
+                    // release everything queued while it was asleep.
+                    if (suspended || (view.CoreWebView2?.IsSuspended ?? false))
+                    {
+                        EnsureResumed();
+                        _sidecar.LogNote("view resumed after late suspend");
+                    }
+
+                    _suspendRequested = false;
+                    DrainOutbox();
+                    return;
+                }
+
+                if (suspended)
+                {
+                    _sidecar.LogNote("view suspended while pane hidden");
+                }
+                else
+                {
+                    _sidecar.LogNote("view suspend declined by WebView2; page stays live");
+                    _suspendRequested = false;
+                    DrainOutbox();
+                }
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("view suspend failed: " + error.GetType().Name + ": " + error.Message);
+                try
+                {
+                    await _jtf.SwitchToMainThreadAsync();
+                }
+                catch (Exception)
+                {
+                    // Shutting down.
+                }
+
+                _suspendTask = null;
+                _suspendRequested = false;
+                if (!_disposed)
+                {
+                    DrainOutbox();
+                }
+            }
+        }
+
+        private void SetBrowserChildrenVisible(bool visible)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.Handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            {
+                return;
+            }
+
+            var count = 0;
+            EnumChildWindows(source.Handle, (child, _) =>
+            {
+                if (ClassOf(child) != BrowserChildClass)
+                {
+                    return true;
+                }
+
+                if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
+                {
+                    return true;
+                }
+
+                ShowWindow(child, visible ? SwShowNoActivate : SwHide);
+                count += 1;
+                return true;
+            }, IntPtr.Zero);
+            if (_browserChildrenVisible != visible || _browserChildCount != count)
+            {
+                _browserChildrenVisible = visible;
+                _browserChildCount = count;
+                _sidecar.LogNote(
+                    "browser child " + (visible ? "shown" : "hidden") + " (count " + count + ")");
+            }
         }
 
         private async Task OpenChatGuardedAsync()
@@ -207,6 +706,7 @@ namespace Plato.Vs
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
+                Visibility = _paneHidden ? Visibility.Collapsed : Visibility.Visible,
             };
             view.DefaultBackgroundColor = ThemeService.WebViewBackground();
             _webView = view;
@@ -217,8 +717,10 @@ namespace Plato.Vs
             var core = view.CoreWebView2;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(InjectedScript);
             core.WebMessageReceived += OnWebMessageReceived;
+            core.NavigationStarting += OnNavigationStarting;
             core.NavigationCompleted += OnNavigationCompleted;
             core.NewWindowRequested += OnNewWindowRequested;
+            core.ProcessFailed += OnProcessFailed;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.AreDevToolsEnabled = true;
@@ -279,6 +781,10 @@ namespace Plato.Vs
             _webView = null;
             _navigated = false;
             _misses = 0;
+            _suspendTask = null;
+            _suspendRequested = false;
+            _boundsResyncScheduled = false;
+            _focusRestorePending = false;
             if (view == null)
             {
                 return;
@@ -290,8 +796,10 @@ namespace Plato.Vs
                 if (core != null)
                 {
                     core.WebMessageReceived -= OnWebMessageReceived;
+                    core.NavigationStarting -= OnNavigationStarting;
                     core.NavigationCompleted -= OnNavigationCompleted;
                     core.NewWindowRequested -= OnNewWindowRequested;
+                    core.ProcessFailed -= OnProcessFailed;
                 }
             }
             catch (Exception)
@@ -372,6 +880,17 @@ namespace Plato.Vs
                 return;
             }
 
+            _navigationGeneration++;
+            _focusRestorePending = false;
+            // A replacement navigation starts a new page. Messages still
+            // queued for the page it replaces belong to that page; the new
+            // page asks for its own state when it is ready. The very first
+            // navigation keeps what arrived before the page existed.
+            if (_navigationGeneration > 1)
+            {
+                _outbox.Clear();
+            }
+
             _navigated = false;
             view.NavigateToString(html);
         }
@@ -381,39 +900,216 @@ namespace Plato.Vs
             _ = _jtf.RunAsync(async () =>
             {
                 await _jtf.SwitchToMainThreadAsync();
-                Navigate(html);
+                if (!_disposed)
+                {
+                    Navigate(html);
+                }
             });
         }
+
+        /* ------------------------------------------------------ page posts */
 
         private void OnWebviewPost(JToken message)
         {
             var json = message.ToString(Formatting.None);
+            var schedule = false;
+            lock (_incomingGate)
+            {
+                _incomingPosts.Enqueue(json);
+                if (!_postPumpScheduled)
+                {
+                    _postPumpScheduled = true;
+                    schedule = true;
+                }
+            }
+
+            if (!schedule)
+            {
+                return;
+            }
+
             _ = _jtf.RunAsync(async () =>
             {
-                await _jtf.SwitchToMainThreadAsync();
-                var view = _webView;
-                if (_navigated && _coreReady && view != null)
+                try
                 {
-                    view.CoreWebView2.PostWebMessageAsJson(json);
+                    await _jtf.SwitchToMainThreadAsync();
+                    PumpIncomingPosts();
                 }
-                else
+                catch (Exception error)
                 {
-                    _pendingPosts.Enqueue(json);
+                    _sidecar.LogNote("post pump failed: " + error.GetType().Name + ": " + error.Message);
+                    lock (_incomingGate)
+                    {
+                        _postPumpScheduled = false;
+                    }
                 }
             });
         }
 
-        private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+        /// <summary>Moves the sidecar's posts into the outbox on the UI thread.</summary>
+        private void PumpIncomingPosts()
         {
-            _navigated = true;
-            _ = ApplyThemeAndFlushAsync();
+            ThreadHelper.ThrowIfNotOnUIThread();
+            while (true)
+            {
+                List<string>? batch = null;
+                lock (_incomingGate)
+                {
+                    if (_disposed)
+                    {
+                        _incomingPosts.Clear();
+                        _postPumpScheduled = false;
+                        return;
+                    }
+
+                    if (_incomingPosts.Count == 0)
+                    {
+                        _postPumpScheduled = false;
+                        break;
+                    }
+
+                    batch = new List<string>(_incomingPosts);
+                    _incomingPosts.Clear();
+                }
+
+                _outbox.AddRange(batch);
+                DrainOutbox();
+            }
         }
 
-        private async Task ApplyThemeAndFlushAsync()
+        /// <summary>
+        /// Sends queued messages in order. A message posted while one is
+        /// already waiting always queues behind it. A failed post is logged
+        /// and dropped; the page is rebuilt on the next health miss if it is
+        /// really gone.
+        /// </summary>
+        private void DrainOutbox(bool allowBeforeReady = false)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_drainingOutbox || _disposed)
+            {
+                return;
+            }
+
+            _drainingOutbox = true;
+            try
+            {
+                while (_outbox.Count > 0 && CanDeliverToPage(allowBeforeReady))
+                {
+                    var core = _webView?.CoreWebView2;
+                    if (core == null)
+                    {
+                        break;
+                    }
+
+                    var json = _outbox[0];
+                    _outbox.RemoveAt(0);
+                    try
+                    {
+                        core.PostWebMessageAsJson(json);
+                    }
+                    catch (Exception error)
+                    {
+                        _sidecar.LogNote("post to page failed: " + error.GetType().Name + ": " + error.Message);
+                    }
+                }
+            }
+            finally
+            {
+                _drainingOutbox = false;
+            }
+        }
+
+        private bool CanDeliverToPage(bool allowBeforeReady)
+        {
+            if (_disposed || !_coreReady || _paneHidden || _suspendRequested)
+            {
+                return false;
+            }
+
+            if (!allowBeforeReady && !_navigated)
+            {
+                return false;
+            }
+
+            var core = _webView?.CoreWebView2;
+            if (core == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return !core.IsSuspended;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private void QueuePostToPage(string json)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            _outbox.Add(json);
+            DrainOutbox();
+        }
+
+        /* ------------------------------------------------------ navigation */
+
+        private ulong _navigationId;
+
+        private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (ReferenceEquals(sender, _webView?.CoreWebView2))
+            {
+                _navigationId = e.NavigationId;
+            }
+        }
+
+        private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (!ReferenceEquals(sender, _webView?.CoreWebView2))
+            {
+                return;
+            }
+
+            // A completion for a navigation this control already replaced is
+            // not the page's outcome.
+            if (e.NavigationId != _navigationId)
+            {
+                return;
+            }
+
+            if (!e.IsSuccess)
+            {
+                // A failed navigation is not a ready page: leave _navigated
+                // false so queued messages wait, and leave the evidence in
+                // the window log.
+                _sidecar.LogNote(
+                    "navigation failed: " + e.WebErrorStatus +
+                    " (HTTP " + e.HttpStatusCode + ", navigation " + e.NavigationId + ")");
+                _navigated = false;
+                return;
+            }
+
+            var generation = _navigationGeneration;
+            var navigationId = e.NavigationId;
+            _ = FinishNavigationAsync(generation, navigationId);
+        }
+
+        /// <summary>
+        /// Applies the theme, then sends everything queued for this page before
+        /// marking it ready. Awaiting the script runs on the UI thread in
+        /// between; messages posted during that await join the outbox and are
+        /// sent in order by the final drain.
+        /// </summary>
+        private async Task FinishNavigationAsync(int generation, ulong navigationId)
         {
             await _jtf.SwitchToMainThreadAsync();
             var view = _webView;
-            if (!_coreReady || view?.CoreWebView2 == null)
+            if (_disposed || !_coreReady || generation != _navigationGeneration ||
+                navigationId != _navigationId || view?.CoreWebView2 == null)
             {
                 return;
             }
@@ -421,14 +1117,55 @@ namespace Plato.Vs
             view.DefaultBackgroundColor = ThemeService.WebViewBackground();
             var colors = ThemeService.Read();
             var json = JsonConvert.SerializeObject(colors);
-            await view.CoreWebView2.ExecuteScriptAsync(
-                "(function (c) { for (var k in c) { document.documentElement.style.setProperty(k, c[k]); } })(" +
-                json +
-                ");");
-
-            while (_pendingPosts.Count > 0)
+            try
             {
-                view.CoreWebView2.PostWebMessageAsJson(_pendingPosts.Dequeue());
+                await view.CoreWebView2.ExecuteScriptAsync(
+                    "(function (c) { for (var k in c) { document.documentElement.style.setProperty(k, c[k]); } })(" +
+                    json +
+                    ");");
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("theme script failed: " + error.GetType().Name + ": " + error.Message);
+            }
+
+            await _jtf.SwitchToMainThreadAsync();
+            if (_disposed || generation != _navigationGeneration ||
+                navigationId != _navigationId ||
+                !ReferenceEquals(_webView, view) || view.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            // Pending posts flush before the page counts as ready.
+            DrainOutbox(true);
+            _navigated = true;
+            DrainOutbox();
+            _sidecar.LogNote("page navigation completed");
+        }
+
+        private async Task ApplyThemeAsync()
+        {
+            await _jtf.SwitchToMainThreadAsync();
+            var view = _webView;
+            if (_disposed || !_coreReady || view?.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            view.DefaultBackgroundColor = ThemeService.WebViewBackground();
+            var colors = ThemeService.Read();
+            var json = JsonConvert.SerializeObject(colors);
+            try
+            {
+                await view.CoreWebView2.ExecuteScriptAsync(
+                    "(function (c) { for (var k in c) { document.documentElement.style.setProperty(k, c[k]); } })(" +
+                    json +
+                    ");");
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("theme script failed: " + error.GetType().Name + ": " + error.Message);
             }
         }
 
@@ -468,9 +1205,46 @@ namespace Plato.Vs
             e.Handled = true;
         }
 
+        /// <summary>
+        /// A browser process died or stopped answering (bug 6, 2026-12-18).
+        /// Log what happened and rebuild the element on the same sidecar; the
+        /// sidecar and the run live outside the browser and survive. A GPU,
+        /// utility or sandbox helper exit does not take the page with it, so
+        /// those are logged and left to recover by themselves.
+        /// </summary>
+        private void OnProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            var kind = e.ProcessFailedKind;
+            _sidecar.LogNote(
+                "browser process failed: kind=" + kind +
+                " reason=" + e.Reason +
+                " exit=" + e.ExitCode +
+                " process=" + (e.ProcessDescription ?? string.Empty));
+            var rebuild =
+                kind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                kind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                kind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive ||
+                kind == CoreWebView2ProcessFailedKind.FrameRenderProcessExited;
+            if (!rebuild || _disposed)
+            {
+                return;
+            }
+
+            _ = _jtf.RunAsync(async () =>
+            {
+                await _jtf.SwitchToMainThreadAsync();
+                if (_disposed || !ReferenceEquals(sender, _webView?.CoreWebView2))
+                {
+                    return;
+                }
+
+                await RebuildAsync("browser process failed (" + kind + ")");
+            });
+        }
+
         private void OnThemeChanged()
         {
-            _ = ApplyThemeAndFlushAsync();
+            _ = ApplyThemeAsync();
             var sidecar = _sidecar;
             if (sidecar != null)
             {
@@ -500,15 +1274,16 @@ namespace Plato.Vs
             _ = _jtf.RunAsync(async () =>
             {
                 await _jtf.SwitchToMainThreadAsync();
-                var view = _webView;
-                if (_navigated && _coreReady && view?.CoreWebView2 != null)
+                if (_disposed || !_coreReady || _webView?.CoreWebView2 == null)
                 {
-                    view.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(new
-                    {
-                        type = "error",
-                        text = "Plato's agent process stopped. Use a Plato command to restart it.",
-                    }));
+                    return;
                 }
+
+                QueuePostToPage(JsonConvert.SerializeObject(new
+                {
+                    type = "error",
+                    text = "Plato's agent process stopped. Use a Plato command to restart it.",
+                }));
             });
         }
 
@@ -529,7 +1304,9 @@ namespace Plato.Vs
         /// <summary>
         /// A drawn pane whose browser child is gone cannot recover by itself:
         /// the core object still answers, so navigation and posts succeed and
-        /// nothing is drawn. Two consecutive misses rebuild the element.
+        /// nothing is drawn. Two consecutive misses rebuild the element. A
+        /// hidden tab is not checked and not rebuilt; while it is hidden the
+        /// browser is meant to be invisible (and may be asleep).
         /// </summary>
         private void HealthTick()
         {
@@ -538,14 +1315,44 @@ namespace Plato.Vs
                 return;
             }
 
+            if (_paneHidden || !IsVisible)
+            {
+                _misses = 0;
+                return;
+            }
+
             if (!SurfaceReady)
             {
                 return;
             }
 
+            var core = _webView?.CoreWebView2;
+            if (core != null)
+            {
+                try
+                {
+                    if (core.IsSuspended)
+                    {
+                        // The pane is showing, so a sleeping view must wake.
+                        EnsureResumed();
+                        DrainOutbox();
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                    // The check below handles a dead core.
+                }
+            }
+
             if (HasBrowserChild())
             {
                 _misses = 0;
+                if (BrowserBoundsDrifted())
+                {
+                    ScheduleBoundsResync();
+                }
+
                 return;
             }
 
@@ -561,21 +1368,17 @@ namespace Plato.Vs
 
         private bool HasBrowserChild()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             var source = PresentationSource.FromVisual(this) as HwndSource;
             if (source == null || source.Handle == IntPtr.Zero)
             {
                 return false;
             }
 
-            var topLeft = PointToScreen(new Point(0, 0));
-            var bottomRight = PointToScreen(new Point(ActualWidth, ActualHeight));
-            var mine = new RECT
+            if (!TryGetPaneClientRect(source.Handle, out var pane))
             {
-                Left = (int)topLeft.X,
-                Top = (int)topLeft.Y,
-                Right = (int)bottomRight.X,
-                Bottom = (int)bottomRight.Y,
-            };
+                return false;
+            }
 
             var found = false;
             EnumChildWindows(source.Handle, (child, _) =>
@@ -585,13 +1388,12 @@ namespace Plato.Vs
                     return true;
                 }
 
-                if (!GetWindowRect(child, out var rect))
+                if (!IsWindowVisible(child))
                 {
                     return true;
                 }
 
-                if (rect.Right <= mine.Left || rect.Left >= mine.Right ||
-                    rect.Bottom <= mine.Top || rect.Top >= mine.Bottom)
+                if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
                 {
                     return true;
                 }
@@ -600,6 +1402,197 @@ namespace Plato.Vs
                 return false;
             }, IntPtr.Zero);
             return found;
+        }
+
+        /// <summary>
+        /// The pane's client area in screen coordinates. This comes from
+        /// Win32, so it is the same unit as GetWindowRect at any DPI.
+        /// </summary>
+        private static bool TryGetPaneClientRect(IntPtr paneHandle, out RECT rect)
+        {
+            rect = new RECT();
+            if (paneHandle == IntPtr.Zero || !GetClientRect(paneHandle, out var client))
+            {
+                return false;
+            }
+
+            var topLeft = new POINT { X = client.Left, Y = client.Top };
+            if (!ClientToScreen(paneHandle, ref topLeft))
+            {
+                return false;
+            }
+
+            var bottomRight = new POINT { X = client.Right, Y = client.Bottom };
+            if (!ClientToScreen(paneHandle, ref bottomRight))
+            {
+                return false;
+            }
+
+            rect = new RECT
+            {
+                Left = topLeft.X,
+                Top = topLeft.Y,
+                Right = bottomRight.X,
+                Bottom = bottomRight.Y,
+            };
+            return true;
+        }
+
+        private static bool Overlaps(RECT a, RECT b) =>
+            a.Right > b.Left && a.Left < b.Right && a.Bottom > b.Top && a.Top < b.Bottom;
+
+        private static bool BoundsDiffer(RECT a, RECT b, int tolerance) =>
+            Math.Abs(a.Left - b.Left) > tolerance ||
+            Math.Abs(a.Top - b.Top) > tolerance ||
+            Math.Abs(a.Right - b.Right) > tolerance ||
+            Math.Abs(a.Bottom - b.Bottom) > tolerance;
+
+        private bool BrowserBoundsDrifted()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.Handle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            {
+                return false;
+            }
+
+            var drifted = false;
+            EnumChildWindows(source.Handle, (child, _) =>
+            {
+                if (ClassOf(child) != BrowserChildClass || GetParent(child) != source.Handle)
+                {
+                    return true;
+                }
+
+                if (!IsWindowVisible(child) || !GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
+                {
+                    return true;
+                }
+
+                if (BoundsDiffer(rect, pane, BoundsTolerance))
+                {
+                    drifted = true;
+                    return false;
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return drifted;
+        }
+
+        /// <summary>
+        /// Called by the tool window's OnMove, OnSize and OnDockableChange
+        /// (and after a show): let WPF layout run, then make the native
+        /// browser window match the pane again if it is still behind.
+        /// </summary>
+        internal void NotifyFrameGeometryChanged()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_disposed || _paneHidden)
+            {
+                return;
+            }
+
+            ScheduleBoundsResync();
+        }
+
+        private void ScheduleBoundsResync()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_disposed || _paneHidden || _boundsResyncScheduled || !SurfaceReady)
+            {
+                return;
+            }
+
+            _boundsResyncScheduled = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _boundsResyncScheduled = false;
+                ResyncBrowserBounds();
+            }), DispatcherPriority.Background);
+        }
+
+        private void ResyncBrowserBounds()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_disposed || _paneHidden || !_coreReady || !SurfaceReady)
+            {
+                return;
+            }
+
+            var view = _webView;
+            if (view == null)
+            {
+                return;
+            }
+
+            try
+            {
+                InvalidateMeasure();
+                InvalidateArrange();
+                Host.InvalidateMeasure();
+                Host.InvalidateArrange();
+                UpdateLayout();
+                Host.UpdateLayout();
+                view.UpdateLayout();
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("layout resync failed: " + error.GetType().Name + ": " + error.Message);
+                return;
+            }
+
+            var source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.Handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (!TryGetPaneClientRect(source.Handle, out var pane))
+            {
+                return;
+            }
+
+            SetBrowserChildrenVisible(true);
+            EnumChildWindows(source.Handle, (child, _) =>
+            {
+                if (ClassOf(child) != BrowserChildClass || GetParent(child) != source.Handle)
+                {
+                    return true;
+                }
+
+                if (!GetWindowRect(child, out var rect) || !Overlaps(rect, pane))
+                {
+                    return true;
+                }
+
+                if (!BoundsDiffer(rect, pane, BoundsTolerance))
+                {
+                    return true;
+                }
+
+                var origin = new POINT { X = pane.Left, Y = pane.Top };
+                if (ScreenToClient(source.Handle, ref origin))
+                {
+                    SetWindowPos(
+                        child,
+                        IntPtr.Zero,
+                        origin.X,
+                        origin.Y,
+                        pane.Right - pane.Left,
+                        pane.Bottom - pane.Top,
+                        SwpNoZOrder | SwpNoActivate | SwpNoOwnerZOrder);
+                    _sidecar.LogNote(
+                        "browser bounds resynced to " + (pane.Right - pane.Left) + "x" + (pane.Bottom - pane.Top));
+                }
+
+                return false;
+            }, IntPtr.Zero);
         }
 
         /// <summary>
@@ -675,6 +1668,13 @@ namespace Plato.Vs
             public int Bottom;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
         [DllImport("user32.dll")]
         private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
 
@@ -683,6 +1683,34 @@ namespace Plato.Vs
 
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd,
+            IntPtr insertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern bool DestroyWindow(IntPtr hWnd);
@@ -723,6 +1751,12 @@ namespace Plato.Vs
                 _sidecar.Exited -= OnSidecarExited;
             }
 
+            lock (_incomingGate)
+            {
+                _incomingPosts.Clear();
+            }
+
+            _outbox.Clear();
             DetachView();
         }
     }

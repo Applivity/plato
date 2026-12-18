@@ -692,6 +692,13 @@ function roughTokens(text: string): number {
  * per turn from the composite ref (`copilot:<model id>`), so a model switch in
  * the composer needs no new instance.
  */
+/**
+ * 2026-12-18: how long a Copilot request may stay silent before Plato cancels
+ * it. A stream that sends nothing for this long is a hung request; the cancel
+ * lets the run end with a clear sentence instead of waiting for ever.
+ */
+export const STREAM_IDLE_TIMEOUT_MS = 120_000;
+
 export class CopilotProvider implements ChatProvider {
   readonly id = 'copilot' as const;
   /**
@@ -701,8 +708,15 @@ export class CopilotProvider implements ChatProvider {
    */
   readonly midTurnTools: boolean;
 
-  /** The host's kind (`vs` names Visual Studio in refusal copy). */
-  constructor(private readonly host?: string) {
+  /**
+   * The host's kind (`vs` names Visual Studio in refusal copy). The idle
+   * timeout is a second argument so tests can exercise the cancel path
+   * without waiting two minutes.
+   */
+  constructor(
+    private readonly host?: string,
+    private readonly idleTimeoutMs: number = STREAM_IDLE_TIMEOUT_MS,
+  ) {
     this.midTurnTools = host === 'vs';
   }
 
@@ -790,11 +804,22 @@ export class CopilotProvider implements ChatProvider {
       req as TurnRequest & { invokeTool?: LiveToolInvoker }
     ).invokeTool;
     let liveInvoked = false;
+    // 2026-12-18: the mid-turn exchanges this request carried. They are part
+    // of the request's tokens even though the loop's `messages` never see
+    // them (the provider ran the tools itself), so the usage estimate counts
+    // them below.
+    const liveExchanges: Array<{ name: string; args: unknown; output: string }> = [];
     const live = liveInvoke === undefined
       ? undefined
       : async (name: string, args: unknown): Promise<{ ok: boolean; output: string }> => {
           liveInvoked = true;
-          return await liveInvoke(name, args);
+          const result = await liveInvoke(name, args);
+          const output =
+            typeof result?.output === 'string'
+              ? result.output
+              : String(result?.output ?? '');
+          liveExchanges.push({ name, args, output });
+          return result;
         };
     const requestOptions: (vscode.LanguageModelChatRequestOptions & {
       __platoInvokeTool?: LiveToolInvoker;
@@ -823,7 +848,29 @@ export class CopilotProvider implements ChatProvider {
       }
     };
 
+    // 2026-12-18: a silent Copilot stream (no part at all for the idle
+    // timeout) is cancelled with a clear error instead of hanging the run.
+    let timedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const armIdle = (): void => {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        source.cancel();
+      }, this.idleTimeoutMs);
+    };
+    const timeoutSentence = (): string => {
+      const waited = this.idleTimeoutMs >= 1000
+        ? `${Math.round(this.idleTimeoutMs / 1000)} seconds`
+        : `${this.idleTimeoutMs} ms`;
+      return (
+        `GitHub Copilot stopped answering: no response for ${waited}, so Plato cancelled the request. ` +
+        'Try again, or choose another Copilot model in Settings → Providers.'
+      );
+    };
+
     try {
+      armIdle();
       const response = await model.sendRequest(
         messages,
         // No `justification` (2026-12-11, founder): VS Code renders one only
@@ -832,7 +879,9 @@ export class CopilotProvider implements ChatProvider {
         requestOptions,
         source.token,
       );
+      armIdle();
       for await (const part of response.stream) {
+        armIdle();
         if (part instanceof vscode.LanguageModelTextPart) {
           pending += part.value;
           text += part.value;
@@ -853,6 +902,11 @@ export class CopilotProvider implements ChatProvider {
         // model (thinking, images back); ignoring them is deliberate.
       }
       flush();
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+      if (timedOut) throw new Error(timeoutSentence());
       // The Visual Studio service answers a cancelled request with Success
       // and no parts (probe 2026-12-14). The caller's aborted token is the
       // truth; an empty answer is not a completed turn.
@@ -860,6 +914,7 @@ export class CopilotProvider implements ChatProvider {
         throw new Error('cancelled');
       }
     } catch (error) {
+      if (timedOut) throw new Error(timeoutSentence());
       if (req.signal?.aborted === true) {
         const cancelled = new Error('cancelled');
         cancelled.name = 'AbortError';
@@ -881,6 +936,7 @@ export class CopilotProvider implements ChatProvider {
       }
       throw new Error(copilotRefusal(error, this.host).message);
     } finally {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
       req.signal?.removeEventListener('abort', abort);
       source.dispose();
     }
@@ -905,8 +961,21 @@ export class CopilotProvider implements ChatProvider {
       }
     }
     if (tools.length > 0) inputTokens += roughTokens(JSON.stringify(tools));
+    // 2026-12-18: a mid-turn exchange (the model's tool call and the tool's
+    // result) was carried by this request. The loop's messages never hold it
+    // because the provider ran the tool itself, so count it here: its result
+    // is input the model saw, its call is output the model produced.
+    const liveCalls = liveExchanges
+      .map((ex) => JSON.stringify({ name: ex.name, args: ex.args }))
+      .join('');
+    if (liveCalls.length > 0) {
+      inputTokens += roughTokens(liveCalls);
+      for (const ex of liveExchanges) inputTokens += roughTokens(ex.output);
+    }
     const outputTokens = roughTokens(
-      text + JSON.stringify(finalContent.filter((b) => b.type === 'tool_use')),
+      text +
+        JSON.stringify(finalContent.filter((b) => b.type === 'tool_use')) +
+        liveCalls,
     );
 
     return {

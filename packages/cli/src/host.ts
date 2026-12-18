@@ -958,8 +958,9 @@ export function createStreamSink(io: RunIo, format: OutputFormat): RunSink {
       return answer !== null && /^(y|yes)$/i.test(answer.trim());
     },
     async outsidePath(card) {
+      // The session answer covers every later outside path, read or write;
+      // the card already said so, and later calls are allowed without a repeat notice.
       if (outsideAllowed) {
-        io.err('Plato did not ask — you allowed outside paths for this session.\n');
         return 'session';
       }
       io.err(`\n${card.title}\n`);

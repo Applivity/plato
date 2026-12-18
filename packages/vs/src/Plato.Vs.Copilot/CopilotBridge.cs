@@ -40,6 +40,134 @@ namespace Plato.Vs.Bridge
         private const string ClientId = "Plato.Vs";
         private const int MaxToolDescription = 1024;
 
+        // 2026-12-18: a send that waits this long on the Copilot service with
+        // no answer and no tool call in flight fails with a clear error and
+        // releases the conversation gate. Time spent inside a live tool call
+        // (an approval card, a long command) does not count: the deadline is
+        // paused while the tool runs and re-armed when it returns.
+        private static readonly TimeSpan SendIdleTimeout = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// The idle deadline for one send. Token is what the service sees
+        /// (user cancel or timeout); Expired completes only when the timeout
+        /// fired. Pause/Resume exclude live tool calls from the idle count.
+        /// </summary>
+        private sealed class SendDeadline : IDisposable
+        {
+            private readonly object _gate = new object();
+            private readonly CancellationTokenSource _timeout = new CancellationTokenSource();
+            private readonly CancellationTokenSource _linked;
+            private int _paused;
+            private bool _disposed;
+
+            public SendDeadline(CancellationToken userToken)
+            {
+                _linked = CancellationTokenSource.CreateLinkedTokenSource(userToken, _timeout.Token);
+                Expired = Task.Delay(Timeout.Infinite, _timeout.Token);
+                _timeout.CancelAfter(SendIdleTimeout);
+            }
+
+            public CancellationToken Token => _linked.Token;
+
+            public Task Expired { get; }
+
+            public bool TimedOut
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _timeout.IsCancellationRequested && _paused == 0;
+                    }
+                }
+            }
+
+            public void Pause()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _paused++;
+                    try
+                    {
+                        _timeout.CancelAfter(Timeout.Infinite);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }
+
+            public void Resume()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    if (_paused > 0)
+                    {
+                        _paused--;
+                    }
+
+                    if (_paused == 0)
+                    {
+                        try
+                        {
+                            _timeout.CancelAfter(SendIdleTimeout);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _disposed = true;
+                }
+
+                try
+                {
+                    _timeout.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
+                try
+                {
+                    _timeout.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    _linked.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
         private sealed class SessionEntry
         {
             public SemaphoreSlim Gate { get; } = new SemaphoreSlim(1, 1);
@@ -279,6 +407,7 @@ namespace Plato.Vs.Bridge
             var tools = parameters["tools"] as JArray ?? new JArray();
 
             var cts = new CancellationTokenSource();
+            using var deadline = new SendDeadline(cts.Token);
             lock (_gate)
             {
                 _inflight[requestId] = cts;
@@ -288,17 +417,17 @@ namespace Plato.Vs.Bridge
             _log("copilot.send " + requestId + " model=" + modelId + " tools=" + tools.Count);
             try
             {
-                var service = await GetServiceAsync(cts.Token).ConfigureAwait(false);
-                await RequireBackendAsync(service, cts.Token).ConfigureAwait(false);
+                var service = await GetServiceAsync(deadline.Token).ConfigureAwait(false);
+                await RequireBackendAsync(service, deadline.Token).ConfigureAwait(false);
                 var key = string.IsNullOrEmpty(conversationId) ? "default" : conversationId!;
                 var entry = GetSessionEntry(key);
-                await entry.Gate.WaitAsync(cts.Token).ConfigureAwait(false);
+                await entry.Gate.WaitAsync(deadline.Token).ConfigureAwait(false);
                 try
                 {
                     entry.Session ??= await StartSessionAsync(
                         service,
                         "plato-" + key,
-                        cts.Token).ConfigureAwait(false);
+                        deadline.Token).ConfigureAwait(false);
                     var request = BuildRequest(
                         modelId!,
                         family,
@@ -306,8 +435,38 @@ namespace Plato.Vs.Bridge
                         messages,
                         tools,
                         requestId,
-                        cts.Token);
-                    var response = await entry.Session.SendRequestAsync(request, cts.Token).ConfigureAwait(false);
+                        deadline);
+                    var session = entry.Session;
+                    var sendTask = session.SendRequestAsync(request, deadline.Token);
+                    if (await Task.WhenAny(sendTask, deadline.Expired).ConfigureAwait(false) != sendTask)
+                    {
+                        // The idle deadline fired and the service has not
+                        // answered yet. Give cancellation a short grace to
+                        // unwind the call; if the service ignores it, detach
+                        // this session so the conversation gate is not held
+                        // forever by a send that never returns.
+                        var settled = await Task.WhenAny(sendTask, Task.Delay(CancelGrace)).ConfigureAwait(false);
+                        ObserveAbandoned(sendTask);
+                        if (cts.IsCancellationRequested)
+                        {
+                            _log("copilot.send " + requestId + " cancelled after " + started.ElapsedMilliseconds + " ms");
+                            return new { status = "Cancelled", model = (string?)null, canRetry = false, parts = Array.Empty<object>() };
+                        }
+
+                        if (settled != sendTask)
+                        {
+                            DetachSession(key, entry);
+                            _log("copilot.send " + requestId + " timed out after " + started.ElapsedMilliseconds + " ms; the service ignored cancellation, session detached");
+                        }
+                        else
+                        {
+                            _log("copilot.send " + requestId + " timed out after " + started.ElapsedMilliseconds + " ms");
+                        }
+
+                        return TimeoutResult();
+                    }
+
+                    var response = await sendTask.ConfigureAwait(false);
                     var mapped = MapResponse(requestId, response, cts.IsCancellationRequested);
                     _log("copilot.send " + requestId + " finished in " + started.ElapsedMilliseconds + " ms");
                     return mapped;
@@ -321,6 +480,17 @@ namespace Plato.Vs.Bridge
             {
                 return new { status = "Cancelled", model = (string?)null, canRetry = false, parts = Array.Empty<object>() };
             }
+            catch (OperationCanceledException) when (deadline.TimedOut)
+            {
+                _log("copilot.send " + requestId + " timed out after " + started.ElapsedMilliseconds + " ms while waiting on the Copilot service");
+                return TimeoutResult();
+            }
+            catch (Exception error) when (deadline.TimedOut && !cts.IsCancellationRequested)
+            {
+                _log("copilot.send " + requestId + " timed out after " + started.ElapsedMilliseconds +
+                    " ms while waiting on the Copilot service (" + error.GetType().Name + ": " + error.Message + ")");
+                return TimeoutResult();
+            }
             finally
             {
                 lock (_gate)
@@ -328,8 +498,50 @@ namespace Plato.Vs.Bridge
                     _inflight.Remove(requestId);
                 }
 
+                deadline.Dispose();
                 cts.Dispose();
             }
+        }
+
+        private static object TimeoutResult() => new
+        {
+            status = "Failure",
+            model = (string?)null,
+            canRetry = true,
+            parts = Array.Empty<object>(),
+            error = "GitHub Copilot in Visual Studio did not answer within " +
+                (int)SendIdleTimeout.TotalMinutes +
+                " minutes. Plato cancelled the request; send again to retry.",
+        };
+
+        private void DetachSession(string key, SessionEntry entry)
+        {
+            lock (_gate)
+            {
+                if (_sessions.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+                {
+                    _sessions.Remove(key);
+                }
+            }
+
+            var session = entry.Session;
+            entry.Session = null;
+            try
+            {
+                (session as IDisposable)?.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void ObserveAbandoned(Task task)
+        {
+            _ = task.ContinueWith(
+                completed => { _ = completed.Exception; },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         /// <summary>copilot.cancel { requestId }: abort the send's token.</summary>
@@ -370,7 +582,7 @@ namespace Plato.Vs.Bridge
             JArray messages,
             JArray tools,
             string requestId,
-            CancellationToken cancellationToken)
+            SendDeadline deadline)
         {
             var requestedFamily = string.IsNullOrEmpty(family) ? modelId : family!;
             CopilotModelRequest modelRequest;
@@ -479,7 +691,13 @@ namespace Plato.Vs.Bridge
                         Arguments = arguments,
                         IsEnabledByDefault = true,
                         ReturnType = CopilotTypeName.Get(typeof(string)),
-                        Function = new BridgeFunction(_invokeTool, requestId, name!, cancellationToken),
+                        Function = new BridgeFunction(
+                            _invokeTool,
+                            requestId,
+                            name!,
+                            deadline.Token,
+                            deadline.Pause,
+                            deadline.Resume),
                     };
                     functions.Add(descriptor);
                 }
@@ -921,18 +1139,24 @@ namespace Plato.Vs.Bridge
             private readonly string _requestId;
             private readonly string _name;
             private readonly CancellationToken _requestToken;
+            private readonly Action? _activityStarted;
+            private readonly Action? _activityFinished;
             private int _disposed;
 
             public BridgeFunction(
                 Func<string, string, JToken?, CancellationToken, Task<string>> invoke,
                 string requestId,
                 string name,
-                CancellationToken requestToken)
+                CancellationToken requestToken,
+                Action? activityStarted,
+                Action? activityFinished)
             {
                 _invoke = invoke;
                 _requestId = requestId;
                 _name = name;
                 _requestToken = requestToken;
+                _activityStarted = activityStarted;
+                _activityFinished = activityFinished;
             }
 
             public async Task<CopilotFunctionResult> InvokeAsync(
@@ -958,9 +1182,20 @@ namespace Plato.Vs.Bridge
                         return Result(output);
                     }
 
-                    using (var linked = CancellationTokenSource.CreateLinkedTokenSource(_requestToken, cancellationToken))
+                    // Time spent inside a live tool call (an approval card,
+                    // a long command) is not time the model kept the send
+                    // waiting; pause the idle deadline and re-arm it after.
+                    _activityStarted?.Invoke();
+                    try
                     {
-                        output = await _invoke(_requestId, _name, args, linked.Token).ConfigureAwait(false);
+                        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(_requestToken, cancellationToken))
+                        {
+                            output = await _invoke(_requestId, _name, args, linked.Token).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        _activityFinished?.Invoke();
                     }
                 }
                 catch (OperationCanceledException)

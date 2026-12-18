@@ -111,6 +111,19 @@ describe('ShellManager (D49m)', () => {
     await m.kill(s.id);
   });
 
+  it('returns promptly when the signal is already aborted', async () => {
+    const m = new ShellManager();
+    const s = m.start(root(), LONG_RUNNING);
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const t0 = Date.now();
+    const r = await m.read(s.id, 20_000, ctrl.signal);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('running');
+    await m.kill(s.id);
+  });
+
   it('kills a running shell', async () => {
     const m = new ShellManager();
     const s = m.start(root(), LONG_RUNNING);

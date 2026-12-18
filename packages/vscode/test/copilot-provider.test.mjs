@@ -60,6 +60,7 @@ const {
   listCopilotModels,
   mergeSystem,
   refusalSentence,
+  STREAM_IDLE_TIMEOUT_MS,
   SYSTEM_BLOCK_OPEN,
 } = createRequire(import.meta.url)(OUT);
 
@@ -825,6 +826,35 @@ console.log('copilot provider: error mapping ok');
     'so the loop does not execute the tool a second time',
   );
 
+  // 2026-12-18: the mid-turn exchange is part of this request's tokens. The
+  // loop's messages never carry it (the provider ran the tool itself), so the
+  // estimate must add the call and the tool's output on top of the plain
+  // request's count.
+  const plain = resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        capabilities: { supportsToolCalling: true },
+        script: [{ kind: 'text', text: 'pong:7' }],
+      },
+    ],
+  });
+  const plainResponse = await new CopilotProvider('vs').completeTurn(
+    baseRequest({
+      tools,
+      invokeTool: async () => ({ ok: true, output: 'pong:7' }),
+    }),
+  );
+  assert.ok(
+    response.usage.inputTokens >= plainResponse.usage.inputTokens + 5,
+    'the live tool call and its result are counted as input',
+  );
+  assert.ok(
+    response.usage.outputTokens > plainResponse.usage.outputTokens,
+    'the model-authored tool call is counted as output',
+  );
+  assert.equal(plain.requests.length, 1);
+
   // A host that ignores the non-standard option (real VS Code) never invokes
   // the callback, so its tool_use block is returned exactly as before.
   const ignored = resetFake({
@@ -955,6 +985,68 @@ console.log('copilot provider: error mapping ok');
     'the Auto-mode refusal names Visual Studio in the VS host',
   );
   console.log('copilot provider: Visual Studio wording ok');
+}
+
+/* ----------------------------------------- silent stream idle timeout (2026-12-18) */
+
+{
+  assert.equal(
+    STREAM_IDLE_TIMEOUT_MS,
+    120_000,
+    'the production idle timeout is two minutes',
+  );
+
+  // Nothing at all arrives: the wait step blocks until the token is cancelled.
+  const silent = resetFake({
+    models: [{ id: 'fake-model', script: [{ kind: 'wait' }, { kind: 'text', text: 'late' }] }],
+  });
+  await assert.rejects(
+    new CopilotProvider(undefined, 30).completeTurn(baseRequest()),
+    (error) => {
+      assert.match(error.message, /GitHub Copilot stopped answering: no response for 30 ms/);
+      assert.match(error.message, /Try again, or choose another Copilot model/);
+      return true;
+    },
+    'a silent stream is cancelled with a clear error instead of hanging',
+  );
+  assert.equal(
+    silent.requests[0].token.isCancellationRequested,
+    true,
+    'the LM token was cancelled on timeout',
+  );
+
+  // The stream answers once, then goes silent.
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [{ kind: 'text', text: 'Hel' }, { kind: 'delay', ms: 200 }, { kind: 'text', text: 'lo' }],
+      },
+    ],
+  });
+  const started = Date.now();
+  await assert.rejects(
+    new CopilotProvider(undefined, 30).completeTurn(baseRequest()),
+    /stopped answering: no response for 30 ms/,
+    'a stream that stalls after its first part also times out',
+  );
+  assert.ok(
+    Date.now() - started < 400,
+    'the timeout used the configured idle window, not the default two minutes',
+  );
+
+  // A normal answer inside the window is unaffected.
+  resetFake({
+    models: [
+      {
+        id: 'fake-model',
+        script: [{ kind: 'delay', ms: 15 }, { kind: 'text', text: 'ok' }],
+      },
+    ],
+  });
+  const fine = await new CopilotProvider(undefined, 200).completeTurn(baseRequest());
+  assert.deepEqual(fine.content, [{ type: 'text', text: 'ok' }]);
+  console.log('copilot provider: stream idle timeout ok');
 }
 
 /* ------------------------------------------------------ signed out and probe */
