@@ -72,11 +72,20 @@ function redact(event: AgentEvent): Record<string, unknown> {
   const e = event as unknown as Record<string, unknown>;
   switch (event.type) {
     case 'tool-event': {
-      const { args: _args, output: _output, ...rest } = e;
+      // 2026-12-19: `excerpt` is tool output too (a bounded slice); a run
+      // record never carries raw or excerpted tool results.
+      const { args: _args, output: _output, excerpt: _excerpt, ...rest } = e;
       return rest;
     }
     case 'approval-requested': {
       const { preview: _preview, ...rest } = e;
+      return rest;
+    }
+    case 'context-compacted': {
+      // 2026-12-19: the summary is model prose derived from tool results, and
+      // the run record has never carried result content. Hosts still get it on
+      // the live bus event to persist as the log's compact row.
+      const { summary: _summary, ...rest } = e;
       return rest;
     }
     default:

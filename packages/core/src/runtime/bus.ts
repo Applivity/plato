@@ -26,6 +26,19 @@ export interface Guidance {
   from: GuidanceFrom;
 }
 
+/**
+ * 2026-12-19: where a persisted in-run compaction boundary belongs in the
+ * host's chat log. The loop cannot know host row indexes for messages it made
+ * during the run, so it names the first kept message by what the host can
+ * locate: the run's opening task row, a tool call's row, a history row, or
+ * the end of the log (the final answer row is written after).
+ */
+export type CompactionBoundary =
+  | { kind: 'task' }
+  | { kind: 'tool'; callId: string }
+  | { kind: 'row'; index: number }
+  | { kind: 'end' };
+
 export type ToolPhase =
   | 'requested'
   | 'allowed'
@@ -107,8 +120,19 @@ export type AgentEvent =
       tool: string;
       phase: ToolPhase;
       ok?: boolean;
+      /**
+       * The provider's tool-use id for this call. A host stores it on the row
+       * so a persisted compaction boundary can name the first kept call.
+       */
+      id?: string;
       /** Present for bridge parity; transcripts strip it (D24c). */
       args?: unknown;
+      /**
+       * 2026-12-19: bounded, post-scrub excerpt of what the tool returned, for
+       * a host to carry beside the receipt on the tool row. Transcripts strip
+       * it (D24c); the raw result never reaches this event.
+       */
+      excerpt?: string;
       /**
        * D49hg/D49hh: tail of a failed tool's output, or a successful shell
        * command's output, in memory only so an observer can see why a command
@@ -188,6 +212,12 @@ export type AgentEvent =
       assistant: number;
       tool: number;
       /**
+       * Fixed prompt overhead for the retained-memory ring: the base system
+       * prompt (without any in-run summary) plus the offered tool definitions.
+       * Live tool results and the compaction summary are not part of it.
+       */
+      overhead: number;
+      /**
        * Provider-reported inputTokens from the previous turn, when
        * available. Lets the tooltip compare the estimate with the
        * authoritative number from the last request.
@@ -208,6 +238,14 @@ export type AgentEvent =
       afterTokens: number;
       summaryTokens: number;
       keptMessages: number;
+      /**
+       * The summary the summariser produced. The host persists it as the one
+       * `compact` row in its chat log at `keptFrom`, so the next turn carries
+       * the summary knowledge instead of losing it when the run ends.
+       */
+      summary: string;
+      /** Where the first kept message sits in the host's chat log. */
+      keptFrom: CompactionBoundary;
     }
   | {
       /**

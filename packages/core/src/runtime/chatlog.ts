@@ -67,12 +67,25 @@ export interface LogRow {
    * rebuild the very weight compaction exists to shed.
    */
   readonly digest?: string | undefined;
+  /**
+   * 2026-12-19: a short, capped excerpt of what the tool returned, carried
+   * beside the receipt so the next turn has a bounded piece of the result
+   * without keeping the raw output. Generated in core from the post-scrub
+   * result (`excerptToolResult`) and never for a protected path. The raw
+   * result itself is still stripped and never persisted.
+   */
+  readonly excerpt?: string | undefined;
   /** Whether the tool succeeded. Only meaningful on a tool row. */
   readonly ok?: boolean | undefined;
   /** The tool's name. Only meaningful on a tool row. */
   readonly tool?: string | undefined;
   /** The tool row's phase, so a refusal reads differently from a failure. */
   readonly phase?: string | undefined;
+  /**
+   * Set on a refused tool row (D49aq): which guard stopped the call. Lets a
+   * later request say a refusal was a guard decision, not a tool failure.
+   */
+  readonly reason?: string | undefined;
   /**
    * D49cq: who sent a message from another session, as the row shows it
    * ("From <name>"), and which host it came from. Read when a later run replays
@@ -115,6 +128,13 @@ export interface RequestTurn {
   role: 'user' | 'assistant';
   text: string;
   /**
+   * Index of the first log row this turn was built from, set by `planRequest`.
+   * Never sent to the provider: the loop uses it only to report where a
+   * persisted compaction boundary belongs in the host's log. Absent on a
+   * caller-built turn (plain history, synthetic notice).
+   */
+  sourceRow?: number;
+  /**
    * Attachments (2026-11-30): image bytes the host loaded for this turn. The
    * engine carries what it is given and never decides which images exist. When
    * absent the loop builds exactly today's text-only message.
@@ -147,6 +167,72 @@ export function isToolRow(row: LogRow): boolean {
 /** D49ag: the longest a single tool digest may be. */
 export const DIGEST_MAX = 220;
 
+/** The most one receipt excerpt may add to its line, separator included. */
+export const EXCERPT_MAX = 1000;
+
+/** The separator `toolLine` puts between the receipt and its excerpt. */
+export const EXCERPT_SEPARATOR = ' — ';
+
+const EXCERPT_STORED_MAX = EXCERPT_MAX - EXCERPT_SEPARATOR.length;
+
+/**
+ * Keeps at most `max` characters from a single-line value, preserving both its
+ * start and its end when it is cut. The ellipsis is part of the budget.
+ */
+function clipEnds(s: string, max: number): string {
+  if (s.length <= max) return s;
+  if (max <= 1) return s.slice(0, Math.max(0, max));
+  const head = Math.ceil((max - 1) / 2);
+  const tail = max - 1 - head;
+  return s.slice(0, head) + '…' + (tail > 0 ? s.slice(s.length - tail) : '');
+}
+
+/**
+ * Joins a list of short items into at most `max` characters. When the whole
+ * list does not fit, the middle items go first and an explicit count of the
+ * omitted items stays — a long path list is never cut mid-path.
+ */
+function packList(items: readonly string[], max: number): string {
+  for (let n = items.length; n >= 1; n -= 1) {
+    const omitted = items.length - n;
+    const headCount = Math.ceil(n / 2);
+    const tailCount = n - headCount;
+    const body = [
+      ...items.slice(0, headCount),
+      ...(tailCount > 0 ? items.slice(items.length - tailCount) : []),
+    ].join(' ');
+    const out = omitted > 0 ? `${body} … +${omitted} more` : body;
+    if (out.length <= max) return out;
+    if (n === 1) return clipEnds(out, max);
+  }
+  return '';
+}
+
+/**
+ * A bounded, single-line digest of unknown MCP arguments: short scalar values
+ * are named, long strings are reduced to their length, and containers to their
+ * size. It follows the same argument policy as the named tools — enough to find
+ * or repeat the call, never a whole body.
+ */
+function mcpArgsDigest(args: Record<string, unknown>): string {
+  const pieces: string[] = [];
+  for (const key of Object.keys(args)) {
+    const v = args[key];
+    if (v === undefined) continue;
+    if (typeof v === 'string') {
+      const s = v.replace(/\s+/g, ' ').trim();
+      pieces.push(s.length <= 40 ? `${key}=${s}` : `${key}(${v.length} chars)`);
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      pieces.push(`${key}=${String(v)}`);
+    } else if (Array.isArray(v)) {
+      pieces.push(`${key}[${v.length}]`);
+    } else if (v !== null && typeof v === 'object') {
+      pieces.push(`${key}{…}`);
+    }
+  }
+  return packList(pieces, DIGEST_MAX);
+}
+
 /**
  * D49ag: one line saying what a tool call was FOR.
  *
@@ -166,21 +252,50 @@ export function digestToolCall(
   const one = (v: unknown, max: number): string => {
     if (typeof v !== 'string') return '';
     const s = v.replace(/\s+/g, ' ').trim();
-    return s.length > max ? s.slice(0, max - 1) + '…' : s;
+    return clipEnds(s, max);
   };
   const parts: string[] = [];
   // The path-bearing tools share one source of truth (D49k) — a tool that gains
   // a path argument in `pathArgsOf` gets it in the digest with no change here.
-  for (const p of pathArgsOf(tool, args)) {
-    const s = one(p, 90);
-    if (s.length > 0) parts.push(s);
+  // An atomic patch names every file it touches, packed so no path is cut.
+  if (tool === 'apply_patch') {
+    const paths = pathArgsOf(tool, args)
+      .map((p) => one(p, 90))
+      .filter((p) => p.length > 0);
+    if (paths.length > 0) parts.push(packList(paths, DIGEST_MAX));
+  } else {
+    for (const p of pathArgsOf(tool, args)) {
+      const s = one(p, 90);
+      if (s.length > 0) parts.push(s);
+    }
+  }
+  if (tool.startsWith('mcp_')) {
+    const mcp = mcpArgsDigest(args);
+    if (mcp.length > 0) parts.push(mcp);
   }
   switch (tool) {
+    case 'read_file': {
+      // The window matters when re-reading the same passage, but its defaults
+      // add nothing to a plain read.
+      const off = args['offset'];
+      const lim = args['limit'];
+      if (typeof off === 'number' && Number.isFinite(off) && off > 1) {
+        parts.push(`offset ${Math.trunc(off)}`);
+      }
+      if (typeof lim === 'number' && Number.isFinite(lim)) {
+        parts.push(`limit ${Math.trunc(lim)}`);
+      }
+      break;
+    }
     case 'grep': {
       const pat = one(args['pattern'], 70);
-      if (pat.length > 0) parts.push('for ' + pat);
+      if (pat.length > 0) {
+        parts.push('for ' + pat + (args['regex'] === true ? ' (regex)' : ''));
+      }
       const glob = one(args['glob'], 50);
       if (glob.length > 0) parts.push('in ' + glob);
+      const mode = one(args['mode'], 24);
+      if (mode.length > 0 && mode !== 'content') parts.push('mode ' + mode);
       break;
     }
     case 'glob': {
@@ -189,12 +304,13 @@ export function digestToolCall(
       break;
     }
     case 'shell': {
-      const cmd = one(args['command'], 140);
-      if (cmd.length > 0) parts.push(cmd);
+      const bg = args['run_in_background'] === true;
       // A background shell is still running when the row is written, which is
       // what the later `bash_output` / `kill_shell` rows refer to. Without this a
       // memory reads as a command that finished and two calls on a bare number.
-      if (args['run_in_background'] === true) parts.push('(background)');
+      const suffix = bg ? ' (background)' : '';
+      const cmd = one(args['command'], DIGEST_MAX - suffix.length);
+      if (cmd.length > 0) parts.push(cmd + suffix);
       break;
     }
     case 'web_fetch': {
@@ -252,11 +368,61 @@ export function digestToolCall(
       }
       break;
     }
+    case 'skill': {
+      // The skill name is what re-loads it; its arguments stay out of the log
+      // like a relay message's text, with only their size kept.
+      const name = one(args['name'], 60);
+      if (name.length > 0) parts.push(name);
+      const a = args['args'];
+      if (typeof a === 'string' && a.length > 0) {
+        parts.push(`(${a.length} chars args)`);
+      }
+      break;
+    }
+    case 'list_sessions': {
+      parts.push('running sessions');
+      break;
+    }
     default:
       break;
   }
   const out = parts.join(' ').trim();
-  return out.length > DIGEST_MAX ? out.slice(0, DIGEST_MAX - 1) + '…' : out;
+  return out.length > DIGEST_MAX ? clipEnds(out, DIGEST_MAX) : out;
+}
+
+/**
+ * Cuts a tool result down to the bounded excerpt a later turn carries beside
+ * its receipt. The input must already be post-scrub: this function only
+ * formats and caps. `max` is the stored excerpt budget; the rendered line adds
+ * `EXCERPT_SEPARATOR`, so the default keeps the whole addition at `EXCERPT_MAX`.
+ */
+export function excerptToolResult(
+  output: string,
+  max: number = EXCERPT_STORED_MAX,
+): string {
+  const text = output.replace(/\r\n?/g, '\n').trim();
+  if (text.length === 0) return '';
+  if (text.length <= max) return text;
+  if (max <= 8) return clipEnds(text.replace(/\s+/g, ' '), Math.max(1, max));
+  let marker = '\n… …\n';
+  let omitted = text.length;
+  let keep = 0;
+  for (let i = 0; i < 10; i += 1) {
+    keep = max - marker.length;
+    if (keep <= 0) break;
+    omitted = text.length - keep;
+    const next = `\n… [${omitted} chars omitted] …\n`;
+    if (next === marker) break;
+    marker = next;
+  }
+  if (keep <= 0) return clipEnds(text.replace(/\s+/g, ' '), Math.max(1, max));
+  const head = Math.ceil(keep * 0.6);
+  const tail = keep - head;
+  return (
+    text.slice(0, head) +
+    marker +
+    (tail > 0 ? text.slice(text.length - tail) : '')
+  );
 }
 
 /**
@@ -265,6 +431,9 @@ export function digestToolCall(
  * A refusal and a failure are different facts and are said differently: "not
  * permitted in this mode" is not something to retry, and "the user declined" is
  * not something to retry either, while a failure often is.
+ *
+ * 2026-12-19: a tool row may carry a bounded `excerpt`; it is appended here so
+ * the request and the fold see the same receipt line, never the raw result.
  */
 export function toolLine(row: LogRow): string {
   const name = row.tool ?? 'tool';
@@ -274,10 +443,22 @@ export function toolLine(row: LogRow): string {
       ? ' (not permitted in this mode)'
       : row.phase === 'declined'
         ? ' (the user declined)'
-        : row.ok === false
-          ? ' (failed)'
-          : '';
-  return (what.length > 0 ? `${name} ${what}` : name) + note;
+        : row.phase === 'refused'
+          ? row.reason === 'secret'
+            ? ' (refused: protected path)'
+            : row.reason === 'containment'
+              ? ' (refused: outside the workspace)'
+              : row.reason === 'relay'
+                ? ' (refused: not allowed to send)'
+                : row.reason === 'disallowed-tool'
+                  ? ' (not permitted by the loaded skill)'
+                  : ' (refused)'
+          : row.ok === false
+            ? ' (failed)'
+            : '';
+  const base = (what.length > 0 ? `${name} ${what}` : name) + note;
+  const excerpt = row.excerpt?.trim() ?? '';
+  return excerpt.length > 0 ? `${base}${EXCERPT_SEPARATOR}${excerpt}` : base;
 }
 
 /** Index of the last summary row, or -1. The model's memory starts after it. */
@@ -508,6 +689,7 @@ export function planRequest(
     out.push({
       role: 'user',
       text: '[Summary of the earlier conversation]\n' + (rows[c]!.text ?? ''),
+      sourceRow: c,
     });
   }
   const sent = sentIndexes(rows, c + 1);
@@ -530,15 +712,24 @@ export function planRequest(
     });
   }
   let pending: string[] = [];
+  let pendingFrom: number | undefined;
   const flush = (): void => {
     if (pending.length === 0) return;
-    out.push({ role: 'user', text: ACTIVITY_LABEL + '\n' + pending.join('\n') });
+    out.push({
+      role: 'user',
+      text: ACTIVITY_LABEL + '\n' + pending.join('\n'),
+      ...(pendingFrom === undefined ? {} : { sourceRow: pendingFrom }),
+    });
     pending = [];
+    pendingFrom = undefined;
   };
   for (let i = from; i < rows.length; i += 1) {
     const row = rows[i]!;
     if (isToolRow(row)) {
-      if ((row.digest ?? '').length > 0) pending.push('- ' + toolLine(row));
+      if ((row.digest ?? '').length > 0) {
+        if (pendingFrom === undefined) pendingFrom = i;
+        pending.push('- ' + toolLine(row));
+      }
       continue;
     }
     if (!isMessageRow(row)) continue;
@@ -549,6 +740,7 @@ export function planRequest(
     out.push({
       role: row.cls === 'you' || inbound ? 'user' : 'assistant',
       text: inbound ? inboundTurn(row) : (row.text ?? ''),
+      sourceRow: i,
       // Attachments (2026-11-30): a row that carried images or PDFs hands them
       // on; a row without either produces the SAME turn object it always did —
       // the properties are not spelled out as `undefined`, so nothing downstream
@@ -571,11 +763,16 @@ export function requestFromLog(
 
 /**
  * The estimated size of the history a model would be sent: the summary plus the
- * tail, by the same chars/4 estimator the run's context ring uses.
+ * tail, by the same chars/4 estimator the run's context ring uses. Pass the
+ * same `maxTailTokens` cap the request uses when measuring a request that is
+ * capped, so the estimate matches what is actually sent.
  */
-export function historyTokens(rows: readonly LogRow[]): number {
+export function historyTokens(
+  rows: readonly LogRow[],
+  maxTailTokens: number = Number.POSITIVE_INFINITY,
+): number {
   let n = 0;
-  for (const turn of requestFromLog(rows)) {
+  for (const turn of requestFromLog(rows, maxTailTokens)) {
     n +=
       estimateTokens(turn.text) +
       (turn.images ?? []).reduce(
@@ -587,6 +784,21 @@ export function historyTokens(rows: readonly LogRow[]): number {
       (turn.documents?.length ?? 0) * DOCUMENT_TOKENS;
   }
   return n;
+}
+
+/**
+ * Retained conversation memory for the ring and the between-turn fold
+ * threshold: fixed prompt overhead (base system prompt + offered tool
+ * definitions) plus the history the next run would send. Live in-run tool
+ * results are deliberately excluded — they are a working figure, not carried
+ * memory.
+ */
+export function retainedTokens(
+  rows: readonly LogRow[],
+  overheadTokens: number = 0,
+  maxTailTokens: number = Number.POSITIVE_INFINITY,
+): number {
+  return overheadTokens + historyTokens(rows, maxTailTokens);
 }
 
 /**
@@ -644,6 +856,12 @@ export interface FoldBudget {
    * must be something older than it to summarise, or there is nothing to do.
    */
   manual?: boolean;
+  /**
+   * Fixed prompt overhead (base system prompt + tool definitions), measured by
+   * the last run's context event. Added to the history before the threshold
+   * test so the between-turn fold and the ring agree on retained memory.
+   */
+  overheadTokens?: number;
 }
 
 /**
@@ -667,7 +885,7 @@ export function planFold<T extends LogRow>(
   budget: FoldBudget,
 ): FoldPlan<T> | null {
   const start = lastSummaryIndex(rows) + 1;
-  const tokens = historyTokens(rows);
+  const tokens = retainedTokens(rows, budget.overheadTokens ?? 0);
   if (
     budget.manual !== true &&
     !shouldAutoCompact(tokens, budget.maxContext, budget.threshold)
@@ -760,6 +978,15 @@ export interface TrimRemoved {
   other: number;
   /** The model's summary was among the rows removed; the caller must say so. */
   lostSummary: boolean;
+  /**
+   * Removed rows that the next model request would have carried (a sent
+   * message row, a receipt, or the active summary). Zero when the cap only
+   * took rows the model no longer sees; a caller that must not lose model
+   * memory should fold before the cap reaches them.
+   */
+  retained: number;
+  /** True when `retained > 0` — retained memory was lost, never silently. */
+  lostRetained: boolean;
 }
 
 /**
@@ -772,6 +999,12 @@ export interface TrimRemoved {
  * now: tool rows, oldest first; then other bookkeeping rows; and only when
  * nothing else is left, message rows. A transcript bounded by losing its
  * conversation is not a bounded transcript, it is a different one.
+ *
+ * 2026-12-19: a receipt is also the model's carried memory now. Rows the next
+ * request does NOT send — anything hidden before the latest summary, and
+ * display-only rows — leave first. Only when nothing else is left does the cap
+ * touch a retained row, and every such removal is counted in `retained` /
+ * `lostRetained` so a host can fold first or say what was lost.
  *
  * `trim` rows are never dropped: they ARE the record of this cap, and the
  * caller writes one. The caller keeps the log within `max` itself, including
@@ -787,12 +1020,16 @@ export function planTrim<T extends LogRow>(
     messages: 0,
     other: 0,
     lostSummary: false,
+    retained: 0,
+    lostRetained: false,
   };
+  const c = lastSummaryIndex(rows);
+  const retainedRows = new Set<T>();
+  if (c >= 0) retainedRows.add(rows[c]!);
+  for (const i of sentIndexes(rows, c + 1)) retainedRows.add(rows[i]!);
+  const beforeSummary = new Set<T>(c > 0 ? rows.slice(0, c) : []);
   let need = kept.length - max;
-  const take = (
-    match: (row: T) => boolean,
-    kind: 'tools' | 'messages' | 'other',
-  ): void => {
+  const take = (match: (row: T) => boolean): void => {
     for (let i = 0; i < kept.length && need > 0; ) {
       const row = kept[i]!;
       if (!match(row)) {
@@ -800,15 +1037,44 @@ export function planTrim<T extends LogRow>(
         continue;
       }
       if (row.k === 'compact') removed.lostSummary = true;
+      if (retainedRows.has(row)) {
+        removed.retained += 1;
+        removed.lostRetained = true;
+      }
       kept.splice(i, 1);
-      removed[kind] += 1;
+      if (row.k === 'tool') removed.tools += 1;
+      else if (isMessageRow(row)) removed.messages += 1;
+      else removed.other += 1;
       need -= 1;
     }
   };
-  if (need > 0) take((r) => r.k === 'tool', 'tools');
+  // 1. Rows the summary already hides from the model: no model memory lost.
+  if (need > 0) take((r) => r.k !== 'trim' && beforeSummary.has(r));
+  // 2. Unretained tool rows after the summary, then other display-only rows.
   if (need > 0) {
-    take((r) => r.k !== 'tool' && r.k !== 'trim' && !isMessageRow(r), 'other');
+    take((r) => r.k !== 'trim' && !retainedRows.has(r) && r.k === 'tool');
   }
-  if (need > 0) take(isMessageRow, 'messages');
+  if (need > 0) {
+    take(
+      (r) =>
+        r.k !== 'trim' &&
+        !retainedRows.has(r) &&
+        r.k !== 'tool' &&
+        !isMessageRow(r),
+    );
+  }
+  // 3. Retained rows only now: work first, then bookkeeping/summary, then
+  //    conversation — each removal counted in `retained`.
+  if (need > 0) take((r) => r.k !== 'trim' && retainedRows.has(r) && r.k === 'tool');
+  if (need > 0) {
+    take(
+      (r) =>
+        r.k !== 'trim' &&
+        retainedRows.has(r) &&
+        r.k !== 'tool' &&
+        !isMessageRow(r),
+    );
+  }
+  if (need > 0) take(isMessageRow);
   return { rows: kept, removed };
 }

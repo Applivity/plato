@@ -22,7 +22,7 @@ import type {
 } from '../providers/types.js';
 import { decideWithArgs, isWriteTool } from './modes.js';
 import { recordWrites } from './undo.js';
-import type { RequestTurn } from './chatlog.js';
+import { excerptToolResult, type RequestTurn } from './chatlog.js';
 import type { Mode } from './modes.js';
 
 /** D49cq: per-run cap on cross-session messages, the same number as the team cap. */
@@ -33,6 +33,7 @@ import {
   containmentRefusal,
   outsideAbsolute,
   outsidePathArgs,
+  pathArgsOf,
   OUTSIDE_READ_TOOLS,
   OUTSIDE_WRITE_TOOLS,
 } from '../security/paths.js';
@@ -44,6 +45,7 @@ import {
   AgentBus,
   RunController,
   type AgentEvent,
+  type CompactionBoundary,
   type Guidance,
   type RefusalReason,
   type RunEndReason,
@@ -60,6 +62,7 @@ import {
 } from '../providers/registry.js';
 import {
   compactMessages,
+  fixedOverheadTokens,
   promptBreakdown,
   shouldAutoCompact,
 } from './context.js';
@@ -131,6 +134,31 @@ export function resolveRecommended(
   }
   const hits = options.filter((o) => o.trim().toLowerCase() === want);
   return hits.length === 1 ? hits[0] : undefined;
+}
+
+/**
+ * 2026-12-19: the bounded excerpt a host may store beside a tool receipt.
+ *
+ * The output is scrubbed once more so a branch that did not pass through
+ * `executeTool` (an MCP call, a host answer) gets the same protection. Any call
+ * naming a protected path gets no excerpt at all: a revealed protected file
+ * (D49bc) can hold real values the vault does not know, and a receipt is
+ * enough for a masked one. Empty and whitespace-only results stay receipt-only.
+ */
+function toolResultExcerpt(
+  name: string,
+  args: ToolArgs,
+  output: string,
+  vault: SecretVault | undefined,
+): string | undefined {
+  if (output.length === 0) return undefined;
+  // An image result is the image bytes, carried separately and never stored;
+  // its text notice would only name the format and is not a result excerpt.
+  if (name === 'read_image') return undefined;
+  if (pathArgsOf(name, args).some((p) => isSecretPath(p))) return undefined;
+  const scrubbed = vault === undefined ? output : vault.scrub(output);
+  const excerpt = excerptToolResult(scrubbed);
+  return excerpt.length === 0 ? undefined : excerpt;
 }
 
 /**
@@ -517,6 +545,10 @@ export interface LoopOptions {
     // D49as: set only on phase 'refused' — which guard stopped the call. The
     // live log names the guard, so the host needs the code, not just the phase.
     reason?: RefusalReason;
+    /** The provider's tool-use id for this call, when one exists. */
+    id?: string;
+    /** Bounded, post-scrub excerpt of a finished call's output. */
+    excerpt?: string;
   }) => void;
   /**
    * Optional M2 event bus (D24a); one is created internally when omitted
@@ -786,6 +818,12 @@ export interface LoopResult {
   costUsd: number;
   /** D49g: tokens served from the prompt cache across the run. */
   cacheReadTokens: number;
+  /**
+   * Fixed prompt overhead at the end of the run (base system prompt + offered
+   * tool definitions), for a host that has no bus to read `context.overhead`
+   * from. The retained-memory ring is `overheadTokens + historyTokens(rows)`.
+   */
+  overheadTokens: number;
 }
 
 export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
@@ -873,6 +911,8 @@ async function runLoop(
           phase: e.phase,
           ok: e.ok,
           reason: e.reason,
+          ...(e.id === undefined ? {} : { id: e.id }),
+          ...(e.excerpt === undefined ? {} : { excerpt: e.excerpt }),
         });
       }
     });
@@ -880,6 +920,20 @@ async function runLoop(
 
   const client = opts.provider;
   const messages: CanonicalMessage[] = [];
+  /**
+   * 2026-12-19: where each canonical message sits in a host log, when it has a
+   * row. Kept in step with `messages` so a persisted compaction summary can
+   * name the first kept message's row without the loop knowing host indexes
+   * for rows the host has not written yet.
+   */
+  const anchors: (CompactionBoundary | undefined)[] = [];
+  const pushMessage = (
+    message: CanonicalMessage,
+    anchor: CompactionBoundary | undefined,
+  ): void => {
+    messages.push(message);
+    anchors.push(anchor);
+  };
   let prevRole: 'user' | 'assistant' | null = null;
   for (const h of opts.history ?? []) {
     if (prevRole === null && h.role === 'assistant') {
@@ -888,6 +942,8 @@ async function runLoop(
     const images = h.images ?? [];
     const documents = h.documents ?? [];
     const last = messages[messages.length - 1];
+    const anchor: CompactionBoundary | undefined =
+      h.sourceRow === undefined ? undefined : { kind: 'row', index: h.sourceRow };
     // A turn with attachments is never folded into its neighbour: the merge
     // below joins TEXT blocks, and doing that would strand the images on the
     // other side of the boundary they belong to.
@@ -899,40 +955,47 @@ async function runLoop(
       last.content[0]?.type === 'text'
     ) {
       last.content[0].text += '\n\n' + h.text;
+      // The merged message begins at the earliest row either turn came from.
+      if (anchors[anchors.length - 1] === undefined && anchor !== undefined) {
+        anchors[anchors.length - 1] = anchor;
+      }
       continue;
     }
-    messages.push({
-      role: h.role,
-      // Attachments (2026-11-30): a history turn that carried images or PDFs
-      // becomes those blocks and then its text — the same shape the opening
-      // turn has. A turn without attachments builds exactly the message it did
-      // before.
-      content:
-        images.length === 0 && documents.length === 0
-          ? [{ type: 'text', text: h.text }]
-          : [
-              ...images.map((i) => ({
-                type: 'image' as const,
-                mime: i.mime,
-                data: i.data,
-                // 2026-12-01: the sent size, when the host knows it, so the
-                // estimator bills the provider's patch formula.
-                ...(i.width !== undefined && i.height !== undefined
-                  ? { width: i.width, height: i.height }
-                  : {}),
-              })),
-              ...documents.map((d) => ({
-                type: 'document' as const,
-                mime: d.mime,
-                data: d.data,
-                name: d.name,
-              })),
-              { type: 'text' as const, text: h.text },
-            ],
-    });
+    pushMessage(
+      {
+        role: h.role,
+        // Attachments (2026-11-30): a history turn that carried images or PDFs
+        // becomes those blocks and then its text — the same shape the opening
+        // turn has. A turn without attachments builds exactly the message it did
+        // before.
+        content:
+          images.length === 0 && documents.length === 0
+            ? [{ type: 'text', text: h.text }]
+            : [
+                ...images.map((i) => ({
+                  type: 'image' as const,
+                  mime: i.mime,
+                  data: i.data,
+                  // 2026-12-01: the sent size, when the host knows it, so the
+                  // estimator bills the provider's patch formula.
+                  ...(i.width !== undefined && i.height !== undefined
+                    ? { width: i.width, height: i.height }
+                    : {}),
+                })),
+                ...documents.map((d) => ({
+                  type: 'document' as const,
+                  mime: d.mime,
+                  data: d.data,
+                  name: d.name,
+                })),
+                { type: 'text' as const, text: h.text },
+              ],
+      },
+      anchor,
+    );
     prevRole = h.role;
   }
-  messages.push({
+  pushMessage({
     role: 'user',
     // D49n: images ride the OPENING user turn, and never the task string. The
     // task goes into the `run-started` event, which the transcript writes
@@ -956,7 +1019,7 @@ async function runLoop(
       })),
       { type: 'text' as const, text: opts.task },
     ],
-  });
+  }, { kind: 'task' });
   let finalText = '';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -1009,8 +1072,16 @@ async function runLoop(
   });
   // D37: the system string is mutable across a run because compaction
   // prepends a conversation summary to it. Each turn's `completeTurn`
-  // call reads the latest value.
-  let currentSystem = workerRole.system;
+  // call reads the latest value. The base system stays separate so the fixed
+  // overhead reported for retained memory never includes the in-run summary.
+  const baseSystem = workerRole.system;
+  let currentSystem = baseSystem;
+  /**
+   * The summary from the latest in-run compaction. Passed into a later
+   * compaction's prompt so knowledge accumulates across repeated compactions
+   * instead of the new summary replacing the old one's facts.
+   */
+  let runSummary: string | undefined;
   // D37: the provider's authoritative inputTokens from the previous
   // turn. Used as a secondary line in the context tooltip. A resumed chat
   // hands in the previous run's last count so turn 1 already shows it.
@@ -1132,7 +1203,7 @@ async function runLoop(
       if (kind !== null && ask !== undefined) {
         if (!(await ask())) {
           const declined = outsidePathDeclined(kind, name, escaped[0]!);
-          bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
+          bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'declined', args });
           judge(name, args, declined, 'declined');
           return { cancelled: false, ok: false, content: declined };
         }
@@ -1169,6 +1240,7 @@ async function runLoop(
       bus.emit({
         type: 'tool-event',
         runId,
+        id: call.id,
         tool: name,
         phase: 'refused',
         args,
@@ -1188,6 +1260,7 @@ async function runLoop(
       bus.emit({
         type: 'tool-event',
         runId,
+        id: call.id,
         tool: name,
         phase: 'refused',
         args,
@@ -1220,6 +1293,7 @@ async function runLoop(
         bus.emit({
           type: 'tool-event',
           runId,
+          id: call.id,
           tool: name,
           phase: 'refused',
           args,
@@ -1246,7 +1320,7 @@ async function runLoop(
           ? 'blocked: Plato cannot prove a command is read-only on Windows. ' +
             'Use the file tools or the git tool, or switch to edit.'
           : `blocked: ${name} is not permitted in ${mode} mode`;
-      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'denied', args });
+      bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'denied', args });
       judge(name, args, blockedMsg, 'blocked');
       return { cancelled: false, ok: false, content: blockedMsg };
     }
@@ -1278,7 +1352,7 @@ async function runLoop(
     }
 
     if (decision === 'ask' && !granted) {
-      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
+      bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'requested', args });
       const preview = await buildApprovalPreview(
         opts.root,
         name,
@@ -1305,7 +1379,7 @@ async function runLoop(
           name === 'send_to_session'
             ? 'send_to_session: the user declined to send this message. Nothing was sent. Continue without it, and do not ask again unless they raise it.'
             : 'user declined this action';
-        bus.emit({ type: 'tool-event', runId, tool: name, phase: 'declined', args });
+        bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'declined', args });
         // D49aw: the user's own refusal is invisible here. Counting it would
         // raise "you look stuck" at the user because the USER said no — and in
         // `edit`/`act` mode that is five clicks away from a nuisance.
@@ -1315,9 +1389,9 @@ async function runLoop(
     }
 
     if (decision === 'allow') {
-      bus.emit({ type: 'tool-event', runId, tool: name, phase: 'requested', args });
+      bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'requested', args });
     }
-    bus.emit({ type: 'tool-event', runId, tool: name, phase: 'allowed', args });
+    bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'allowed', args });
 
     // D49cq (amended): set by a send that reached its target, so the record
     // can say whether this run sent or replied — the target and the size, never
@@ -1594,13 +1668,16 @@ async function runLoop(
           : undefined,
       });
     })();
+    const excerpt = toolResultExcerpt(name, args, outcome.output, opts.secretVault);
     bus.emit({
       type: 'tool-event',
       runId,
+      id: call.id,
       tool: name,
       phase: 'done',
       ok: outcome.ok,
       args,
+      ...(excerpt === undefined ? {} : { excerpt }),
       // D49hg/D49hh: bounded tail of a failed tool's output (or a successful
       // shell command's output) for the observer check; the transcript strips
       // it (D24c), so it stays in memory only.
@@ -1784,7 +1861,7 @@ async function runLoop(
       if (last?.role === 'user') {
         last.content.push(...blocks);
       } else {
-        messages.push({ role: 'user', content: blocks });
+        pushMessage({ role: 'user', content: blocks }, undefined);
       }
     }
     // S-C6.2: the per-turn skill counter and duplicate set start fresh here.
@@ -1802,7 +1879,10 @@ async function runLoop(
       if (lastUser?.role === 'user') {
         lastUser.content.push({ type: 'text', text: note });
       } else {
-        messages.push({ role: 'user', content: [{ type: 'text', text: note }] });
+        pushMessage(
+          { role: 'user', content: [{ type: 'text', text: note }] },
+          undefined,
+        );
       }
     }
     // Phase 2 (D49gd): a skill loaded earlier in this run may have subtracted
@@ -1829,6 +1909,7 @@ async function runLoop(
       user: breakDown.user,
       assistant: breakDown.assistant,
       tool: breakDown.tool,
+      overhead: fixedOverheadTokens(baseSystem, offeredTools),
       ...(lastInputTokens !== undefined
         ? { lastInputTokens }
         : {}),
@@ -1852,9 +1933,10 @@ async function runLoop(
         const beforeTokens = breakDown.total;
         const result = await compactMessages(client, {
           model: opts.model,
-          system: currentSystem,
+          system: baseSystem,
           messages,
           tools: offeredTools,
+          ...(runSummary === undefined ? {} : { priorSummary: runSummary }),
         });
         // The summariser call used tokens; fold them into the run totals
         // honestly so the done-card cost is accurate — whether or not the
@@ -1883,8 +1965,22 @@ async function runLoop(
           });
         } else {
           currentSystem = result.system;
+          runSummary = result.summary;
+          // Keep the anchor list aligned with the kept tail, then name the
+          // first kept message by whatever the host can locate in its log.
+          const keptAnchors = anchors.slice(result.keptFrom);
+          while (keptAnchors.length < result.messages.length) {
+            keptAnchors.push(undefined);
+          }
+          keptAnchors.length = result.messages.length;
+          const keptFrom: CompactionBoundary =
+            keptAnchors.find(
+              (a): a is CompactionBoundary => a !== undefined,
+            ) ?? { kind: 'end' };
           messages.length = 0;
           messages.push(...result.messages);
+          anchors.length = 0;
+          anchors.push(...keptAnchors);
           const afterBreakdown = promptBreakdown(
             currentSystem,
             messages,
@@ -1899,6 +1995,8 @@ async function runLoop(
             afterTokens: afterBreakdown.total,
             summaryTokens: result.summaryTokens,
             keptMessages: messages.length,
+            summary: result.summary,
+            keptFrom,
           });
           // Re-emit `context` so the ring immediately reflects the new
           // estimate, before the model call below.
@@ -1912,6 +2010,7 @@ async function runLoop(
             user: afterBreakdown.user,
             assistant: afterBreakdown.assistant,
             tool: afterBreakdown.tool,
+            overhead: fixedOverheadTokens(baseSystem, offeredTools),
             ...(lastInputTokens !== undefined
               ? { lastInputTokens }
               : {}),
@@ -2073,7 +2172,12 @@ async function runLoop(
       cacheWriteTokens: used.cacheWriteTokens,
     });
 
-    messages.push({ role: 'assistant', content: res.content });
+    pushMessage(
+      { role: 'assistant', content: res.content },
+      toolUses.length > 0
+        ? { kind: 'tool', callId: toolUses[0]!.id }
+        : undefined,
+    );
 
     // A turn's text follows whatever the last turn said, and a turning point
     // ("I'll read the file." then, a turn later, the answer) is a new
@@ -2115,10 +2219,13 @@ async function runLoop(
       // assistant text above is already in `messages`; this is an ordinary user
       // turn after it, in the SAME run.
       if (pausedGuidance.length > 0) {
-        messages.push({
-          role: 'user',
-          content: pausedGuidance.map(guidanceBlock),
-        });
+        pushMessage(
+          {
+            role: 'user',
+            content: pausedGuidance.map(guidanceBlock),
+          },
+          undefined,
+        );
         continue;
       }
       const truncated = res.stopReason === 'max_tokens';
@@ -2139,15 +2246,18 @@ async function runLoop(
       if (truncated && res.content.length > 0 && !autoContinued) {
         autoContinued = true;
         resuming = true;
-        messages.push({
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: '[plato] The previous reply hit the output token cap. Continue exactly where you left off — do not repeat work already written.',
-            },
-          ],
-        });
+        pushMessage(
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '[plato] The previous reply hit the output token cap. Continue exactly where you left off — do not repeat work already written.',
+              },
+            ],
+          },
+          undefined,
+        );
         continue;
       }
       // D49hi: the completion gate. Only a non-empty, non-truncated final
@@ -2171,10 +2281,13 @@ async function runLoop(
         const reviewGuidance = ctrl.drainGuidance();
         if (reviewGuidance.length > 0) {
           stuck.reset();
-          messages.push({
-            role: 'user',
-            content: reviewGuidance.map(guidanceBlock),
-          });
+          pushMessage(
+            {
+              role: 'user',
+              content: reviewGuidance.map(guidanceBlock),
+            },
+            undefined,
+          );
           continue;
         }
       }
@@ -2264,7 +2377,12 @@ async function runLoop(
     for (const n of stuckNotes.splice(0)) {
       userContent.push({ type: 'text', text: n });
     }
-    messages.push({ role: 'user', content: userContent });
+    pushMessage(
+      { role: 'user', content: userContent },
+      results.length > 0
+        ? { kind: 'tool', callId: results[0]!.toolUseId }
+        : undefined,
+    );
     // D49hj: live review now runs here, after the tool results are in the
     // transcript and before the next worker turn. The old turn-started launch
     // ran concurrently with the worker, so a fast turn could make guidance
@@ -2287,6 +2405,7 @@ async function runLoop(
   // produced it. Recomputed from the live system and messages, so it includes
   // any compaction.
   const finalBreakDown = promptBreakdown(currentSystem, messages, offeredTools);
+  const overheadTokens = fixedOverheadTokens(baseSystem, offeredTools);
   bus.emit({
     type: 'context',
     runId,
@@ -2297,6 +2416,7 @@ async function runLoop(
     user: finalBreakDown.user,
     assistant: finalBreakDown.assistant,
     tool: finalBreakDown.tool,
+    overhead: overheadTokens,
     ...(lastInputTokens !== undefined ? { lastInputTokens } : {}),
   });
   bus.emit({
@@ -2319,5 +2439,6 @@ async function runLoop(
     costUsd,
     cacheReadTokens,
     truncated: truncatedStop,
+    overheadTokens,
   };
 }

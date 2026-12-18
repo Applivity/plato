@@ -190,8 +190,31 @@ export interface ContextBreakdown {
   user: number;
   assistant: number;
   tool: number;
+  /**
+   * The tool-definition share inside `tool` (name + description + schema), fixed
+   * for a given offered tool set. Kept apart from live tool_result tokens so a
+   * host can compute the retained-memory overhead without counting transient
+   * in-run output.
+   */
+  toolDefs: number;
   /** Convenience: sum of all buckets. */
   total: number;
+}
+
+/** Estimated tokens one tool declaration adds to every request. */
+export const TOOL_DEF_TOKENS = 120;
+
+/**
+ * Fixed prompt overhead: the base system prompt plus every offered tool
+ * definition, with no conversation and no in-run summary or tool results.
+ * This is the part of the context that stays put across turns of a
+ * conversation; `historyTokens` measures the rest.
+ */
+export function fixedOverheadTokens(
+  baseSystem: string,
+  tools: readonly CanonicalTool[],
+): number {
+  return estimateTokens(baseSystem) + tools.length * TOOL_DEF_TOKENS;
 }
 
 /**
@@ -208,7 +231,8 @@ export function promptBreakdown(
   const sys = estimateTokens(system);
   // ~120 tokens per tool: name + description + flattened schema. Loose,
   // but stable and roughly right for the JSON Schema bodies we send.
-  const tool = tools.length * 120;
+  const toolDefs = tools.length * TOOL_DEF_TOKENS;
+  const tool = toolDefs;
   let user = 0;
   let assistant = 0;
   let toolTok = 0;
@@ -243,6 +267,7 @@ export function promptBreakdown(
     user,
     assistant,
     tool: toolTok + tool,
+    toolDefs,
     total: sys + user + assistant + toolTok + tool,
   };
 }
@@ -267,12 +292,23 @@ export const COMPACT_SYSTEM_PROMPT =
  */
 export function buildCompactPrompt(
   messages: readonly CanonicalMessage[],
+  priorSummary?: string,
 ): string {
   const lines: string[] = [
     'Summarise the following conversation so the assistant can continue ' +
       'without it. Be terse and fact-only.',
     '',
   ];
+  // A second compaction in the same run must build on the summary the first
+  // one produced. The prior summary lives in the run's system string rather
+  // than in `messages`, so without this block the new summary would silently
+  // drop everything the old one knew.
+  const prior = priorSummary?.trim() ?? '';
+  if (prior.length > 0) {
+    lines.push('[existing summary of the earlier conversation]');
+    lines.push(prior);
+    lines.push('');
+  }
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!;
     const role = m.role === 'user' ? 'USER' : 'ASSISTANT';
@@ -358,6 +394,13 @@ export interface CompactedContext {
   summaryCostUsd: number;
   /** Raw summary text the model produced. */
   summary: string;
+  /**
+   * Index in the input `messages` where the kept tail begins (0 when the
+   * summary was unusable and the full list came back). Lets a caller keep
+   * per-message metadata — such as the log-row anchor used to persist the
+   * summary boundary — aligned with the returned messages.
+   */
+  keptFrom: number;
 }
 
 /**
@@ -384,12 +427,18 @@ export async function compactMessages(
     tools: readonly CanonicalTool[];
     /** Optional override; defaults to MAX_RECENT_TO_KEEP. */
     keepRecent?: number;
+    /**
+     * The summary from an EARLIER compaction in the same run, when there is
+     * one. It is folded into the new summary's prompt so repeated compaction
+     * accumulates knowledge instead of replacing it.
+     */
+    priorSummary?: string;
   },
 ): Promise<CompactedContext> {
   const { older, keep } = compactionSplit(opts.messages, opts.keepRecent);
   const beforeOlderTokens = promptBreakdown(opts.system, older, []).total;
   const keepTokens = promptBreakdown(opts.system, keep, []).total;
-  const prompt = buildCompactPrompt(older);
+  const prompt = buildCompactPrompt(older, opts.priorSummary);
   const res = await client.completeTurn({
     model: opts.model,
     system: COMPACT_SYSTEM_PROMPT,
@@ -428,6 +477,7 @@ export async function compactMessages(
     summaryTokens,
     summaryCostUsd,
     summary,
+    keptFrom: usable ? older.length : 0,
   };
 }
 

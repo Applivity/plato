@@ -100,7 +100,7 @@ describe('replaying a message from another session (D49cq)', () => {
   it('reaches the model as a USER turn, not as something Plato said', () => {
     const turns = requestFromLog([row, bot('Yes.')], 60);
     expect(turns[0]!.role).toBe('user');
-    expect(turns[1]).toEqual({ role: 'assistant', text: 'Yes.' });
+    expect(turns[1]).toEqual({ role: 'assistant', text: 'Yes.', sourceRow: 1 });
   });
 
   it('keeps its provenance on every replay, not only in the run that received it', () => {
@@ -534,6 +534,7 @@ describe('requestFromLog (D49aa, D44d amended)', () => {
     expect(req[0]).toEqual({
       role: 'user',
       text: '[Summary of the earlier conversation]\nTHE SUMMARY',
+      sourceRow: p.insertAt,
     });
     expect(req.slice(1).map((r) => r.text)).toEqual([
       rows[6]!.text,
@@ -554,9 +555,12 @@ describe('requestFromLog (D49aa, D44d amended)', () => {
       summary('S'),
       ...rows.slice(p.insertAt),
     ];
-    // The same fold, but with a pile of older transcript in front of it.
+    // The same fold, but with a pile of older transcript in front of it. The
+    // wire turns are identical; only their log-row coordinates move.
     const historical = [you('ancient'), bot('reply'), ...minimal];
-    expect(requestFromLog(historical)).toEqual(requestFromLog(minimal));
+    const wire = (turns: ReturnType<typeof requestFromLog>) =>
+      turns.map(({ role, text }) => ({ role, text }));
+    expect(wire(requestFromLog(historical))).toEqual(wire(requestFromLog(minimal)));
   });
 
   it('uses the LAST summary as the memory boundary', () => {
@@ -617,15 +621,16 @@ describe('requestFromLog (D49aa, D44d amended)', () => {
       bot('Fixed.'),
     ];
     expect(requestFromLog(rows)).toEqual([
-      { role: 'user', text: 'fix the formatter' },
+      { role: 'user', text: 'fix the formatter', sourceRow: 0 },
       {
         role: 'user',
         text:
           '[tool activity — what Plato ran]\n' +
           '- read_file src/F.java\n' +
           '- shell ./gradlew test (failed)',
+        sourceRow: 1,
       },
-      { role: 'assistant', text: 'Fixed.' },
+      { role: 'assistant', text: 'Fixed.', sourceRow: 3 },
     ]);
   });
 
@@ -682,6 +687,8 @@ describe('planTrim (D49aa amended)', () => {
       messages: 0,
       other: 0,
       lostSummary: false,
+      retained: 1,
+      lostRetained: true,
     });
     // Every message row survives, including the opening pair.
     expect(kept.filter(isMessageRow)).toHaveLength(100);
@@ -698,6 +705,8 @@ describe('planTrim (D49aa amended)', () => {
       messages: 0,
       other: 0,
       lostSummary: false,
+      retained: 8,
+      lostRetained: true,
     });
     expect(kept.filter(isMessageRow).map((r) => r.text)).toEqual([
       'q',
@@ -714,6 +723,8 @@ describe('planTrim (D49aa amended)', () => {
       messages: 1,
       other: 0,
       lostSummary: false,
+      retained: 1,
+      lostRetained: true,
     });
     expect(kept).toHaveLength(399);
     expect((kept[0] as LogRow).text).toBe('m1');

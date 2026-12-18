@@ -447,10 +447,11 @@ describe('the history plan carries and counts attachments (2026-11-30)', () => {
     expect(turns[0]).toEqual({
       role: 'user',
       text: 'what is this?',
+      sourceRow: 0,
       images: [{ mime: PNG, data: B64 }],
     });
-    // A row with no attachment produces the same turn object it always did.
-    expect(turns[1]).toEqual({ role: 'assistant', text: 'an image' });
+    // A row with no attachment still has no attachment key.
+    expect(turns[1]).toEqual({ role: 'assistant', text: 'an image', sourceRow: 1 });
   });
 
   it('counts every image at the flat estimate the ring uses', () => {

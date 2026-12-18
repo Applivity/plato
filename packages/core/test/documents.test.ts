@@ -295,10 +295,11 @@ describe('context accounting for PDFs (2026-11-30)', () => {
     expect(turns[0]).toEqual({
       role: 'user',
       text: 'what does it say?',
+      sourceRow: 0,
       documents: [DOC],
     });
-    // A row with no attachment produces the same turn object it always did.
-    expect(turns[1]).toEqual({ role: 'assistant', text: 'a spec' });
+    // A row with no attachment still has no attachment key.
+    expect(turns[1]).toEqual({ role: 'assistant', text: 'a spec', sourceRow: 1 });
   });
 });
 
