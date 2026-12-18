@@ -12191,9 +12191,10 @@ not pushed and not published.
   `13174d8` remain staged in `plato-artifacts/` and record the 353 px /
   17-line cap: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
   `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`; the
-  0.5.44 live composer check and artifact are recorded under D49hp. Artifacts
-  and live verification for VS Code 0.31.63 / Visual Studio 0.5.45 are not
-  built yet.
+  0.5.44 live composer check and artifact are recorded under D49hp. The
+  0.31.63 / 0.5.45 builds were never made: the D49hq round superseded them
+  with VS Code 0.31.64 / Visual Studio 0.5.46 and CLI 0.5.27 before artifacts
+  were built (see D49hq).
 
 **D49hp — Visual Studio: a pinned Plato pane no longer draws over a panel that covers it (Visual Studio 0.5.45; VS Code 0.31.63 carries only the shared D49ho webview; CLI 0.5.26 unchanged; 2026-12-19).**
 
@@ -12303,5 +12304,160 @@ pushed and not published.
   local `main` at `7482aab` (`13174d8` plus the D49ho follow-up), not pushed
   and not published; awaiting the founder's go. The staged 0.31.62 / 0.5.44
   artifacts and the live results above record `13174d8` (353 px / 17-line cap);
-  artifacts and live verification for VS Code 0.31.63 / Visual Studio 0.5.45
-  are not built yet.
+  the 0.31.63 / 0.5.45 builds were never made, superseded by the D49hq round
+  (VS Code 0.31.64 / Visual Studio 0.5.46 / CLI 0.5.27).
+
+**D49hq — the ring measures retained memory, tool rows carry bounded receipts, and in-run compaction persists (VS Code 0.31.64; Visual Studio 0.5.46; CLI 0.5.27; 2026-12-19).**
+
+The founder chose "best of both worlds": keep stripping bulky tool output,
+carry a bounded excerpt on each receipt, make the ring stable and meaningful,
+and persist in-run compaction. Commits `de7a279` (core), `6e19680` (MCP digest
+privacy), `4916444` (hardening), `6b1ba4b` (fold keep-room cap), `c124b3c` (CLI
+parity) and `f7adf61` (VS Code and Visual Studio host) are on local `main`,
+not pushed and not published; they follow the D49ho follow-up `7482aab`
+(13-line / 275 px composer cap, VS Code 0.31.63 / Visual Studio 0.5.45, docs
+`bd031da`). Versions for this round are VS Code 0.31.64
+(`packages/vscode/package.json` and `EDITOR_VERSION`), Visual Studio 0.5.46
+(`PlatoVersion` in the csproj and `source.extension.vsixmanifest`) and CLI
+0.5.27 (`packages/cli/package.json` and `src/version.ts`, which also fixes the
+previous 0.5.25 drift). All are unreleased.
+
+- **Bounded receipts (`excerpt`).** Tool log rows gain an optional `excerpt`.
+  Core generates it post-scrub: head 60% and tail 40%, total rendered addition
+  at most 1,000 characters including the ` — ` separator, with an explicit
+  omitted-count marker (`… [N chars omitted] …`) and surrogate-pair-safe cuts.
+  It is suppressed for `read_image`, any protected-path argument, all MCP
+  tools, `bash_output`, `git` unless the verb is status, and shell commands
+  that mention a protected path or contain glob characters (`* ? [`); plain
+  test and shell runs keep excerpts. Raw results never persist;
+  `TranscriptWriter` strips `excerpt` and the compaction `summary` from run
+  JSONL.
+- **Receipt and digest coverage.** Skill name plus args size; MCP key names,
+  lengths and types only (never values); `grep` regex and mode; `read_file`
+  offset and limit; long shell prefix-only plus credential-shaped redaction for
+  shell and `web_fetch` (`Authorization`/API-key/Cookie headers, Bearer/Basic,
+  sensitive query keys); multi-path `apply_patch`; `list_dir` "." fallback and
+  a generic tool-name fallback so no receipt can be empty; refusal notes by
+  reason. `DIGEST_MAX` stays 220; cuts are UTF-16 safe; `packList` uses binary
+  search.
+- **Retained-memory ring.** Fixed overhead is the base system prompt plus tool
+  definitions (120 tokens per tool, `TOOL_DEF_TOKENS`).
+  `ContextBreakdown.toolDefs` splits the tool-definition share; the context
+  event gains `overhead` and `LoopResult` gains `overheadTokens`. Retained =
+  overhead + `historyTokens(log, cap)`, which is overhead plus what
+  `planRequest` sends. The ring uses retained only; the live run's
+  working-context peak is separate (hover line "This run reached N% · compacts
+  at 80%" while running, "Last run reached N% · compacts at 80%" when idle).
+  Hover rows: retained, base prompt, tool definitions, receipts + excerpts,
+  summary (hidden when 0), user, assistant, max, last request. The estimate
+  note says the ring is what the next message carries and bulk tool output is
+  re-read when needed; the old drop-after-turn note is removed.
+  `context-compacted` `afterTokens` never drives the ring. Resume recomputes
+  from stored rows plus saved overhead/basePrompt/toolDefs/maxContext/
+  lastInputTokens/lastRunPeak (stale stored totals are ignored); legacy chats
+  with rows use the fallback overhead (base prompt + default tool definitions)
+  and show a number, with `?` only when the window is unknown; an empty chat
+  shows 0; a model switch re-sizes.
+- **Fold and compaction.** An in-run compaction summary is persisted as one
+  compact row at the mapped boundary (`task`, `tool` callId, `row`, `end`) at
+  run end, cancel or error, before the final answer row; a pending compaction
+  is previewed during the run so the ring stays accurate; post-run auto-fold
+  is skipped for a run that compacted (no double compaction); repeated
+  compaction includes the prior summary and no-ops when older is empty. The
+  fold threshold uses retained (overhead + history). Keep room =
+  `min(25% window, max(0, threshold*window - overhead)) - summary tokens`.
+  `planTrim` removes hidden/unretained rows first, protects retained rows,
+  reports `lostRetained`, and only flags `lostSummary` when the active summary
+  is removed; every transcript row is kept.
+- **Hosts.** VS Code and the shared Visual Studio host store `callId` and
+  `excerpt` on tool rows and carry the new snapshot shape and host pages/trim
+  note. CLI parity: status `contextTokens` is retained, `contextDue` is
+  uncapped retained, `overheadTokens` is persisted 0600 in the session,
+  one-shot and `-p` continuation keep receipts, ACP keeps a `ChatRow` log with
+  receipts/excerpts/summary, and the plain in-process log keeps them too; there
+  is no `LOG_MAX` in the CLI.
+- **Verification.** Core 66 files / 1,579 passed plus 1 skipped; CLI 40 files /
+  552 passed; VS Code 55/55; Visual Studio host suite exit 0; all render suites
+  pass (`context` and `composerring` re-run independently too).
+- **Real-repo proof (2026-12-19; report `plato-artifacts/PROOF-context-real-repo-20261219.md`, raw evidence `/tmp/plato-realproof/artifacts`).**
+  Cloned `micromatch/picomatch` 4.0.7 on the Mac, local
+  `deepseek:deepseek-v4-pro` (1M window, `costUsd` 0/unpriced), interactive CLI
+  0.5.27 against the exact parent build 0.5.25, two-turn coding task (add
+  `maxPathDepth`, then make `matchBase`/`pm.test` enforce it), metadata-only
+  capture proxy (no bodies/headers stored), isolated `PLATO_HOME` per arm, and
+  stop limits 50 model turns / 2.5M input tokens per prompt / 10 min. After arm
+  (0.5.27): PASS all 16 checks. Ring 0 → 8.8k (1%) after turn 1 → 11k (1%)
+  after turn 2 → 11k after resume (no reset); Run 2 first context total 8,910
+  (user 3,980; tool 2,160 unchanged) against Run 1 first context total 4,779
+  (user 244; tool 2,160); turn-2 first request had 4 messages, 1 activity turn,
+  29 receipt lines, 23 with excerpt, max excerpt 997 chars, max receipt line
+  1,046 chars, 20 excerpts hash-matched turn-1 raw tool output, 0 raw tool-role
+  blocks; run JSONL had 0 tool events with args/output/excerpt; session export
+  had 46 rows (4 msg, 42 tool), keys callId/digest/excerpt/k/ok/phase/tool, 34
+  excerpts, max 997 chars, 0 forbidden keys; Mocha exit 0 with 2,008 passing;
+  acceptance 16/16; turns 23 + 11; total input 768,552, output 17,709;
+  costUsd 0. Before arm (0.5.25 parent, comparison only; task itself passed:
+  Mocha exit 0, 2,009 passing, acceptance 16/16; expected to fail the
+  new-behaviour checks): ring 0 → 1.2k → 1.7k → resume 1.7k; Run 2 first
+  context total 5,806 (user 886; tool 2,160); turn-2 first request 43 receipt
+  lines, 0 with excerpt, max receipt line 146 chars, 0 matched raw outputs,
+  0 raw tool blocks; session export 55 rows (4 msg, 51 tool), no callId/excerpt
+  keys; turns 37 + 10; input 1,258,273, output 29,168; costUsd 0. One-line
+  takeaway: with the new build the carried memory and ring include bounded
+  tool receipts (8.8k → 11k, resume preserved, 23 excerpts in the second
+  request), nothing raw was stored or replayed, and both arms solved the task;
+  the single run's total input was also lower with receipts (768,552 vs
+  1,258,273), not a statistical claim.
+- **Live Visual Studio 0.5.46 verification (2026-12-19; PASSED).** Windows 11
+  box, Visual Studio 2026, `Demo.sln`, stub model at `127.0.0.1:4599`, no real
+  model calls; build is the exact `f7adf61` tree via `git archive` plus core
+  `6b1ba4b` files (`chatlog.ts`, `contextCarry.test.ts`) copied in before the
+  final build; `tsc -b` and sidecar rebuilt; MSBuild Release x64 `BUILD_OK`;
+  installed in Visual Studio 2026 folder `dtsddnas.slk` with matching hashes.
+  Live checks (stub model): (1) composer with 20 lines bounded at 275 px —
+  `max-height` 275 px, clientHeight 273, scrollHeight 408, 8 px scrollbar lane,
+  ring clear top-right. (2) ring popover after a stub run: ring 3%, retained
+  4.5k, base prompt 2.2k, tool definitions 2.3k, receipts + excerpts 0, user 7,
+  assistant 6, max 128.0k, last request 100; note "estimate, ~4 chars/token ·
+  the ring is what the next message carries; bulk tool output is re-read when
+  needed"; idle line "Last run reached 3% · compacts at 80%"; during a delayed
+  4 s stub run the line read "This run reached 3% · compacts at 80%" with the
+  retained total steady at 4.5k; after finish "Last run reached 4% · compacts
+  at 80%". (3) quit and reopen Visual Studio restored the conversation with
+  ring 3%, retained 4.5k and "Last run reached 3% · compacts at 80%". (4)
+  legacy chat (per-tab `.context` key removed, log kept): ring 3%, retained
+  4.4k (base 2.2k, tools 2.2k), not "?", last request "--", peak line hidden.
+  (5) pinned-pane overlay: auto-hidden Solution Explorer opened over pinned
+  Plato → browser hidden (count 1), overlay fully visible; closed → browser
+  shown, same conversation, draft and JS marker preserved, typing works.
+  Residual observation recorded as-is: the first occlusion after a restored
+  legacy chat showed the two hide lines 2.0 s apart (13:06:11.321 →
+  13:06:13.325); the next occlusion took 2 ms; the screenshot shows the overlay
+  fully visible. Evidence copied to
+  `/Users/ai/Desktop/plato-artifacts/live-0546-evidence/` (screenshots, 3 host
+  logs, `artifacts-0546.txt`); Visual Studio and the stub were stopped, the
+  original `settings.json` hash matched and was restored, Demo workspace-state
+  restored, and 0.5.46 remains installed in Visual Studio 2026.
+- **Release state (2026-12-19; committed, not pushed, not published).** Commits `de7a279`, `6e19680`,
+  `4916444`, `6b1ba4b`, `c124b3c` and `f7adf61` are on local `main`; not pushed
+  and not published. Artifacts so far: `plato-artifacts/plato-0.31.64.vsix`,
+  816,490 bytes, SHA-256
+  `32381da67defc0d80bd22b638e17dde4555b8d35c77292b15b88f28f679fe9ba`;
+  `plato-artifacts/applivity-plato-0.5.27.tgz`, 969,644 bytes, SHA-256
+  `ee48a69f5392fda1c65ddf2376a3285a2e77e7fab60373d2534a1d7aacd9bbb2`;
+  `plato-artifacts/Plato.Vs.0.5.46.vsix`, 34,137,368 bytes, SHA-256
+  `199307e27c03e0d769e5dbd33803ba6ff11e1b5e433b55d4dc42e77664d2b24c`, built
+  on Windows 11 from the exact `f7adf61` tree via `git archive` plus core
+  `6b1ba4b` files (`chatlog.ts`, `contextCarry.test.ts`) copied in before the
+  final build (`tsc -b` and sidecar rebuilt, MSBuild `BUILD_OK`),
+  manifest `applivity.plato-vs` 0.5.46, ProductInfo 0.5.46, embedded
+  `Plato.Vs.dll` 158,720 bytes SHA-256
+  `4d122e50e7b2ca411b9af0ab672b16736cc0d34ebada1aff40d5edd15f65e9d5`,
+  `sidecar/plato-host.cjs` 2,040,678 bytes SHA-256
+  `2513a2018d9617fec42d61ef8e790ef251d94a0a0a363f5a567b09faac41f196` (matches
+  the local build and the staged artifact on the Mac); installed in Visual
+  Studio 2026 with the same DLL/sidecar hashes; `packages/vs` `pnpm test` on
+  the final box tree passed (exit 0). Live Visual Studio 0.5.46 verification
+  passed (above). The staged 0.31.62 / 0.5.44 artifacts belong to `13174d8`
+  and are superseded by this round; the 0.31.63 / 0.5.45 builds were never
+  made.
