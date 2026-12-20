@@ -10,6 +10,7 @@
  */
 import {
   ACTIVITY_LABEL,
+  CONVERSATION_SUMMARY_PREFIX,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_PLATO_BODY,
   DOCUMENT_TOKENS,
@@ -20,7 +21,10 @@ import {
   fixedOverheadTokens,
   imageTokens,
   planRequest,
+  promptBreakdown,
+  rawRetainedTokens,
   toolDeclarations,
+  type CanonicalMessage,
   type CompactionBoundary,
   type LogRow,
 } from '@applivity/plato-core';
@@ -174,6 +178,95 @@ export function retainedBreakdown<T extends LogRow>(
   }
   return {
     total: overhead + receipts + user + assistant + summary,
+    overhead,
+    basePrompt: split.basePrompt,
+    toolDefs: split.toolDefs,
+    receipts,
+    user,
+    assistant,
+    summary,
+    maxContext,
+    cap: Number.isFinite(cap) ? cap : 0,
+  };
+}
+
+
+/**
+ * 2026-12-19: retained-memory breakdown in Full results mode. The retained
+ * history is the exact raw conversation: overhead plus every raw block, capped
+ * at the model's compaction line for the ring figure exactly as the proof arm
+ * and core's `rawRetainedTokens` define it. No raw block is truncated; an
+ * over-window tail is reported separately as the overflow warning.
+ */
+export function rawRetainedBreakdown(
+  messages: readonly CanonicalMessage[],
+  input: RetainedInput = {},
+): RetainedBreakdown {
+  const maxContext =
+    typeof input.maxContext === 'number' && input.maxContext > 0
+      ? input.maxContext
+      : null;
+  const threshold =
+    typeof input.threshold === 'number' && Number.isFinite(input.threshold)
+      ? input.threshold
+      : 0.8;
+  const cap =
+    typeof input.cap === 'number'
+      ? input.cap === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, Math.floor(input.cap))
+      : Math.floor((maxContext ?? DEFAULT_CONTEXT_WINDOW) * threshold);
+  if (messages.length === 0) {
+    return {
+      total: 0,
+      overhead: 0,
+      basePrompt: 0,
+      toolDefs: 0,
+      receipts: 0,
+      user: 0,
+      assistant: 0,
+      summary: 0,
+      maxContext,
+      cap: Number.isFinite(cap) ? cap : 0,
+    };
+  }
+  const measured = finiteNonNegative(input.overhead);
+  const overhead = measured ?? FALLBACK_OVERHEAD_TOKENS;
+  const split = splitOverhead(overhead, input.basePrompt, input.toolDefs);
+  const parts = promptBreakdown('', messages, []);
+  let summary = 0;
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (
+        block.type === 'text' &&
+        block.text.startsWith(CONVERSATION_SUMMARY_PREFIX)
+      ) {
+        summary += estimateTokens(block.text);
+      }
+    }
+  }
+  summary = Math.min(summary, parts.user);
+  let receipts = parts.tool;
+  let user = Math.max(0, parts.user - summary);
+  let assistant = parts.assistant;
+  const rawTotal = overhead + receipts + user + assistant + summary;
+  const total = rawRetainedTokens(
+    messages,
+    overhead,
+    maxContext ?? undefined,
+    threshold,
+  );
+  if (total < rawTotal && rawTotal > 0) {
+    const factor = total / rawTotal;
+    receipts = Math.floor(receipts * factor);
+    user = Math.floor(user * factor);
+    assistant = Math.floor(assistant * factor);
+    summary = Math.floor(summary * factor);
+    const used = overhead + receipts + user + assistant + summary;
+    assistant += Math.max(0, total - used);
+  }
+  return {
+    total,
     overhead,
     basePrompt: split.basePrompt,
     toolDefs: split.toolDefs,

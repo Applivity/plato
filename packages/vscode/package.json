@@ -1,6 +1,6 @@
 {
   "name": "plato",
-  "version": "0.31.64",
+  "version": "0.31.65",
   "private": true,
   "license": "Apache-2.0",
   "description": "An AI coding agent that plans in the open, takes your direction mid-run, and pairs with philosopher agents to catch mistakes as they happen.",
@@ -168,12 +168,29 @@
           "default": "solo",
           "description": "Orchestration mode: solo = Plato alone; duo = Plato + one philosopher; academy = Plato + the council defined in ACADEMY.yaml."
         },
+        "plato.memory.mode": {
+          "type": "string",
+          "enum": [
+            "short",
+            "full"
+          ],
+          "enumItemLabels": [
+            "Short notes (default)",
+            "Full results"
+          ],
+          "enumDescriptions": [
+            "Plato keeps a short note and a small part of what it read or ran. Chats stay small. If Plato needs more detail later, it reads the file or runs the command again.",
+            "Plato keeps everything it read or ran in full. Later, Plato can use exact details without reading or running again. Chats become larger. This full record stays on this computer, inside this chat, and can include anything a file or command returned."
+          ],
+          "default": "short",
+          "markdownDescription": "**Plato Memory**\n\nChoose how much Plato keeps from the files it reads and the commands it runs.\n\nThis choice applies to new chats. You can change this in any chat."
+        },
         "plato.compaction.threshold": {
           "type": "number",
           "default": 0.8,
           "minimum": 0.5,
           "maximum": 0.95,
-          "description": "D44d: fraction of the model's context window at which auto-compaction triggers (0.5–0.95, default 0.8). Compaction is always auto at this threshold; /compact (or the ring's Compact-now) forces it on demand."
+          "description": "D44d: fraction of the model's context window at which auto-compaction triggers (0.5\u20130.95, default 0.8). Compaction is always auto at this threshold; /compact (or the ring's Compact-now) forces it on demand."
         },
         "plato.compaction.idle": {
           "type": "boolean",

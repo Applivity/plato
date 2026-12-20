@@ -7,6 +7,7 @@ export const DEFAULTS: Record<string, unknown> = {
   "plato.model": "anthropic:claude-sonnet-4-5",
   "plato.reasoning": "off",
   "plato.orchestration": "solo",
+  "plato.memory.mode": "short",
   "plato.compaction.threshold": 0.8,
   "plato.compaction.idle": false,
   "plato.chat.hideBeforeSummary": true,

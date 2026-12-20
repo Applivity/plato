@@ -64,6 +64,18 @@ import {
   type WorkspaceDiff,
   planFold,
   planTrim,
+  foldRawHistory,
+  parseRawHistory,
+  rawHistoryForMode,
+  rawOverflow,
+  rawOverflowForTotal,
+  rawOverflowNotice,
+  rawRetainedFromTotal,
+  rawThresholdTokens,
+  rawFoldPromptBudget,
+  nextRawHistory,
+  shortHistoryToRawMessages,
+  type MemoryMode,
   planRequest,
   fmtTokens,
   compactedTranscriptLine,
@@ -264,7 +276,7 @@ import type {
 import type { DigestEntry, ObserverEvidence } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
-import type { ApprovalRequest, CompactionBoundary, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
+import type { ApprovalRequest, CanonicalMessage, CompactionBoundary, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
 import type { DocumentAttachment } from '@applivity/plato-core';
 import {
   EditorDiagnostics,
@@ -274,6 +286,7 @@ import {
 } from './diagnostics.js';
 import { chatHtml, type ChatCaps } from './webview.js';
 import {
+  rawRetainedBreakdown,
   resolveCompactionBoundary,
   retainedBreakdown,
   withPendingCompaction,
@@ -1291,6 +1304,15 @@ const tabContextKey = (id: string): string => `plato.chat.${id}.context`;
  * it from the catalog rather than storing a stale copy.
  */
 const tabSkillsPageKey = (id: string): string => `plato.chat.${id}.skillsPage`;
+/** 2026-12-19: Plato Memory mode for this chat (absent = legacy Short notes). */
+const tabMemoryModeKey = (id: string): string => `plato.chat.${id}.memoryMode`;
+/** Raw full history for an unlinked active chat (saved chats use memoryKey). */
+const tabRawKey = (id: string): string => `plato.chat.${id}.raw`;
+/**
+ * 2026-12-19: raw full results for one saved chat, in local workspaceState
+ * only (never in the shared History list, relay, or run JSONL).
+ */
+const chatRawKey = (id: string): string => `plato.chatMemory.${id}`;
 
 interface TabRecord {
   id: string;
@@ -1427,6 +1449,8 @@ interface StoredChat {
    * History restores the context ring and its popover instead of "unknown".
    */
   context?: ContextSnapshot;
+  /** 2026-12-19: this chat's Plato Memory mode; absent means Short notes. */
+  memoryMode?: MemoryMode;
 }
 
 /**
@@ -1780,7 +1804,16 @@ type Entry =
       t?: number;
     }
   /** D44d: the model's memory boundary — a fold replaced older turns with this. */
-  | { k: 'compact'; text: string }
+  | {
+      k: 'compact';
+      text: string;
+      /**
+       * 2026-12-19: written by a Full results raw-history fold. It is a
+       * boundary for raw replay only, never for the short row log, so a
+       * Full -> Short switch removes it before the next short request.
+       */
+      rawFold?: boolean;
+    }
   /**
    * D49ah: the agent's plan, as it stood at that moment in the run. A row rather
    * than a floating panel because the transcript is already the record of what
@@ -2010,6 +2043,22 @@ class ChatHost {
   private runHistoryRows: Entry[] | undefined;
   /** A run compacted in-flight; post-run auto-fold is skipped for it. */
   private runCompacted = false;
+  /**
+   * 2026-12-19: Plato Memory per chat. `rawHistory` holds exact canonical
+   * messages for Full results, persisted separately from the row log; the mode
+   * change made during a run waits in `pendingMemoryMode` until it ends.
+   */
+  private memoryMode: MemoryMode = 'short';
+  private rawHistory: CanonicalMessage[] | undefined;
+  private pendingMemoryMode: MemoryMode | null = null;
+  /** The mode the active run started with (a queued switch waits for it). */
+  private runMemoryMode: MemoryMode = 'short';
+  /** Capped full-mode retained total measured from live run context events. */
+  private runFullRetained: number | null = null;
+  /** Full-mode overflow notice measured during the live run, or null. */
+  private liveOverflow: string | null = null;
+  /** A mode-switch notice held until after the run's done line is posted. */
+  private heldMemoryNotice: string | null = null;
   /**
    * 2026-12-18: the page's last heartbeat while a run is busy, and the watch
    * that logs a missing beat as a diagnostic.
@@ -2395,6 +2444,43 @@ class ChatHost {
     this.contextSnapshot = normalizeSnapshot(
       ctx.workspaceState.get<unknown>(tabContextKey(tabId), null),
     );
+    // 2026-12-19: this chat's Plato Memory mode. Legacy chats (a stored log,
+    // title or link) without the key stay Short notes; a brand-new tab takes
+    // the Setting default. The key is persisted so a later Setting change
+    // cannot move this chat.
+    const storedMemory = ctx.workspaceState.get<unknown>(
+      tabMemoryModeKey(tabId),
+      undefined,
+    );
+    const hasConversation =
+      this.log.length > 0 || this.chatTitle !== '' || this.linkedChatId !== '';
+    if (storedMemory === 'short' || storedMemory === 'full') {
+      this.memoryMode = storedMemory;
+    } else {
+      this.memoryMode = hasConversation ? 'short' : this.defaultMemoryMode();
+      void ctx.workspaceState.update(tabMemoryModeKey(tabId), this.memoryMode);
+    }
+    const rawKey = this.rawStoreKey();
+    const storedRaw = ctx.workspaceState.get<unknown>(rawKey, undefined);
+    const parsedRaw = rawHistoryForMode(
+      this.memoryMode,
+      parseRawHistory(storedRaw),
+    );
+    if (parsedRaw !== undefined) {
+      this.rawHistory = [...parsedRaw];
+    } else {
+      // Short notes ignores and strips stale raw history from any place.
+      if (storedRaw !== undefined) {
+        void ctx.workspaceState.update(rawKey, undefined);
+      }
+      if (this.memoryMode === 'short' && this.linkedChatId !== '') {
+        void ctx.workspaceState.update(chatRawKey(this.linkedChatId), undefined);
+      }
+    }
+    // 2026-12-19: a Short chat must never keep a Full-only raw-fold summary
+    // boundary in its loaded log (for example after a crash mid-switch). Strip
+    // it and persist the clean log before any short request can use it.
+    if (this.memoryMode === 'short') void this.removeRawFoldRows();
     // The `/skills` page survives a reload as an intent: the page itself is
     // rebuilt from a fresh catalog, so the rows cannot be stale.
     this.skillsPageWanted = ctx.workspaceState.get<boolean>(tabSkillsPageKey(tabId), false) === true;
@@ -3173,6 +3259,27 @@ class ChatHost {
           });
           return;
         }
+        // 2026-12-19: Plato Memory. The Settings card writes only the default
+        // for new chats; this chat's control changes this chat alone.
+        if (
+          m.type === 'set-memory-default' &&
+          (m.value === 'short' || m.value === 'full')
+        ) {
+          await vscode.workspace.getConfiguration('plato').update(
+            'memory.mode',
+            m.value,
+            vscode.ConfigurationTarget.Global,
+          );
+          void this.sendSettings();
+          return;
+        }
+        if (
+          m.type === 'set-memory-mode' &&
+          (m.value === 'short' || m.value === 'full')
+        ) {
+          await this.setChatMemoryMode(m.value);
+          return;
+        }
         // D44d: compaction is always auto at the threshold — Manual is gone.
         // The threshold slider posts set-compaction-threshold; the Compact
         // button posts request-compact (force the live run). Both share the
@@ -3530,6 +3637,7 @@ class ChatHost {
             // 2026-12-18: restore the ring's snapshot with the conversation.
             context: this.restoreContextPayload(),
           });
+          this.postMemoryState();
           // After the restore, never before it: the restore clears and rebuilds
           // the transcript, so this is the first moment a card survives.
           void this.postSkillsCard();
@@ -6244,6 +6352,13 @@ class ChatHost {
     trigger: 'auto' | 'manual' | 'idle',
     focus = '',
   ): Promise<boolean> {
+    if (
+      this.memoryMode === 'full' &&
+      this.rawHistory !== undefined &&
+      this.rawHistory.length > 0
+    ) {
+      return this.foldRawTail(conn, apiKey, ref, trigger, focus);
+    }
     const c = this.lastCompactIndex();
     const prior =
       c >= 0 && this.log[c]!.k === 'compact' ? this.log[c]!.text : null;
@@ -6319,6 +6434,7 @@ class ChatHost {
       title: this.chatTitle,
       context: this.restoreContextPayload(),
     });
+    this.postMemoryState();
     // D49aa: the count is what it is, but the old wording — "Compacted N earlier
     // messages into a summary" — now describes something that did NOT happen: the
     // founder read it directly above the very messages it implied were gone.
@@ -6335,6 +6451,77 @@ class ChatHost {
           + ', as you asked. Nothing was removed from the transcript.'
         : trigger === 'idle'
           ? 'Compacted while idle at ' + fmtTokens(plan.tokens)
+            + ' — earlier messages were summarised so the conversation stays'
+            + ' within the context window. Nothing was removed from the'
+            + ' transcript.'
+          : 'Conversation reached ' + Math.round(ctx.threshold * 100)
+            + "% of this model's context — earlier messages were summarised so"
+            + ' the whole conversation still fits. Nothing was removed from the'
+            + ' transcript.',
+    );
+    return true;
+  }
+
+  /**
+   * 2026-12-19: between-run fold in Full results mode. The exact raw history
+   * is folded through core's bounded-summary helper (the prompt-side bound is
+   * named in the prompt; raw history itself is never truncated), repersisted,
+   * and the same summary notice row as Short notes is written to the log.
+   */
+  private async foldRawTail(
+    conn: ConnectionConfig,
+    apiKey: string | undefined,
+    ref: string,
+    trigger: 'auto' | 'manual' | 'idle',
+    focus: string,
+  ): Promise<boolean> {
+    const raw = this.rawHistory;
+    if (raw === undefined || raw.length === 0) return false;
+    const ctx = this.contextPlan(conn, ref);
+    const overhead = this.retainedOverhead();
+    const outcome = await foldRawHistory({
+      messages: raw,
+      provider: this.providerFor(conn, apiKey),
+      model: ref,
+      maxContext: ctx.maxContext,
+      threshold: ctx.threshold,
+      cause: trigger,
+      overheadTokens: overhead,
+      ...(focus.trim().length > 0 ? { focus } : {}),
+      maxPromptTokens: rawFoldPromptBudget(ctx.maxContext),
+    });
+    if (!outcome.folded) return false;
+    this.rawHistory = outcome.messages;
+    await this.persistRawHistory();
+    this.log = applyFold(
+      this.log,
+      { insertAt: this.log.length, covered: [], tokens: 0 },
+      { k: 'compact', text: outcome.summary, rawFold: true } as Entry,
+    );
+    if (this.log.length > LOG_MAX) {
+      this.recordTrim(LOG_MAX);
+    }
+    await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    this.postContextSnapshot();
+    this.postMemoryState();
+    const decorated = this.pageLog();
+    void this.panel.webview.postMessage({
+      type: 'restore',
+      log: decorated,
+      hasConnections: readConnections().length > 0,
+      model: this.effectiveModel(),
+      title: this.chatTitle,
+      context: this.restoreContextPayload(),
+    });
+    const foldCount = outcome.coveredMessageRows;
+    const label = foldCount === 1 ? 'message' : 'messages';
+    this.send(
+      'notice',
+      trigger === 'manual'
+        ? 'Summary added for ' + foldCount + ' earlier ' + label
+          + ', as you asked. Nothing was removed from the transcript.'
+        : trigger === 'idle'
+          ? 'Compacted while idle at ' + fmtTokens(outcome.tokens)
             + ' — earlier messages were summarised so the conversation stays'
             + ' within the context window. Nothing was removed from the'
             + ' transcript.'
@@ -6370,9 +6557,13 @@ class ChatHost {
         // D44d amended: say the measurement, not a verdict about length. A fold
         // has nothing to do only when every message fits the keep budget.
         const budget = this.contextPlan(targets.conn, targets.ref);
-        const share = Math.round(
-          (this.retainedNow().total / budget.maxContext) * 100,
-        );
+        const used =
+          this.memoryMode === 'full' &&
+          this.rawHistory !== undefined &&
+          this.rawHistory.length > 0
+            ? rawThresholdTokens(this.rawHistory, this.retainedOverhead())
+            : this.retainedNow().total;
+        const share = Math.round((used / budget.maxContext) * 100);
         this.send(
           'notice',
           'Conversation is at ' + share + "% of this model's context — nothing"
@@ -6896,6 +7087,7 @@ class ChatHost {
       // stored 0.7 was displayed as 80% while the file held 0.7. The ring read
       // the same state from `postModelState`; both surfaces now get one value.
       compaction: this.compactionState(),
+      memory: { defaultMode: this.defaultMemoryMode() },
       orchestration: {
         mode: vscode.workspace
           .getConfiguration('plato')
@@ -6960,6 +7152,241 @@ class ChatHost {
     );
   }
 
+  /** The Settings default for new chats only; never applied to open chats. */
+  private defaultMemoryMode(): MemoryMode {
+    const v = vscode.workspace
+      .getConfiguration('plato')
+      .get<string>('memory.mode', 'short');
+    return v === 'full' ? 'full' : 'short';
+  }
+
+  /** Where this chat's raw full history lives in local workspaceState. */
+  private rawStoreKey(): string {
+    return this.linkedChatId !== ''
+      ? chatRawKey(this.linkedChatId)
+      : tabRawKey(this.tabId);
+  }
+
+  private persistMemoryMode(): Thenable<void> {
+    return this.ctx.workspaceState.update(
+      tabMemoryModeKey(this.tabId),
+      this.memoryMode,
+    );
+  }
+
+  /** Save (or clear) this chat's raw full history. */
+  private persistRawHistory(): Thenable<void> {
+    if (
+      this.memoryMode !== 'full' ||
+      this.rawHistory === undefined ||
+      this.rawHistory.length === 0
+    ) {
+      return this.ctx.workspaceState.update(this.rawStoreKey(), undefined);
+    }
+    return this.ctx.workspaceState.update(this.rawStoreKey(), this.rawHistory);
+  }
+
+  /** Delete raw full history from every storage place this chat can own. */
+  private async deleteRawHistoryStorage(): Promise<void> {
+    const keys = new Set<string>([tabRawKey(this.tabId)]);
+    if (this.linkedChatId !== '') keys.add(chatRawKey(this.linkedChatId));
+    for (const key of keys) {
+      await this.ctx.workspaceState.update(key, undefined);
+    }
+  }
+
+  private hasSavedRaw(): boolean {
+    return (
+      this.memoryMode === 'full' &&
+      this.rawHistory !== undefined &&
+      this.rawHistory.length > 0
+    );
+  }
+
+  /**
+   * Full-mode raw-history overflow warning, or null. The raw tail is never
+   * truncated; when the next full request would exceed the model's window the
+   * popover says so and names `/compact` as the way to shrink it.
+   */
+  private memoryOverflowWarning(): string | null {
+    if (this.liveOverflow !== null) return this.liveOverflow;
+    if (this.memoryMode !== 'full') return null;
+    const raw = this.rawHistory;
+    if (raw === undefined || raw.length === 0) return null;
+    const window = this.retainedWindow();
+    if (window === null || !Number.isFinite(window) || window <= 0) return null;
+    const overhead = this.retainedNow().overhead;
+    const overflow = rawOverflow(raw, overhead, window);
+    return overflow === null ? null : rawOverflowNotice(overflow);
+  }
+
+  /** 2026-12-19: state of the in-chat Plato Memory control. */
+  private memoryFields(): {
+    mode: MemoryMode;
+    pending: MemoryMode | null;
+    working: boolean;
+    hasRaw: boolean;
+    overflow: string | null;
+    defaultMode: MemoryMode;
+  } {
+    return {
+      mode: this.memoryMode,
+      pending: this.pendingMemoryMode,
+      working: this.busy,
+      hasRaw: this.hasSavedRaw(),
+      overflow: this.memoryOverflowWarning(),
+      defaultMode: this.defaultMemoryMode(),
+    };
+  }
+
+  private postMemoryState(): void {
+    void this.panel.webview.postMessage({
+      type: 'memory',
+      ...this.memoryFields(),
+    });
+  }
+
+  /** Update the linked History row's mode in place so reopen keeps it. */
+  private updateLinkedChatMemoryMode(mode: MemoryMode): Promise<void> {
+    if (this.linkedChatId === '') return Promise.resolve();
+    const id = this.linkedChatId;
+    return queueSessionsWrite(async () => {
+      const list = this.sessions();
+      const prev = list.find((s) => s.id === id);
+      if (prev === undefined || prev.memoryMode === mode) return;
+      await this.ctx.workspaceState.update(
+        SESSIONS_KEY,
+        list.map((s) => (s.id === id ? { ...s, memoryMode: mode } : s)),
+      );
+    });
+  }
+
+  /**
+   * 2026-12-19: drop summary rows written by a Full results raw-history fold.
+   * They are boundaries for raw replay only; if they stayed in the log after a
+   * Full -> Short switch, the short request would treat the newest one as its
+   * boundary and drop the kept tail rows before it. Ordinary short-fold rows
+   * and in-run compaction rows are kept. Returns true when a row was removed.
+   */
+  private async removeRawFoldRows(): Promise<boolean> {
+    const kept = this.log.filter(
+      (e) => !(e.k === 'compact' && e.rawFold === true),
+    );
+    if (kept.length === this.log.length) return false;
+    this.log.length = 0;
+    this.log.push(...kept);
+    await this.ctx.workspaceState.update(tabLogKey(this.tabId), this.log);
+    return true;
+  }
+
+  /**
+   * Change THIS chat's Plato Memory mode now (the run is not active). Full to
+   * Short deletes every saved raw result; Short to Full starts raw saving from
+   * the next message and keeps earlier messages as Short notes.
+   */
+  private async applyMemoryMode(
+    target: MemoryMode,
+    opts: { hadRaw?: boolean; holdNotice?: boolean } = {},
+  ): Promise<void> {
+    if (target === this.memoryMode && this.pendingMemoryMode === null) return;
+    const hadRaw = opts.hadRaw ?? this.hasSavedRaw();
+    const hasEarlier = this.log.some(
+      (e) =>
+        e.k === 'msg' &&
+        (e.cls === 'you' || e.cls === 'bot' || e.cls === 'in'),
+    );
+    this.pendingMemoryMode = null;
+    this.memoryMode = target;
+    await this.persistMemoryMode();
+    if (target === 'short') {
+      this.rawHistory = undefined;
+      await this.deleteRawHistoryStorage();
+      await this.updateLinkedChatMemoryMode('short');
+      // Remove Full-only raw-fold summary boundaries before this chat can send
+      // a short request; the kept tail rows stay in the log.
+      const removedRawFold = await this.removeRawFoldRows();
+      const hadRawText = hadRaw
+        ? 'Short notes from your next message on. Saved full results were deleted.'
+        : 'Short notes from your next message on.';
+      this.postMemoryState();
+      if (removedRawFold) this.repostTranscript();
+      this.push({ k: 'msg', cls: 'sys', who: 'Plato', text: hadRawText });
+      if (opts.holdNotice === true) this.heldMemoryNotice = hadRawText;
+      else this.send('notice', hadRawText);
+    } else {
+      // Earlier raw output cannot be recovered; raw turns start with the next
+      // message while earlier conversation replays in short form.
+      this.rawHistory = undefined;
+      await this.deleteRawHistoryStorage();
+      await this.updateLinkedChatMemoryMode('full');
+      const fullText = hasEarlier
+        ? 'Full results from your next message on. Earlier messages stay short notes.'
+        : 'Full results from your next message on.';
+      this.postMemoryState();
+      this.push({ k: 'msg', cls: 'sys', who: 'Plato', text: fullText });
+      if (opts.holdNotice === true) this.heldMemoryNotice = fullText;
+      else this.send('notice', fullText);
+    }
+    this.postContextSnapshot();
+  }
+
+  /** Request from the in-chat control (or the page after its confirmation). */
+  private async setChatMemoryMode(target: MemoryMode): Promise<void> {
+    if (target === this.memoryMode) {
+      if (this.pendingMemoryMode !== null) {
+        this.pendingMemoryMode = null;
+        this.postMemoryState();
+      }
+      return;
+    }
+    if (this.pendingMemoryMode === target) return;
+    if (this.busy) {
+      this.pendingMemoryMode = target;
+      this.postMemoryState();
+      return;
+    }
+    await this.applyMemoryMode(target);
+  }
+
+  /**
+   * 2026-12-19: settle Plato Memory once a run has ended (success, failure or
+   * an early return). A switch queued during the run is applied FIRST, so a
+   * Full -> Short switch deletes any raw results the run produced instead of
+   * saving them; a Short -> Full switch does not save this run's raw turns,
+   * which begin with the next message. On a failed run `produced` is undefined
+   * and the previously saved raw history is kept untouched.
+   */
+  private async settleMemoryAfterRun(
+    produced: CanonicalMessage[] | undefined,
+    holdNotice = false,
+  ): Promise<void> {
+    const target = this.pendingMemoryMode;
+    if (target !== null) {
+      const hadRaw =
+        target === 'short'
+          ? this.hasSavedRaw() || produced !== undefined
+          : undefined;
+      await this.applyMemoryMode(target, {
+        ...(hadRaw === undefined ? {} : { hadRaw }),
+        ...(holdNotice ? { holdNotice: true } : {}),
+      });
+      return;
+    }
+    if (this.runMemoryMode === 'full' && produced !== undefined) {
+      this.rawHistory = produced;
+      await this.persistRawHistory();
+      this.postMemoryState();
+      this.postContextSnapshot();
+      return;
+    }
+    if (this.memoryMode === 'short' && this.rawHistory !== undefined) {
+      this.rawHistory = undefined;
+      await this.deleteRawHistoryStorage();
+      this.postMemoryState();
+      this.postContextSnapshot();
+    }
+  }
+
   /** The window the ring divides by, or null when the model publishes none. */
   private retainedWindow(): number | null {
     const advertised = this.contextWindowForEffectiveModel();
@@ -6984,7 +7411,7 @@ class ChatHost {
    */
   private retainedNow(): RetainedBreakdown {
     const snap = this.contextSnapshot;
-    return retainedBreakdown(this.retainedRows(), {
+    const input = {
       ...(snap?.overhead !== undefined ? { overhead: snap.overhead } : {}),
       ...(snap?.basePrompt !== undefined
         ? { basePrompt: snap.basePrompt }
@@ -6992,7 +7419,30 @@ class ChatHost {
       ...(snap?.toolDefs !== undefined ? { toolDefs: snap.toolDefs } : {}),
       maxContext: this.retainedWindow(),
       threshold: this.compactionState().threshold,
-    });
+    };
+    // Full results: the retained history is the stored exact raw conversation,
+    // not the short row log. While a full run is live, the ring follows the
+    // capped live context core reports; at run end the persisted raw history
+    // becomes the figure again. Before the first raw turn (Short -> Full
+    // switch), the earlier short conversation is what the next request carries.
+    if (this.memoryMode === 'full') {
+      if (this.rawHistory !== undefined && this.rawHistory.length > 0) {
+        const b = rawRetainedBreakdown(this.rawHistory, input);
+        if (this.runFullRetained !== null) {
+          return { ...b, total: this.runFullRetained };
+        }
+        return b;
+      }
+      // The first full run after a Short -> Full switch has no stored raw yet;
+      // while it is live, follow the live full-mode retained total.
+      if (this.runFullRetained !== null) {
+        return {
+          ...retainedBreakdown(this.retainedRows(), input),
+          total: this.runFullRetained,
+        };
+      }
+    }
+    return retainedBreakdown(this.retainedRows(), input);
   }
 
   /** Fixed prompt overhead used by folds and the idle clock. */
@@ -7097,6 +7547,7 @@ class ChatHost {
       title: this.chatTitle,
       context: this.restoreContextPayload(),
     });
+    this.postMemoryState();
   }
 
   /**
@@ -7388,6 +7839,8 @@ class ChatHost {
     // A model change, a settings refresh, a first load or a reopened chat must
     // leave the ring with the saved snapshot (or zeros on an empty chat).
     this.postContextSnapshot();
+    // Full-mode overflow can change with the model window.
+    this.postMemoryState();
   }
 
   /**
@@ -7976,8 +8429,24 @@ class ChatHost {
             ts: new Date().toISOString(),
             log: [...this.log],
             context: this.contextSnapshot ?? undefined,
+            memoryMode: this.memoryMode,
           }, ...sessions.filter((s) => s !== prev)].slice(0, SESSIONS_MAX),
         );
+        if (
+          this.memoryMode === 'full' &&
+          this.rawHistory !== undefined &&
+          this.rawHistory.length > 0
+        ) {
+          await this.ctx.workspaceState.update(
+            chatRawKey(this.linkedChatId),
+            this.rawHistory,
+          );
+        } else if (this.memoryMode === 'short') {
+          await this.ctx.workspaceState.update(
+            chatRawKey(this.linkedChatId),
+            undefined,
+          );
+        }
         return;
       }
       const first = msgs.find((e) => e.k === 'msg' && e.cls === 'you');
@@ -7992,6 +8461,7 @@ class ChatHost {
         ts: new Date().toISOString(),
         log: [...this.log],
         context: this.contextSnapshot ?? undefined,
+        memoryMode: this.memoryMode,
       });
       await this.ctx.workspaceState.update(
         SESSIONS_KEY,
@@ -7999,6 +8469,15 @@ class ChatHost {
       );
       this.linkedChatId = id;
       await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), id);
+      // Move an unlinked tab's raw full history to the saved chat's key.
+      if (
+        this.memoryMode === 'full' &&
+        this.rawHistory !== undefined &&
+        this.rawHistory.length > 0
+      ) {
+        await this.ctx.workspaceState.update(chatRawKey(id), this.rawHistory);
+      }
+      await this.ctx.workspaceState.update(tabRawKey(this.tabId), undefined);
     });
   }
 
@@ -8043,6 +8522,29 @@ class ChatHost {
     // the same answer.
     this.linkedChatId = s.id;
     await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), s.id);
+    // 2026-12-19: reopening keeps the chat's own mode; a legacy record with no
+    // mode is Short notes. Raw full results live in the local per-chat key.
+    this.pendingMemoryMode = null;
+    this.memoryMode = s.memoryMode === 'full' ? 'full' : 'short';
+    await this.persistMemoryMode();
+    await this.ctx.workspaceState.update(tabRawKey(this.tabId), undefined);
+    this.rawHistory = undefined;
+    const storedRaw = this.ctx.workspaceState.get<unknown>(
+      chatRawKey(s.id),
+      undefined,
+    );
+    const parsedRaw = rawHistoryForMode(
+      this.memoryMode,
+      parseRawHistory(storedRaw),
+    );
+    if (parsedRaw !== undefined) {
+      this.rawHistory = [...parsedRaw];
+    } else if (storedRaw !== undefined) {
+      await this.ctx.workspaceState.update(chatRawKey(s.id), undefined);
+    }
+    // 2026-12-19: a Short chat reopened from History drops any stale Full-only
+    // raw-fold summary boundary and persists the clean log right away.
+    if (this.memoryMode === 'short') await this.removeRawFoldRows();
     // 2026-12-18: History carries the conversation's last measured context,
     // so reopening it restores the ring instead of "unknown".
     this.contextSnapshot = normalizeSnapshot(s.context);
@@ -8059,6 +8561,7 @@ class ChatHost {
       context: this.restoreContextPayload(),
     });
     this.postModelState();
+    this.postMemoryState();
   }
 
   /**
@@ -8117,6 +8620,7 @@ class ChatHost {
   private async historyFor(
     conn: ConnectionConfig,
     ref: string,
+    includeRecent = true,
   ): Promise<RequestTurn[]> {
     const plan = this.contextPlan(conn, ref);
     const cap = Math.floor(plan.maxContext * plan.threshold);
@@ -8142,11 +8646,51 @@ class ChatHost {
     // D49dn: after a summary, the model is shown the CURRENT state of the work
     // the summary can no longer show. Built fresh here, at run start; absent
     // before a fold, so nothing is carried twice.
-    if (root !== null) {
+    if (includeRecent && root !== null) {
       const block = await recentWorkBlock(before, { root });
       if (block !== null) req.turns.push({ role: 'user', text: block });
     }
     return req.turns;
+  }
+
+  /**
+   * 2026-12-19: history for a Full results run. With saved raw history, core
+   * replays the exact canonical conversation (assistant tool calls and raw
+   * tool results included), plus an optional request-only recent-work block.
+   * After a Short -> Full switch, earlier messages replay in the short form
+   * core's helper builds from the existing short request turns; raw turns
+   * begin with this run. No raw tail is truncated here.
+   */
+  private async fullHistoryFor(
+    conn: ConnectionConfig,
+    ref: string,
+  ): Promise<{
+    historyMessages: readonly CanonicalMessage[];
+    requestOnlyMessages?: CanonicalMessage[];
+  }> {
+    const before = this.log.slice(0, -1);
+    this.runHistoryRows = before;
+    const root = this.workspaceRoot();
+    const block = root !== null ? await recentWorkBlock(before, { root }) : null;
+    const requestOnly: CanonicalMessage[] | undefined =
+      block === null
+        ? undefined
+        : [{ role: 'user', content: [{ type: 'text', text: block }] }];
+    const stored = this.rawHistory;
+    if (stored !== undefined && stored.length > 0) {
+      return {
+        historyMessages: stored,
+        ...(requestOnly === undefined
+          ? {}
+          : { requestOnlyMessages: requestOnly }),
+      };
+    }
+    const turns = await this.historyFor(conn, ref, false);
+    const prefix = shortHistoryToRawMessages(turns);
+    return {
+      historyMessages: prefix,
+      ...(requestOnly === undefined ? {} : { requestOnlyMessages: requestOnly }),
+    };
   }
 
   /**
@@ -8467,6 +9011,8 @@ class ChatHost {
       if (next.length !== list.length) {
         await this.ctx.workspaceState.update(SESSIONS_KEY, next);
       }
+      // 2026-12-19: deleting a saved chat deletes its raw full history too.
+      await this.ctx.workspaceState.update(chatRawKey(id), undefined);
       // If this tab is showing that conversation, the link is now a ghost: a
       // later close must start a fresh entry, not update the deleted one.
       if (this.linkedChatId === id) {
@@ -8489,7 +9035,11 @@ class ChatHost {
     // leave History empty while the conversation still sits in the panel. As
     // above, no history payload: the view ends on the fresh chat.
     void queueSessionsWrite(async () => {
+      const saved = this.sessions();
       await this.ctx.workspaceState.update(SESSIONS_KEY, []);
+      for (const s of saved) {
+        await this.ctx.workspaceState.update(chatRawKey(s.id), undefined);
+      }
     }).then(() => this.discardCurrentChat());
   }
 
@@ -8936,6 +9486,13 @@ class ChatHost {
     // The old conversation's History entry is not this new chat's to update.
     this.linkedChatId = '';
     await this.ctx.workspaceState.update(tabChatIdKey(this.tabId), '');
+    // 2026-12-19: a new chat takes the current Setting default for new chats;
+    // the active tab's raw store is cleared (an archived chat keeps its own).
+    this.rawHistory = undefined;
+    this.pendingMemoryMode = null;
+    this.memoryMode = this.defaultMemoryMode();
+    await this.persistMemoryMode();
+    await this.ctx.workspaceState.update(tabRawKey(this.tabId), undefined);
     await this.ctx.workspaceState.update(tabTitleKey(this.tabId), '');
     this.applyPanelTitle();
     this.stateChanged();
@@ -8983,6 +9540,7 @@ class ChatHost {
       hasConnections: readConnections().length > 0,
       title: '',
     });
+    this.postMemoryState();
     this.postContextSnapshot();
   }
 
@@ -9300,6 +9858,7 @@ class ChatHost {
     // through and ran two runs at once.
     if (this.runInFlight) return;
     this.runInFlight = true;
+    this.postMemoryState();
     // D49cq: the registry must say BUSY from here, not from the moment the run
     // reaches the wire. `receive()` already queues for the whole preparation
     // window (`runInFlight`), and preparation is not instant — it reads the key,
@@ -9315,6 +9874,7 @@ class ChatHost {
       // the session stayed listed as running after it had stopped. Publish the
       // state that is true NOW, before anything else can start.
       this.live?.refresh();
+      this.postMemoryState();
       // D49bo: hand the queue on from HERE, not from inside `run()`. The slot has
       // to be free before the next run may start, and this is the one place that
       // is true for every exit — including the guards that return early, which is
@@ -10138,6 +10698,11 @@ class ChatHost {
     this.runTaskRow = ctx.row;
     this.runHistoryRows = undefined;
     this.runCompacted = false;
+    // 2026-12-19: the active run keeps the mode it started with. A switch made
+    // while Plato is working waits in pendingMemoryMode and applies at run end.
+    this.runMemoryMode = this.memoryMode;
+    this.runFullRetained = null;
+    this.liveOverflow = null;
     // 2026-12-18: a fresh run starts with no stale approval note, and with the
     // page-heartbeat watch running for its duration.
     this.pendingApprovalNote = null;
@@ -10189,6 +10754,27 @@ class ChatHost {
             : {}),
         };
         this.runPeak = Math.max(this.runPeak, e.total);
+        if (this.runMemoryMode === 'full') {
+          const win =
+            typeof e.maxContext === 'number' &&
+            Number.isFinite(e.maxContext) &&
+            e.maxContext > 0
+              ? e.maxContext
+              : undefined;
+          this.runFullRetained = rawRetainedFromTotal(
+            e.total,
+            win,
+            this.compactionState().threshold,
+          );
+          const overflow =
+            win === undefined ? null : rawOverflowForTotal(e.total, win);
+          const nextNotice =
+            overflow === null ? null : rawOverflowNotice(overflow);
+          if (nextNotice !== this.liveOverflow) {
+            this.liveOverflow = nextNotice;
+            this.postMemoryState();
+          }
+        }
         void this.persistContextSnapshot();
         this.postContextSnapshot();
       } else if (e.type === 'context-compacted') {
@@ -10336,6 +10922,17 @@ class ChatHost {
       this.currentSkillRuntime = skillRun ?? null;
       // Box 3: the live run's hooks, for the /skills Stop action.
       this.currentHookRuntime = skillRun?.hookRuntime() ?? null;
+      // 2026-12-19: Short notes sends the capped short history exactly as
+      // before; Full results sends the exact canonical raw history (or the
+      // short prefix on the first run after a Short -> Full switch).
+      const memoryRequest: {
+        history?: RequestTurn[];
+        historyMessages?: readonly CanonicalMessage[];
+        requestOnlyMessages?: CanonicalMessage[];
+      } =
+        this.runMemoryMode === 'full'
+          ? await this.fullHistoryFor(conn, ref)
+          : { history: await this.historyFor(conn, ref) };
       const result = await runAgentLoop({
         root,
         task: modelTask,
@@ -10487,7 +11084,15 @@ class ChatHost {
         // of a run, so mark them cacheable. A no-op for OpenAI, which caches
         // implicitly; on Anthropic it is a straight input-cost saving.
         cache: true,
-        history: await this.historyFor(conn, ref),
+        ...(memoryRequest.history === undefined
+          ? {}
+          : { history: memoryRequest.history }),
+        ...(memoryRequest.historyMessages === undefined
+          ? {}
+          : { historyMessages: memoryRequest.historyMessages }),
+        ...(memoryRequest.requestOnlyMessages === undefined
+          ? {}
+          : { requestOnlyMessages: memoryRequest.requestOnlyMessages }),
         mcpServers,
         // D37: context compaction. Mode + threshold come from settings
         // (the header pill toggles mode; the slider sets threshold).
@@ -10689,6 +11294,24 @@ class ChatHost {
       // D49ay: the run is over and nobody is waiting, so this is the other free
       // moment to age out transcripts.
       this.sweepTranscripts();
+      // 2026-12-19: settle Plato Memory before the done line lands, so raw is
+      // saved (or deleted by a queued switch) before anything can archive the
+      // run. A held switch notice is posted right after the done line, so it
+      // still reads as applying after this reply.
+      const producedRaw =
+        this.runMemoryMode === 'full'
+          ? nextRawHistory(result.summary, result.conversation)
+          : undefined;
+      this.heldMemoryNotice = null;
+      if (
+        this.runMemoryMode === 'full' ||
+        this.pendingMemoryMode !== null ||
+        this.rawHistory !== undefined
+      ) {
+        await this.settleMemoryAfterRun(producedRaw, true);
+      }
+      const heldNotice = this.heldMemoryNotice;
+      this.heldMemoryNotice = null;
       this.send('done', {
         note: endNotes.join(' · '),
         secs: Math.max(1, Math.round((Date.now() - started) / 1000)),
@@ -10716,6 +11339,7 @@ class ChatHost {
               )} interventions${this.obsExtras(observers)}`
             : '',
       });
+      if (heldNotice !== null) this.send('notice', heldNotice);
     } catch (e) {
       // D49j: drop the streaming preview. This path has never recorded a
       // partial reply (it reports the failure and stops), so the preview is not
@@ -10772,6 +11396,9 @@ class ChatHost {
       if (compactedOnError) {
         this.repostTranscript();
       }
+      // 2026-12-19: a queued switch still applies after a failed run; previous
+      // saved raw results are kept unless the switch is Full -> Short.
+      await this.settleMemoryAfterRun(undefined);
     } finally {
       // D49bn: closing the panel is what stopped this run — whether the cancel
       // came from `dispose()` while it ran, or from the check above because the
@@ -10806,6 +11433,14 @@ class ChatHost {
           this.repostTranscript();
         }
       }
+      // 2026-12-19: an early return before the loop still honours a queued
+      // Plato Memory switch, and no live full-mode measurement survives the run.
+      if (this.pendingMemoryMode !== null) {
+        await this.settleMemoryAfterRun(undefined, false);
+      }
+      this.heldMemoryNotice = null;
+      this.runFullRetained = null;
+      this.liveOverflow = null;
       const compactedThisRun = this.runCompacted;
       // The live peak is kept as the last-run figure; the ring itself stays the
       // retained memory carried to the next message.
@@ -10821,6 +11456,8 @@ class ChatHost {
       this.pendingApprovalNote = null;
       this.stateChanged();
       this.postContextSnapshot();
+      this.postMemoryState();
+      this.runMemoryMode = 'short';
       this.runTaskRow = undefined;
       this.runHistoryRows = undefined;
       this.runCompacted = false;

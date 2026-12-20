@@ -117,13 +117,20 @@ function readJson(file: string): Record<string, unknown> {
 
 function writeJson(file: string, data: unknown): void {
   mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`);
-  // rename is atomic enough for the spike; M2 uses the same helper.
+  const text = `${JSON.stringify(data, null, 2)}\n`;
+  // A per-process temp name keeps two windows writing the same file from
+  // renaming each other's temp file.
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, text);
   try {
     renameSync(temporary, file);
   } catch {
-    writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+    writeFileSync(file, text);
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best effort: the rename may already have consumed the temp file.
+    }
   }
 }
 
@@ -405,7 +412,11 @@ class Memento {
     return (key in this.data ? this.data[key] : defaultValue) as T;
   }
   async update(key: string, value: unknown): Promise<void> {
-    this.data[key] = value;
+    if (value === undefined) {
+      delete this.data[key];
+    } else {
+      this.data[key] = value;
+    }
     writeJson(this.file, this.data);
   }
   keys(): readonly string[] {
