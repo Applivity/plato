@@ -201,6 +201,25 @@ different, cheaper model for a philosopher is optional.
   History.
 - First-class support for macOS, Linux, and 64-bit Windows (PowerShell and Git Bash).
 
+## Plato Memory
+
+**Settings → Plato Memory** chooses how much Plato keeps from the files it
+reads and the commands it runs, as the default for new chats:
+
+- **Short notes (default):** Plato keeps a short note and a small part of what
+  it read or ran. Chats stay small. If Plato needs more detail later, it reads
+  the file or runs the command again.
+- **Full results:** Plato keeps everything it read or ran in full. Later,
+  Plato can use exact details without reading or running again. Chats become
+  larger. This full record stays on this computer, inside this chat, and can
+  include anything a file or command returned.
+
+The setting (`plato.memory.mode`) applies to new chats only. Each chat keeps
+its own mode when you reopen or resume it, and you can switch it in the open
+chat. A switch applies from the next message; while Plato is working it
+applies after the current reply. Turning Full results off asks before deleting
+saved full results from that chat; your code and changes are not affected.
+
 ## License
 
 Plato is licensed under the

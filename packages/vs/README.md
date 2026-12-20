@@ -189,13 +189,33 @@ its changes and commands follow your mode and approvals.
   reached and whether the message arrived.
 - First-class support for 64-bit Windows in Visual Studio 2022 and 2026.
 
+## Plato Memory
+
+**Settings → Plato Memory** chooses how much Plato keeps from the files it
+reads and the commands it runs, as the default for new chats:
+
+- **Short notes (default):** Plato keeps a short note and a small part of what
+  it read or ran. Chats stay small. If Plato needs more detail later, it reads
+  the file or runs the command again.
+- **Full results:** Plato keeps everything it read or ran in full. Later,
+  Plato can use exact details without reading or running again. Chats become
+  larger. This full record stays on this computer, inside this chat, and can
+  include anything a file or command returned.
+
+The setting (`plato.memory.mode`, default `short`) applies to new chats only.
+Each chat keeps its own mode when you reopen or resume it, and you can switch
+it in the open chat. A switch applies from the next message; while Plato is
+working it applies after the current reply. Turning Full results off asks
+before deleting saved full results from that chat; your code and changes are
+not affected.
+
 ## License
 
 Plato is licensed under the Apache License 2.0. The full license text ships
 with the extension as `LICENSE`, and the third-party notices ship as
 `THIRD-PARTY-NOTICES.md`. Both files are inside the installed extension.
 
-The source repository is private. The license does not require it to be public.
+The source is public at [github.com/Applivity/plato](https://github.com/Applivity/plato).
 
 ## Privacy
 

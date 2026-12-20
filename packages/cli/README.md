@@ -134,16 +134,17 @@ In the interactive terminal:
 | `Ctrl+C` | stop the run; at the prompt, press twice to exit |
 | `↑` / `↓` | prompt history |
 
-Slash commands: `/mode`, `/model`, `/team`, `/gitignore`, `/compact`, `/title`,
-`/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`, `/skills`,
-`/help`, `/exit`.
+Slash commands: `/mode`, `/model`, `/memory`, `/team`, `/gitignore`, `/compact`,
+`/title`, `/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`,
+`/skills`, `/help`, `/exit`.
 
 Type `/` to list them. Typing after the slash filters the list, `↑`/`↓` move,
 `Tab` fills the command in, and `Enter` runs a command that takes no
 arguments. A long list scrolls; it never covers the conversation.
 
 A command that takes a word lists its words: after `/mode `, `/model `,
-`/team ` or `/gitignore `, each choice appears with one line on what it does.
+`/memory `, `/team ` or `/gitignore `, each choice appears with one line on
+what it does.
 `Tab` completes and `Enter` accepts only a word from the list.
 
 ### While a run is live
@@ -159,8 +160,8 @@ never resumes. Two Esc presses within about 1.5 s stop a paused run; a later
 press does nothing. Ctrl+C stops in one press. An approval card takes Esc first:
 there it denies the action and stops the run.
 
-While a run is live, only `/help`, `/queue`, `/sessions`, `/compact` and
-`/continue` (when a pause is in effect) act. Any other command is refused with
+While a run is live, only `/help`, `/queue`, `/sessions`, `/compact`, `/memory`
+and `/continue` (when a pause is in effect) act. Any other command is refused with
 one line — "Finish or stop the run first." — and stays in the composer, so you
 can send it after the run. It is not queued.
 
@@ -224,6 +225,44 @@ plato config set compactionIdle true
 After an hour with no activity and at least 200,000 estimated tokens of
 history, Plato folds the older messages. Your next input cancels the wait. The
 setting is off by default because it summarises below your threshold.
+
+### Plato Memory
+
+Plato Memory decides how much Plato keeps from the files it reads and the
+commands it runs. The choice is per chat, and the status line names the chat's
+mode (`Plato Memory: Short notes` or `Plato Memory: Full results`).
+
+- **Short notes (default)** keeps a short note and a small part of what it read
+  or ran. Chats stay small. If Plato needs more detail later, it reads the file
+  or runs the command again.
+- **Full results** keeps everything it read or ran in full, locally in that
+  chat. Later, Plato can use exact details without reading or running again.
+  Chats become larger. This full record stays on this computer, inside this
+  chat, and can include anything a file or command returned.
+
+`/memory` shows the current mode. `/memory short` and `/memory full` change
+this chat. A change applies from the next message; while a run is working it
+applies after the current reply (`Applies after this reply.`) and the current
+run keeps its mode. Turning Full results on starts saving from the next
+message; earlier messages stay short notes and cannot be recovered. Turning it
+off asks first when saved full results exist, because confirming deletes them
+from this chat. Your code and changes are not affected.
+
+The default for new chats is set in the config:
+
+```sh
+plato config set memoryMode short   # or full
+```
+
+A saved chat keeps its own mode when you resume it. If full results outgrow
+the model's context window, Plato says so and asks you to compact
+(`/compact`). The full record is never shortened. The row log stays the display
+and history record; raw tool results are never written to the row log or run
+records.
+
+The plain one-shot renderer keeps the mode for that process only (it has no
+session persistence), and `plato --acp` takes the configured mode when a
+session starts, with no in-chat switching and raw replay in process only.
 
 ### Files from anywhere
 
@@ -440,7 +479,7 @@ them apart.
 
 | Path | Contents |
 |---|---|
-| `~/.config/plato/config.json` | Connections, model, mode, team, compaction |
+| `~/.config/plato/config.json` | Connections, model, mode, team, Plato Memory, compaction |
 | `~/.local/share/plato/auth.json` | Keys, only when the keychain is unavailable |
 | `~/.local/share/plato/models.json` | Discovered model lists (24-hour cache) |
 | `~/.plato/runs/` | Run transcripts |

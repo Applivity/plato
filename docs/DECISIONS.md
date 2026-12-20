@@ -12461,3 +12461,124 @@ previous 0.5.25 drift). All are unreleased.
   passed (above). The staged 0.31.62 / 0.5.44 artifacts belong to `13174d8`
   and are superseded by this round; the 0.31.63 / 0.5.45 builds were never
   made.
+
+**D49hr — Plato Memory: Short notes by default and opt-in Full results kept and replayed locally (VS Code 0.31.65; Visual Studio 0.5.47; CLI 0.5.28; Capability + Repairs; 2026-12-20).**
+
+Plato Memory is the per-chat choice between short notes and full results. The
+product name is "Plato Memory" (not "remembers"). Commits `78c209e` (core
+memory modes and raw conversation replay support), `fd5412f` (CLI, CLI 0.5.28)
+and `6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47) are on
+local `main`; not pushed, not released and not published. Versions are VS Code
+0.31.65 (`package.json` + `EDITOR_VERSION`), Visual Studio 0.5.47
+(`PlatoVersion` in the csproj + manifest) and CLI 0.5.28 (`package.json` +
+`src/version.ts`).
+
+- **Two modes.** Short notes (default) is the existing stripped row log plus
+  bounded excerpts, unchanged. Full results keeps exact raw tool results and
+  assistant tool calls locally and replays them across turns and resume; a
+  canonical raw conversation sits separately from the row log. Raw never
+  enters the row log, History index, relay or run JSONL. Full raw is never
+  truncated; an over-window condition is detected and shown as a plain notice
+  telling the user to compact.
+- **Mode semantics.** Settings choose the default for new chats only
+  (`plato.memory.mode`, enum `short` | `full`, default `short` in VS Code;
+  Visual Studio defaults are generated from it). Existing chats keep their own
+  mode and can switch in the open chat; a new chat in the same tab takes the
+  current setting default; reopening or resuming a chat keeps its mode. Mode
+  changes apply from the next message; if Plato is working they apply after
+  the current reply ("Applies after this reply." in the popover). The current
+  run keeps the old mode.
+- **Switching.** Short → Full: raw saving starts from the next message;
+  earlier messages stay short notes and cannot be recovered. Notice: "Full
+  results from your next message on. Earlier messages stay short notes." (or
+  "Full results from your next message on." in an empty chat). Full → Short:
+  confirmation only if saved raw results exist. Approved copy: "Switch this
+  chat to short notes? Plato will delete the full results saved here. New
+  messages will keep short notes only. Your code and changes are not
+  affected." Buttons: "Cancel" / "Switch to short notes"; Cancel is the
+  default focus; Escape cancels. Confirming deletes saved full results from
+  that chat (memory + storage) and shows "Short notes from your next message
+  on. Saved full results were deleted." Without saved raw there is no
+  confirmation and the notice is "Short notes from your next message on."
+  Switching back to Full later starts fresh; user code and changes are
+  unaffected.
+- **Settings copy.** Title "Plato Memory"; help "Choose how much Plato keeps
+  from the files it reads and the commands it runs."; Short notes (default):
+  "Plato keeps a short note and a small part of what it read or ran. Chats
+  stay small. If Plato needs more detail later, it reads the file or runs the
+  command again."; Full results: "Plato keeps everything it read or ran in
+  full. Later, Plato can use exact details without reading or running again.
+  Chats become larger. This full record stays on this computer, inside this
+  chat, and can include anything a file or command returned."; footer "This
+  choice applies to new chats. You can change this in any chat."
+- **Storage and CLI.** VS Code and Visual Studio raw is stored locally per chat
+  in `workspaceState` (tab raw key `plato.chat.<tab>.raw`, saved-chat key
+  `plato.chatMemory.<chatId>`), separate from the row log. CLI: `config.json`
+  `memoryMode` (default `short`), `plato config set memoryMode short` or
+  `full`, `/memory`, `/memory short`, `/memory full`, TUI confirmation card;
+  persisted session `rawMessages`; the plain renderer has no session
+  persistence (pre-existing) so raw is in-process only; ACP phase 1 takes the
+  configured mode at `session/new`, has no in-chat config or slash switching,
+  and replays raw in process but not across restart. The row log remains the
+  display and history record.
+- **Compaction and repair (Repairs).** Fold and compaction support full raw
+  history; `/compact <focus>` works in the hosts; raw-fold compact rows are
+  tagged `rawFold: true` and removed on Full → Short. Review found a raw-fold
+  boundary bug — a raw fold row could become a short-mode summary boundary and
+  drop the kept tail; CLI and VS Code fixed it, with rollback-safe save order,
+  defensive strip on short load, and tests added.
+- **Boundary label.** Capability (opt-in full retention) + Repairs (raw-fold
+  boundary bug).
+- **Verification (final rerun 2026-12-20).** Core 67 files / 1,619 passed,
+  1 skipped (memory 40); CLI 41 files / 572 passed; VS Code 61/61 test files;
+  all render suites pass (memory render 43 checks); Visual Studio host suite
+  exit 0 including memory-mode; `tsc` and builds clean. Live Visual Studio
+  2026 0.5.47 check on Windows 11 with stub model only (evidence
+  `/Users/ai/Desktop/plato-artifacts/live-0547-evidence/EVIDENCE.md` and 24
+  screenshots; installed DLL SHA-256
+  `adb5488d3acb7fa69b50f1292ce7d360056225b095ca2fda320b715db4fefa10`):
+  settings copy + key write; per-chat mode/default semantics; short excerpt
+  omitted middle marker; Short → Full mixed prefix + exact 4,328-char raw
+  replay; raw survives restart; Full → Short confirm/cancel/Escape/delete with
+  exact copy and notices; pending switch during run; raw absent from run JSONL
+  and History index (only visible rows/bounded excerpt); composer cap
+  regression pass. Visual Studio 2022 has 0.5.47 installed (manifest) but was
+  not driven live; compaction and overflow UI states were proved by render and
+  host tests.
+- **Flash proving-ground matrix (2026-12-20).** Model
+  `deepseek:deepseek-flash` (DeepSeek-V4.1-Flash-1214) on the 6 real-repo
+  tasks, 3 variants (old 0.5.25, new 0.5.27 bounded receipts, full retention
+  0.5.27), 3 repeats each = 54 runs; 54/54 runs, exit 0; report generated by
+  `harness/report.mjs` at 2026-12-20T13:49:54Z
+  (`plato-artifacts/proving-ground/reports/REPORT.md` and `report.json`; Pro
+  archive untouched in `runs-pro-v4-20261220` / `reports-pro-v4-20261220`);
+  report alerts: none. Totals: input 29,120,472 (cache read 27,807,616,
+  uncached 1,312,856), output 671,629, cache hit 95.5%, costUsd 0; 1 stopped
+  run. Recall (exact required marker in the first reply after P2): full 23/23
+  on the 17 runs that finished (100%); new 3/24; old 2/24 (no new/old hit had
+  the marker in the request — they were guesses; full had it in the request).
+  One full run (`picomatch-escape`/full/r2) stopped at `turn1-wait-timeout`
+  after 51 turns, 2,479,964 input, 46,221 output, 1,205 s, acceptance FAIL;
+  the other two repeats of that cell passed (169 s and 30 s) and full recall
+  was 23/23 on the rest. Report alerts stayed empty (1 stopped run; threshold
+  more than 2). Per-variant totals: old 18/18 accept ok, 9,152,923 input,
+  371,611 uncached, 240,076 output, 2,940.5 s total wall (mean 163.4 s/run);
+  new 18/18 ok, 7,796,424 input, 397,000 uncached, 197,271 output, 1,678.6 s
+  wall (mean 93.3 s/run); full 17/18 ok (one stopped), 12,171,125 input
+  including the stopped run / 9,691,161 on the 17 completed, 544,245 uncached
+  overall / 434,969 completed, 234,282 output overall / 188,061 completed,
+  2,943.0 s overall / 1,737.2 s completed (mean 102.2 s on completed).
+  Conclusion: on Flash the pattern matches Pro — only Full results reliably
+  carries exact details across turns (23/23 vs 3/24 new and 2/24 old guesses).
+  New is the lightest/fastest daily default (lowest total input and wall), Full
+  keeps exact recall with ~24% more gross input than new on completed runs, and
+  old is slowest with low recall. One timed-out Full cell is disclosed as an
+  anomaly, not hidden.
+- **Release state (2026-12-20; committed, not pushed, released or published).**
+  Commits `78c209e`, `fd5412f` and `6fe8b4e` are on local `main`; not pushed,
+  not released and not published.
+  Artifacts: `plato-artifacts/plato-0.31.65.vsix`, 824,688 bytes, SHA-256
+  `4d69194e0bb1dbf4ece6d3874a295479422f2f9b4d2b60d6065d57f6cf600502`;
+  `plato-artifacts/Plato.Vs.0.5.47.vsix`, 34,149,523 bytes, SHA-256
+  `333d70bcf332f52bfe934ecafa8c019c64e3e35da1ea3f7055c79051c238ee4a`.
+  Flash proving-ground matrix passed 54/54 runs (above).
