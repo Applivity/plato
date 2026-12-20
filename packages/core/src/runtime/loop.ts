@@ -61,11 +61,18 @@ import {
   splitModelRef,
 } from '../providers/registry.js';
 import {
+  DEFAULT_CONTEXT_WINDOW,
   compactMessages,
   fixedOverheadTokens,
   promptBreakdown,
   shouldAutoCompact,
 } from './context.js';
+import {
+  finalizeRawConversation,
+  rawOverflowForTotal,
+  rawOverflowNotice,
+  type RawOverflow,
+} from './memory.js';
 import { buildWorkerRole, type TeamContext, type WorkerEnv } from './workerRole.js';
 import type { SkillRuntime } from '../skills/tool.js';
 import {
@@ -726,6 +733,20 @@ export interface LoopOptions {
    */
   history?: RequestTurn[];
   /**
+   * Full-mode canonical conversation to replay before this run's task. When
+   * set, this replaces `history`: tool_use/tool_result blocks are sent exactly
+   * as the model saw them, with no digest or excerpt substitution. The standard
+   * short path leaves this unset.
+   */
+  historyMessages?: readonly CanonicalMessage[];
+  /**
+   * Request-only canonical messages replayed after `historyMessages` and
+   * before the opening task (for example a host's post-summary recent-work
+   * block). They reach the provider but are never returned in `conversation`
+   * or persisted into raw history.
+   */
+  requestOnlyMessages?: readonly CanonicalMessage[];
+  /**
    * Called when the model calls ask_user (D34). The model may ask up to 3
    * questions at once; returns an array of answers, one per question, in
    * the same order. Answers flow back to the model as a tool result.
@@ -844,6 +865,21 @@ export interface LoopResult {
    * from. The retained-memory ring is `overheadTokens + historyTokens(rows)`.
    */
   overheadTokens: number;
+  /**
+   * The canonical conversation after this run, including any history replayed
+   * through `historyMessages` and any compaction applied during the run, but
+   * never request-only messages. A host that persists full retention stores
+   * this for the next run; a broken trailing tool pair is repaired first.
+   */
+  conversation: CanonicalMessage[];
+  /** The latest in-run compaction summary, when one ran in this run. */
+  summary?: string;
+  /**
+   * Set when a full-mode request exceeded the model's context window and was
+   * still sent without truncation. Hosts can surface a notice/banner; the core
+   * loop also emits a `notice` event.
+   */
+  contextOverflow?: RawOverflow;
 }
 
 export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
@@ -969,6 +1005,14 @@ async function runLoop(
     return { kind: 'task' };
   };
   let prevRole: 'user' | 'assistant' | null = null;
+  if (opts.historyMessages !== undefined) {
+    for (const m of opts.historyMessages) {
+      pushMessage(
+        { role: m.role, content: m.content.map((b) => ({ ...b })) },
+        undefined,
+      );
+    }
+  } else
   for (const h of opts.history ?? []) {
     if (prevRole === null && h.role === 'assistant') {
       continue; // must open with a user turn
@@ -1029,31 +1073,62 @@ async function runLoop(
     );
     prevRole = h.role;
   }
-  pushMessage({
-    role: 'user',
-    // D49n: images ride the OPENING user turn, and never the task string. The
-    // task goes into the `run-started` event, which the transcript writes
-    // verbatim — megabytes of base64 in the task would land in every JSONL.
-    // Images first, then PDFs (2026-11-30), so the model sees what the
-    // instruction is about.
-    content: [
-      ...(opts.images ?? []).map((i) => ({
-        type: 'image' as const,
-        mime: i.mime,
-        data: i.data,
-        ...(i.width !== undefined && i.height !== undefined
-          ? { width: i.width, height: i.height }
-          : {}),
-      })),
-      ...(opts.documents ?? []).map((d) => ({
-        type: 'document' as const,
-        mime: d.mime,
-        data: d.data,
-        name: d.name,
-      })),
-      { type: 'text' as const, text: opts.task },
-    ],
-  }, { kind: 'task' });
+  // Request-only context reaches the model but stays out of the returned and
+  // persisted canonical conversation (for example a post-summary recent-work
+  // block). Track the blocks themselves so they can be filtered out even after
+  // they merge into a history or task message.
+  const requestOnlyBlocks = new WeakSet<object>();
+  if (opts.requestOnlyMessages !== undefined) {
+    for (const m of opts.requestOnlyMessages) {
+      const content = m.content.map((b) => {
+        const copy = { ...b };
+        requestOnlyBlocks.add(copy);
+        return copy;
+      });
+      const last = messages[messages.length - 1];
+      if (last?.role === m.role) {
+        // Avoid consecutive same-role messages, which strict providers reject.
+        last.content.push(...content);
+      } else {
+        pushMessage({ role: m.role, content }, undefined);
+      }
+    }
+  }
+  const taskContent: CanonicalContent[] = [
+    ...(opts.images ?? []).map((i) => ({
+      type: 'image' as const,
+      mime: i.mime,
+      data: i.data,
+      ...(i.width !== undefined && i.height !== undefined
+        ? { width: i.width, height: i.height }
+        : {}),
+    })),
+    ...(opts.documents ?? []).map((d) => ({
+      type: 'document' as const,
+      mime: d.mime,
+      data: d.data,
+      name: d.name,
+    })),
+    { type: 'text' as const, text: opts.task },
+  ];
+  // D49n: images ride the OPENING user turn, and never the task string. The
+  // task goes into the `run-started` event, which the transcript writes
+  // verbatim — megabytes of base64 in the task would land in every JSONL.
+  // Images first, then PDFs (2026-11-30), so the model sees what the
+  // instruction is about.
+  // A replayed canonical history can end on a user turn (for example a
+  // synthetic cancelled tool_result). Append this task's blocks to that user
+  // turn rather than emitting consecutive user messages, which strict
+  // providers reject.
+  const lastHistory =
+    opts.historyMessages === undefined && opts.requestOnlyMessages === undefined
+      ? undefined
+      : messages[messages.length - 1];
+  if (lastHistory?.role === 'user') {
+    lastHistory.content.push(...taskContent);
+  } else {
+    pushMessage({ role: 'user', content: taskContent }, { kind: 'task' });
+  }
   let finalText = '';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -1062,6 +1137,8 @@ async function runLoop(
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
   let reason: LoopResult['reason'] = 'complete';
+  let contextOverflow: RawOverflow | undefined;
+  let overflowNoted = false;
   let capNote: string | null = null;
   let truncatedStop = false;
   let autoContinued = false;
@@ -2064,6 +2141,22 @@ async function runLoop(
       }
     }
 
+    // Full-mode raw history is never truncated. Detect a request that exceeds
+    // the model's window and make it visible to every host (including the
+    // one-shot `-p` path, whose sink relays loop notices to stderr).
+    if (opts.historyMessages !== undefined || opts.requestOnlyMessages !== undefined) {
+      const requestTotal = promptBreakdown(currentSystem, messages, offeredTools).total;
+      const window = maxCtx ?? DEFAULT_CONTEXT_WINDOW;
+      const overflow = rawOverflowForTotal(requestTotal, window);
+      if (overflow !== null) {
+        contextOverflow = overflow;
+        if (!overflowNoted) {
+          overflowNoted = true;
+          bus.emit({ type: 'notice', runId, text: rawOverflowNotice(overflow) });
+        }
+      }
+    }
+
     let res;
     try {
       // D49f: a transient 429 / 5xx / transport failure backs off and retries
@@ -2440,6 +2533,18 @@ async function runLoop(
   // any compaction.
   const finalBreakDown = promptBreakdown(currentSystem, messages, offeredTools);
   const overheadTokens = fixedOverheadTokens(baseSystem, offeredTools);
+  const conversation: CanonicalMessage[] = [];
+  for (const message of messages) {
+    const content = message.content.filter(
+      (block) => !requestOnlyBlocks.has(block as object),
+    );
+    if (content.length === 0) continue;
+    conversation.push({
+      role: message.role,
+      content: content.map((block) => ({ ...block })),
+    });
+  }
+  const finalizedConversation = finalizeRawConversation(conversation, reason);
   bus.emit({
     type: 'context',
     runId,
@@ -2474,5 +2579,8 @@ async function runLoop(
     cacheReadTokens,
     truncated: truncatedStop,
     overheadTokens,
+    conversation: finalizedConversation,
+    ...(runSummary === undefined ? {} : { summary: runSummary }),
+    ...(contextOverflow === undefined ? {} : { contextOverflow }),
   };
 }
