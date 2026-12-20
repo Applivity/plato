@@ -12554,14 +12554,24 @@ local `main`; not pushed, not released and not published. Versions are VS Code
   archive untouched in `runs-pro-v4-20261220` / `reports-pro-v4-20261220`);
   report alerts: none. Totals: input 29,120,472 (cache read 27,807,616,
   uncached 1,312,856), output 671,629, cache hit 95.5%, costUsd 0; 1 stopped
-  run. Recall (exact required marker in the first reply after P2): full 23/23
-  on the 17 runs that finished (100%); new 3/24; old 2/24 (no new/old hit had
-  the marker in the request — they were guesses; full had it in the request).
-  One full run (`picomatch-escape`/full/r2) stopped at `turn1-wait-timeout`
-  after 51 turns, 2,479,964 input, 46,221 output, 1,205 s, acceptance FAIL;
-  the other two repeats of that cell passed (169 s and 30 s) and full recall
-  was 23/23 on the rest. Report alerts stayed empty (1 stopped run; threshold
-  more than 2). Per-variant totals: old 18/18 accept ok, 9,152,923 input,
+  run. Recall (exact required marker in the first reply after P2): full 23/24
+  overall across the schedule (23/23 on the 17 completed runs, 100%; r2 never
+  reached P2), new 3/24, old 2/24 (no new/old hit had the marker in the
+  request — they were guesses; full had it in the request). Matrix check
+  totals: acceptance 53/54, suite 54/54, first-request parity 18/18 identical,
+  test-integrity flags 0, forbidden storage hits 0, compaction 0; full raw
+  replay exact for all 17 completed full runs (347 exact blocks). One full run
+  (`picomatch-escape`/full/r2) hit the 1200 s wall cap (wall 1205.3 s) before
+  the 80-turn/8M caps: 51 turns, 2,479,964 input (2,370,688 cached, 109,276
+  uncached), 46,221 output, acceptance failed 0/19, suite baseline 1983
+  passing, no P2, permission cards 0, stuck cards 0, empty git diff, test
+  integrity clean; the pty log showed active shell testing (63 "running a
+  command" lines, last a node heredoc), not a card or stuck state. The other
+  two repeats of that cell passed (169 s and 30 s); r3 passed with acceptance
+  19/19, P1 12 turns/147,350 in, P2 8 turns/134,900 in, recall 1/1, exact
+  replay 15 blocks. The stopped run was not rerun or archived separately; no
+  paid runs beyond the matrix. Report alerts stayed empty (1 stopped run;
+  threshold more than 2). Per-variant totals: old 18/18 accept ok, 9,152,923 input,
   371,611 uncached, 240,076 output, 2,940.5 s total wall (mean 163.4 s/run);
   new 18/18 ok, 7,796,424 input, 397,000 uncached, 197,271 output, 1,678.6 s
   wall (mean 93.3 s/run); full 17/18 ok (one stopped), 12,171,125 input
@@ -12569,11 +12579,20 @@ local `main`; not pushed, not released and not published. Versions are VS Code
   overall / 434,969 completed, 234,282 output overall / 188,061 completed,
   2,943.0 s overall / 1,737.2 s completed (mean 102.2 s on completed).
   Conclusion: on Flash the pattern matches Pro — only Full results reliably
-  carries exact details across turns (23/23 vs 3/24 new and 2/24 old guesses).
-  New is the lightest/fastest daily default (lowest total input and wall), Full
-  keeps exact recall with ~24% more gross input than new on completed runs, and
-  old is slowest with low recall. One timed-out Full cell is disclosed as an
-  anomaly, not hidden.
+  carries exact details across turns (Flash 23/24 vs old 2/new 3; Pro 24/24 vs
+  5/4). New is the lightest/fastest daily default (lowest total input and
+  wall), Full keeps exact recall with ~24% more gross input than new on
+  completed runs, and old is slowest with low recall. One full-arm wall-cap run
+  is disclosed as an anomaly, not hidden. Pro comparison: archived Pro total
+  input 57,207,538, output 1,453,903, all 54 accepted, wall 12,661 s across
+  variants. Flash used ~49% less input, ~54% less output, ~38% less uncached
+  input and ~40% less wall time. Direction matches: full retains far more
+  recall (Flash 23/24 vs old 2/new 3; Pro 24/24 vs 5/4), highest uncached
+  input, cuts re-read groups (median 0 vs 1–2 for old/new in both models).
+  Flash is faster and more token-efficient; per-task P2 direction is not
+  uniform; Flash produced the one full-arm wall-cap run, Pro's final matrix
+  had none. Recorded costUsd 0 (unpriced); R&D estimates ~$1.35 off-peak at
+  official list prices.
 - **Release state (2026-12-20; committed, not pushed, released or published).**
   Commits `78c209e`, `fd5412f` and `6fe8b4e` are on local `main`; not pushed,
   not released and not published.
