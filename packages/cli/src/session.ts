@@ -8,6 +8,7 @@ import {
   HookRuntime,
   IdleFold,
   RunController,
+  applyFold,
   SKILL_BODY_MAX_CHARS,
   SKILL_SHELL_DECLINED,
   SkillRuntime,
@@ -29,6 +30,7 @@ import {
   detectSkillChanges,
   executeTool,
   expandSkillBodyWithShell,
+  foldRawHistory,
   grantCardBody,
   grantRevokedLine,
   hookCardBody,
@@ -41,10 +43,18 @@ import {
   loadSkills,
   markOfferShown,
   noteSkillsPageOpened,
+  nextRawHistory,
   parseModelRef,
   planFold,
+  rawHistoryForMode,
+  rawOverflow,
+  rawOverflowNotice,
+  rawRetainedFromTotal,
+  rawRetainedTokens,
+  rawThresholdTokens,
   recentWorkBlock,
   retainedTokens,
+  shortHistoryToRawMessages,
   removeSkillCopy,
   removeSkillSource,
   setSkillEnabledInStore,
@@ -55,6 +65,7 @@ import {
   userInvocableMessage,
   writePathsOf,
   type ApprovalRequest,
+  type CanonicalMessage,
   type ChatProvider,
   type HookConsentAnswer,
   type HookConsentRequest,
@@ -83,6 +94,7 @@ import {
   LEGACY_OVERHEAD_TOKENS,
   chatRowsFromHistory,
   foldConversation,
+  foldNotice,
   historyFromRows,
   overheadFor,
   requestHistory,
@@ -90,13 +102,30 @@ import {
   retainedContextTokens,
   toolRowFromEvent,
   withCompactionRow,
+  withoutRawFoldSummaries,
   type ChatRow,
   type ContextWindowInfo,
   type FoldCause,
   type PendingCompaction,
 } from './compaction.js';
 import { COMMANDS, slashText } from './completion.js';
-import { loadConfig, saveConfig, type ConnectionConfig, type PlatoConfig, type Team } from './config.js';
+import {
+  loadConfig,
+  saveConfig,
+  type ConnectionConfig,
+  type MemoryMode,
+  type PlatoConfig,
+  type Team,
+} from './config.js';
+import {
+  MEMORY_CONFIRM_BODY,
+  MEMORY_CONFIRM_OPTIONS,
+  MEMORY_INVALID,
+  MEMORY_PENDING,
+  isMemoryOverflowNotice,
+  memoryLabel,
+  memorySwitchNotice,
+} from './memory.js';
 import { HostError } from './errors.js';
 import { connectionNeedsKey, resolveKey } from './keys.js';
 import { applyUndo, planUndo } from '@applivity/plato-core';
@@ -256,6 +285,10 @@ export interface SessionStatus {
   model: string;
   mode: Mode;
   team: Team;
+  /** Plato Memory for this chat, shown on the status line. */
+  memoryMode: MemoryMode;
+  /** A queued switch waits for the current reply to finish. */
+  memoryAppliesAfterReply?: boolean;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -448,6 +481,14 @@ export interface SkillsCard {
   selected: number;
 }
 
+/** `/memory short` when saved full results would be deleted. */
+export interface MemoryCard {
+  kind: 'memory';
+  body: string;
+  options: string[];
+  selected: number;
+}
+
 export type Card =
   | ApprovalCard
   | QuestionCard
@@ -461,7 +502,8 @@ export type Card =
   | OutsideCard
   | ModelCard
   | ResumeCard
-  | SkillsCard;
+  | SkillsCard
+  | MemoryCard;
 
 /** The model picker: each choice is a `connection:model`, plus one way in. */
 export interface ModelCard {
@@ -528,7 +570,7 @@ const TITLE_MAX = 60;
  * accident — it must not put files back while the run is writing them, and
  * `/resume` must not switch the conversation out from under the run.
  */
-const RUN_SAFE_COMMANDS = new Set(['/help', '/queue', '/sessions', '/compact']);
+const RUN_SAFE_COMMANDS = new Set(['/help', '/queue', '/sessions', '/compact', '/memory']);
 export const SESSION_HELP = [
   'Commands',
   ...COMMANDS.map(
@@ -678,6 +720,7 @@ export class Session {
   private state: ViewState;
   private readonly listeners = new Set<() => void>();
   private pending: ((value: unknown) => void) | null = null;
+  private readonly cardQueue: { card: Card; resolve: (value: unknown) => void }[] = [];
   private controller: RunController | null = null;
   /**
    * D49bm (terminal): the pause state the hint line reads. A pause request
@@ -746,9 +789,21 @@ export class Session {
   private compactedThisRun = false;
   /** The log index of the run's opening task row, for boundary mapping. */
   private runOpeningRow: number | undefined;
+  /** Full results mode: exact canonical history replayed on the next run. */
+  private rawMessages: CanonicalMessage[] | undefined;
+  /** Live retained-memory total from this run's context events. */
+  private runContextTokens: number | undefined;
+  /** One overflow warning per run, whichever layer names it first. */
+  private overflowNoticedThisRun = false;
+  /** A switch queued while a run is live, applied after the reply. */
+  private pendingMemoryMode: MemoryMode | undefined;
+  /** True once this conversation has a file in the session store. */
+  private hasSaved = false;
 
   mode: Mode;
   model: string;
+  /** Plato Memory for THIS chat: short notes or full results. */
+  memoryMode: MemoryMode;
   /**
    * The conversation as ROWS: messages, tool digests, and the summary a fold
    * wrote. The model's request and the saved session are both derived from it —
@@ -818,6 +873,16 @@ export class Session {
     this.mode = options.mode ?? stored?.mode ?? options.config.mode;
     this.model = options.model ?? stored?.model ?? options.config.model;
     const team = stored?.team ?? options.config.team;
+    this.memoryMode =
+      stored !== undefined
+        ? stored.memoryMode === 'full'
+          ? 'full'
+          : 'short'
+        : options.config.memoryMode === 'full'
+          ? 'full'
+          : 'short';
+    this.rawMessages = this.memoryMode === 'full' ? stored?.rawMessages : undefined;
+    this.hasSaved = stored !== undefined;
     this.config = {
       ...options.config,
       mode: this.mode,
@@ -825,6 +890,9 @@ export class Session {
       team,
     };
     this.log = stored?.log ?? chatRowsFromHistory(stored?.history ?? []);
+    if (this.memoryMode !== 'full' || this.rawMessages === undefined) {
+      this.log = withoutRawFoldSummaries(this.log);
+    }
     this.overheadTokens = stored?.overheadTokens;
     const fresh = createSession(this.model, this.mode, team);
     this.sessionId = stored?.id ?? fresh.id;
@@ -840,6 +908,7 @@ export class Session {
       status: {
         model: this.model,
         mode: this.mode,
+        memoryMode: this.memoryMode,
         team,
         inputTokens: 0,
         outputTokens: 0,
@@ -1434,6 +1503,23 @@ export class Session {
 
   /** Retained memory shown on the status line: overhead + capped request history. */
   private retainedTokensAt(window: number | undefined): number {
+    const overhead = overheadFor(this.log, this.overheadTokens, window);
+    const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
+    if (raw !== undefined) {
+      if (this.runContextTokens !== undefined) {
+        return rawRetainedFromTotal(
+          this.runContextTokens,
+          window,
+          this.config.compactionThreshold,
+        );
+      }
+      return rawRetainedTokens(
+        raw,
+        overhead,
+        window,
+        this.config.compactionThreshold,
+      );
+    }
     const rows = this.measurementLog();
     return retainedContextTokens(
       rows,
@@ -1445,6 +1531,12 @@ export class Session {
 
   /** Retained memory for the fold threshold — uncapped, matching core's fold. */
   private retainedThreshold(window: number | undefined): number {
+    const overhead = overheadFor(this.log, this.overheadTokens, window);
+    const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
+    if (raw !== undefined) {
+      if (this.runContextTokens !== undefined) return this.runContextTokens;
+      return rawThresholdTokens(raw, overhead);
+    }
     const rows = this.measurementLog();
     return retainedTokens(rows, overheadFor(rows, this.overheadTokens, window));
   }
@@ -1462,6 +1554,10 @@ export class Session {
       );
     return {
       ...this.state.status,
+      memoryMode: this.memoryMode,
+      ...(this.pendingMemoryMode === undefined
+        ? { memoryAppliesAfterReply: false }
+        : { memoryAppliesAfterReply: true }),
       contextTokens: tokens,
       ...(due ? { contextDue: true } : { contextDue: false }),
     };
@@ -1787,6 +1883,8 @@ export class Session {
     this.runCompaction = undefined;
     this.compactedThisRun = false;
     this.runOpeningRow = undefined;
+    this.runContextTokens = undefined;
+    this.overflowNoticedThisRun = false;
     // The log BEFORE this task: the request carries what was said and done up
     // to now, and the loop adds this task as its opening user turn. A copy,
     // because the row below is pushed to `this.log` for the view and the store
@@ -1852,23 +1950,57 @@ export class Session {
     // The first wait is the model list, asked for before the loop is built.
     this.noteWait('checking the model…');
     const maxContext = await this.contextWindow();
-    const contextPlan = requestHistory(
-      before,
-      maxContext,
-      this.config.compactionThreshold,
-    );
-    if (contextPlan.omitted > 0) {
-      this.append(
-        'notice',
-        `${contextPlan.omitted} older messages were left out of this request to fit ` +
-          "the model's context. The full conversation is still in the transcript.",
-      );
+    const fullMode = this.memoryMode === 'full';
+    const rawBefore = rawHistoryForMode(this.memoryMode, this.rawMessages);
+    let shortPlan: ReturnType<typeof requestHistory> | null = null;
+    let prefixRaw: CanonicalMessage[] = [];
+    if (!fullMode) {
+      shortPlan = requestHistory(before, maxContext, this.config.compactionThreshold);
+      if (shortPlan.omitted > 0) {
+        this.append(
+          'notice',
+          `${shortPlan.omitted} older messages were left out of this request to fit ` +
+            "the model's context. The full conversation is still in the transcript.",
+        );
+      }
+    } else if (rawBefore === undefined) {
+      // Short -> Full: earlier messages were never stored in full, so the
+      // model sees them once in the short form they were kept in.
+      shortPlan = requestHistory(before, maxContext, this.config.compactionThreshold);
+      if (shortPlan.omitted > 0) {
+        this.append(
+          'notice',
+          `${shortPlan.omitted} older messages were left out of this request to fit ` +
+            "the model's context. The full conversation is still in the transcript.",
+        );
+      }
+      prefixRaw = shortHistoryToRawMessages(shortPlan.turns);
     }
     // D49dn: after a summary, show the model the CURRENT state of the work the
     // summary can no longer show. Built fresh here; absent before a fold.
     const block = await recentWorkBlock(before, { root: this.base.root });
-    if (block !== null) {
-      contextPlan.turns.push({ role: 'user', text: block });
+    const requestOnly: CanonicalMessage[] | undefined =
+      fullMode && block !== null
+        ? [{ role: 'user', content: [{ type: 'text', text: block }] }]
+        : undefined;
+    if (!fullMode && shortPlan !== null && block !== null) {
+      shortPlan.turns.push({ role: 'user', text: block });
+    }
+    const historyMessages = fullMode
+      ? (rawBefore ?? prefixRaw).length > 0
+        ? (rawBefore ?? prefixRaw)
+        : undefined
+      : undefined;
+    if (fullMode && rawBefore !== undefined) {
+      const overflow = rawOverflow(
+        rawBefore,
+        overheadFor(this.log, this.overheadTokens, maxContext),
+        maxContext,
+      );
+      if (overflow !== null) {
+        this.overflowNoticedThisRun = true;
+        this.append('notice', rawOverflowNotice(overflow));
+      }
     }
 
     // A fresh runtime per run: the S-C6 counters belong to one run, and the
@@ -1908,7 +2040,14 @@ export class Session {
           }),
       ...(origin === 'user' ? {} : { origin }),
       ...(originFrom === undefined ? {} : { originFrom }),
-      ...(contextPlan.turns.length === 0 ? {} : { history: contextPlan.turns }),
+      ...(fullMode
+        ? historyMessages === undefined
+          ? {}
+          : { historyMessages }
+        : shortPlan === null || shortPlan.turns.length === 0
+          ? {}
+          : { history: shortPlan.turns }),
+      ...(requestOnly === undefined ? {} : { requestOnlyMessages: requestOnly }),
       ...(recap === null ? {} : { recap }),
       // S-C: the run's skills ride `opts.skills`; core owns the counters, the
       // listing and the tool. A typed `/name` counts as the run's first load.
@@ -1921,8 +2060,18 @@ export class Session {
     try {
       const result = await executeTask(options, this.sink(), controller);
       this.overheadTokens = result.overheadTokens;
+      this.runContextTokens = undefined;
+      if (this.memoryMode === 'full') {
+        // Kept in memory for this reply; a pending Full -> Short switch clears
+        // it in applyPendingMemoryState BEFORE the single run-end save.
+        this.rawMessages = nextRawHistory(result.summary, result.conversation);
+      }
       // One summary row at the mapped boundary, before the final answer row.
+      // Applied before the switch so raw-fold removal cannot shift its index.
       this.applyRunCompaction();
+      // A queued switch applies before the run-end save, so the first post-run
+      // file already has the new mode and never writes raw results for Short.
+      const pendingSwitch = this.applyPendingMemoryState();
       // `/continue` reads this after the run: a stopped run is over, and saying
       // so is kinder than claiming a pause that no longer exists.
       this.lastRunStopped = result.reason === 'cancelled';
@@ -1949,13 +2098,31 @@ export class Session {
         }
       }
       this.append('notice', summary(result));
-      this.save();
+      if (this.save()) {
+        if (pendingSwitch.notice !== null) {
+          this.append('notice', pendingSwitch.notice);
+        }
+      } else {
+        // The file still has the old mode; do not claim a switch happened.
+        pendingSwitch.rollback();
+      }
     } catch (error) {
+      this.runContextTokens = undefined;
       // A failed run that compacted before it failed still keeps its summary.
       this.applyRunCompaction();
       const message = error instanceof HostError ? error.message : (error as Error).message;
       this.append('error', message);
-      if (this.compactedThisRun) this.save();
+      const hasPendingSwitch = this.pendingMemoryMode !== undefined;
+      if (this.compactedThisRun || hasPendingSwitch) {
+        const pendingSwitch = this.applyPendingMemoryState();
+        if (this.save()) {
+          if (pendingSwitch.notice !== null) {
+            this.append('notice', pendingSwitch.notice);
+          }
+        } else {
+          pendingSwitch.rollback();
+        }
+      }
     } finally {
       this.controller = null;
       this.activeSkills = undefined;
@@ -2005,14 +2172,18 @@ export class Session {
     // but a cancel can arrive from anywhere, and the loop has nothing that can
     // interrupt the wait — so an unanswered card would outlive the cancel. The
     // safe answer is the default one: No for the approval, Stay for the mode.
-    let card = this.state.card;
-    // The full-list view is not the question: a stop while reading it must
-    // answer the consent card underneath, not the view.
-    if (card !== null && card.kind === 'hook-list') {
-      this.cardCloseHookList();
-      card = this.state.card;
-    }
-    if (card !== null) {
+    const hadCard = this.state.card !== null;
+    // Answer every card, including any queued behind the first: a stop must
+    // not leave a run parked on a question nobody will ever see.
+    for (let guard = 0; this.state.card !== null && guard < 20; guard += 1) {
+      let card = this.state.card;
+      // The full-list view is not the question: a stop while reading it must
+      // answer the consent card underneath, not the view.
+      if (card.kind === 'hook-list') {
+        this.cardCloseHookList();
+        card = this.state.card;
+        if (card === null) break;
+      }
       this.settle(
         card.kind === 'question'
           ? ''
@@ -2025,7 +2196,7 @@ export class Session {
     }
     // A stop that will wait for a long tool must say so at once, and only once.
     // A run parked at a gate has nothing left to finish, so it stops now.
-    if (card === null && this.state.running && !this.stopNoticed && this.pause !== 'parked') {
+    if (!hadCard && this.state.running && !this.stopNoticed && this.pause !== 'parked') {
       this.stopNoticed = true;
       this.append('notice', 'Stopping after this step.');
     }
@@ -2264,12 +2435,17 @@ export class Session {
         model: this.model,
         mode: this.mode,
         team: this.config.team,
+        memoryMode: this.memoryMode,
         history: this.history,
         log: this.log,
+        ...(this.memoryMode === 'full' && this.rawMessages !== undefined
+          ? { rawMessages: this.rawMessages }
+          : {}),
         ...(this.overheadTokens === undefined
           ? {}
           : { overheadTokens: this.overheadTokens }),
       });
+      this.hasSaved = true;
       return true;
     } catch (error) {
       this.append('error', `Could not save the session: ${(error as Error).message}`);
@@ -2363,9 +2539,71 @@ export class Session {
     if (this.folding || this.state.running) return;
     const maxContext = await this.contextWindow();
     const threshold = this.config.compactionThreshold;
+    const overhead = overheadFor(this.log, this.overheadTokens, maxContext);
+    const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
+    if (raw !== undefined) {
+      if (
+        cause === 'auto' &&
+        !shouldAutoCompact(
+          rawThresholdTokens(raw, overhead),
+          maxContext,
+          threshold,
+        )
+      ) {
+        return;
+      }
+      const provider = await this.foldProvider();
+      if (provider === null) return;
+      this.folding = true;
+      try {
+        const outcome = await foldRawHistory({
+          messages: raw,
+          provider,
+          model: this.model,
+          maxContext,
+          threshold,
+          cause,
+          overheadTokens: overhead,
+          ...(focus.length === 0 ? {} : { focus }),
+        });
+        if (outcome.folded) {
+          this.rawMessages = outcome.messages;
+          this.log = applyFold(
+            this.log,
+            { insertAt: this.log.length, covered: [], tokens: 0 },
+            { k: 'compact', text: outcome.summary, rawFold: true },
+          );
+          this.update({ status: this.statusFor() });
+          this.append(
+            'notice',
+            foldNotice(cause, outcome.coveredMessageRows, outcome.tokens, threshold),
+          );
+          this.save();
+          return;
+        }
+        if (outcome.status === 'empty-summary') {
+          this.append(
+            'notice',
+            'Compaction produced no summary — the conversation was kept as it was.',
+          );
+        } else if (cause === 'manual') {
+          this.append(
+            'notice',
+            `Conversation is at ${outcome.share}% of this model's context — ` +
+              'nothing to compact yet.',
+          );
+        }
+      } catch {
+        if (cause === 'manual') {
+          this.append('notice', 'Compaction failed — try again in a moment.');
+        }
+      } finally {
+        this.folding = false;
+      }
+      return;
+    }
     // The automatic trigger is the only one gated by size; checking it here
     // avoids building a provider for a conversation nowhere near the line.
-    const overhead = overheadFor(this.log, this.overheadTokens, maxContext);
     if (
       cause === 'auto' &&
       planFold(this.log, {
@@ -2531,10 +2769,18 @@ export class Session {
     const knownApprox = sameModel ? this.state.status.contextWindowApprox : false;
 
     this.log = stored.log ?? chatRowsFromHistory(stored.history);
+    this.memoryMode = stored.memoryMode === 'full' ? 'full' : 'short';
+    this.rawMessages = this.memoryMode === 'full' ? stored.rawMessages : undefined;
+    if (this.memoryMode !== 'full' || this.rawMessages === undefined) {
+      this.log = withoutRawFoldSummaries(this.log);
+    }
     this.overheadTokens = stored.overheadTokens;
+    this.pendingMemoryMode = undefined;
+    this.hasSaved = true;
     this.runCompaction = undefined;
     this.compactedThisRun = false;
     this.runOpeningRow = undefined;
+    this.runContextTokens = undefined;
     // Fresh ids, never reused: `<Static>` writes an item once and remembers
     // its key, so a loaded conversation must not borrow the ids of the rows
     // already on screen or it would never be drawn.
@@ -2565,12 +2811,23 @@ export class Session {
     this.outsideAllowed = false;
     this.modeRequestsThisRun = 0;
     const overhead = overheadFor(this.log, stored.overheadTokens, knownWindow);
-    const tokens = retainedContextTokens(
-      this.log,
-      overhead,
-      knownWindow,
-      this.config.compactionThreshold,
-    );
+    const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
+    const tokens =
+      raw === undefined
+        ? retainedContextTokens(
+            this.log,
+            overhead,
+            knownWindow,
+            this.config.compactionThreshold,
+          )
+        : rawRetainedTokens(
+            raw,
+            overhead,
+            knownWindow,
+            this.config.compactionThreshold,
+          );
+    const thresholdTokens =
+      raw === undefined ? retainedTokens(this.log, overhead) : rawThresholdTokens(raw, overhead);
     this.update({
       rows,
       streaming: '',
@@ -2579,6 +2836,7 @@ export class Session {
       status: {
         model,
         mode: stored.mode,
+        memoryMode: this.memoryMode,
         team: stored.team,
         inputTokens: 0,
         outputTokens: 0,
@@ -2591,7 +2849,7 @@ export class Session {
               contextWindow: knownWindow,
               contextWindowApprox: knownApprox === true,
               ...(shouldAutoCompact(
-                retainedTokens(this.log, overhead),
+                thresholdTokens,
                 knownWindow,
                 this.config.compactionThreshold,
               )
@@ -2682,6 +2940,10 @@ export class Session {
         this.append('notice', `Title: ${title}.`);
         return 'handled';
       }
+      case '/memory': {
+        await this.handleMemoryCommand(argument);
+        return 'handled';
+      }
       case '/team': {
         if (argument !== 'solo' && argument !== 'duo' && argument !== 'academy') {
           this.append('error', 'Usage: /team solo|duo|academy');
@@ -2722,6 +2984,12 @@ export class Session {
         return 'handled';
       case '/new': {
         this.log = [];
+        this.rawMessages = undefined;
+        this.runContextTokens = undefined;
+        this.pendingMemoryMode = undefined;
+        this.memoryMode =
+          this.config.memoryMode === 'full' ? 'full' : 'short';
+        this.hasSaved = false;
         this.update({ status: this.statusFor() });
         this.idleFold.cancel();
         // A new conversation asks about outside paths again.
@@ -2822,6 +3090,182 @@ export class Session {
     }
   }
 
+  private hasEarlierMessages(): boolean {
+    return this.log.some((row) => row.k === 'msg') || this.history.length > 0;
+  }
+
+  private async handleMemoryCommand(argument: string): Promise<void> {
+    if (argument.length === 0) {
+      this.append('notice', memoryLabel(this.memoryMode));
+      return;
+    }
+    if (argument !== 'short' && argument !== 'full') {
+      this.append('error', MEMORY_INVALID);
+      return;
+    }
+    const target = argument as MemoryMode;
+    if (
+      target === this.memoryMode &&
+      this.pendingMemoryMode === undefined
+    ) {
+      this.append('notice', memoryLabel(this.memoryMode));
+      return;
+    }
+    if (this.state.running || this.controller !== null) {
+      if (target === this.memoryMode) {
+        this.pendingMemoryMode = undefined;
+        this.update({ status: this.statusFor() });
+        this.append('notice', memoryLabel(this.memoryMode));
+        return;
+      }
+      if (target === 'short' && this.hasSavedRaw()) {
+        const confirmed = await this.confirmMemorySwitch();
+        if (!confirmed) return;
+        if (this.state.running || this.controller !== null) {
+          this.pendingMemoryMode = 'short';
+          this.update({ status: this.statusFor() });
+          this.append('notice', MEMORY_PENDING);
+          return;
+        }
+        await this.applyMemorySwitch('short', false);
+        return;
+      }
+      this.pendingMemoryMode = target;
+      this.update({ status: this.statusFor() });
+      this.append('notice', MEMORY_PENDING);
+      return;
+    }
+    await this.applyMemorySwitch(target);
+  }
+
+  private hasSavedRaw(): boolean {
+    return this.rawMessages !== undefined && this.rawMessages.length > 0;
+  }
+
+  private confirmMemorySwitch(): Promise<boolean> {
+    return this.present<number>({
+      kind: 'memory',
+      body: MEMORY_CONFIRM_BODY,
+      options: [...MEMORY_CONFIRM_OPTIONS],
+      selected: 0,
+    }).then((choice) => choice === 1);
+  }
+
+  /**
+   * Switch THIS chat's Plato Memory mode. Settings are not touched: the
+   * default seeds new chats only. A switch to short notes deletes the chat's
+   * saved full results, in memory and in the session file, after a yes when
+   * any exist.
+   */
+  private async applyMemorySwitch(
+    target: MemoryMode,
+    confirm = true,
+  ): Promise<void> {
+    if (target === this.memoryMode) {
+      this.pendingMemoryMode = undefined;
+      this.update({ status: this.statusFor() });
+      this.append('notice', memoryLabel(this.memoryMode));
+      return;
+    }
+    const previousMode = this.memoryMode;
+    const previousRaw = this.rawMessages;
+    const previousLog = this.log;
+    if (target === 'short') {
+      const hadRaw = this.hasSavedRaw();
+      if (confirm && hadRaw) {
+        if (!(await this.confirmMemorySwitch())) {
+          this.pendingMemoryMode = undefined;
+          this.update({ status: this.statusFor() });
+          return;
+        }
+      }
+      const newChat = !this.hasEarlierMessages();
+      this.memoryMode = 'short';
+      this.rawMessages = undefined;
+      this.log = withoutRawFoldSummaries(this.log);
+      this.pendingMemoryMode = undefined;
+      this.update({ status: this.statusFor() });
+      if (!this.saveIfStarted()) {
+        // The file still holds the saved results: roll the switch back and
+        // let save()'s error stand instead of claiming deletion.
+        this.memoryMode = previousMode;
+        this.rawMessages = previousRaw;
+        this.log = previousLog;
+        this.update({ status: this.statusFor() });
+        return;
+      }
+      this.append('notice', memorySwitchNotice('short', { deleted: hadRaw, newChat }));
+      return;
+    }
+    const earlierMessages = this.hasEarlierMessages();
+    this.memoryMode = 'full';
+    this.rawMessages = undefined;
+    this.pendingMemoryMode = undefined;
+    this.update({ status: this.statusFor() });
+    if (!this.saveIfStarted()) {
+      this.memoryMode = previousMode;
+      this.rawMessages = previousRaw;
+      this.update({ status: this.statusFor() });
+      return;
+    }
+    this.append('notice', memorySwitchNotice('full', { earlierMessages }));
+  }
+
+  /**
+   * Apply a switch queued while a run was live, in memory and before the
+   * run-end save. Returns the notice to show once that save succeeds and a
+   * rollback for a failed save, so the first post-run file is already the new
+   * mode (Short notes carries no raw results).
+   */
+  private applyPendingMemoryState(): { notice: string | null; rollback: () => void } {
+    const target = this.pendingMemoryMode;
+    const previousMode = this.memoryMode;
+    const previousRaw = this.rawMessages;
+    const previousLog = this.log;
+    const restore = (): void => {
+      this.memoryMode = previousMode;
+      this.rawMessages = previousRaw;
+      this.log = previousLog;
+      this.update({ status: this.statusFor() });
+    };
+    if (target === undefined) {
+      return { notice: null, rollback: () => {} };
+    }
+    this.pendingMemoryMode = undefined;
+    if (target === this.memoryMode) {
+      this.update({ status: this.statusFor() });
+      return { notice: null, rollback: restore };
+    }
+    if (target === 'short') {
+      const hadRaw = this.hasSavedRaw();
+      const newChat = !this.hasEarlierMessages();
+      this.memoryMode = 'short';
+      this.rawMessages = undefined;
+      this.log = withoutRawFoldSummaries(this.log);
+      this.update({ status: this.statusFor() });
+      return {
+        notice: memorySwitchNotice('short', { deleted: hadRaw, newChat }),
+        rollback: restore,
+      };
+    }
+    const earlierMessages = this.hasEarlierMessages();
+    this.memoryMode = 'full';
+    this.rawMessages = undefined;
+    this.update({ status: this.statusFor() });
+    return {
+      notice: memorySwitchNotice('full', { earlierMessages }),
+      rollback: restore,
+    };
+  }
+
+  /** An unstarted empty chat stays unsaved until its first run. */
+  private saveIfStarted(): boolean {
+    if (this.hasSaved || this.log.length > 0) {
+      return this.save();
+    }
+    return true;
+  }
+
   private sink(): RunSink {
     return {
       attached: (attachments) => {
@@ -2863,12 +3307,14 @@ export class Session {
       },
       context: (event) => {
         this.overheadTokens = event.overhead;
+        if (this.memoryMode === 'full') this.runContextTokens = event.total;
         this.update({ status: this.statusFor() });
       },
       compacted: (event) => {
         // Keep the LAST record of the run: one summary row written at run end.
         this.runCompaction = { summary: event.summary, keptFrom: event.keptFrom };
         this.compactedThisRun = true;
+        if (this.memoryMode === 'full') this.runContextTokens = event.afterTokens;
         this.update({ status: this.statusFor() });
       },
       tool: (event) => {
@@ -2944,7 +3390,13 @@ export class Session {
       stuck: (request) => this.askStuck(request),
       reveal: (rel) => this.askReveal(rel),
       outsidePath: (card) => this.askOutsidePath(card),
-      notice: (text) => this.append('notice', text),
+      notice: (text) => {
+        if (isMemoryOverflowNotice(text)) {
+          if (this.overflowNoticedThisRun) return;
+          this.overflowNoticedThisRun = true;
+        }
+        this.append('notice', text);
+      },
       observerPause: (text) => {
         // The first philosopher to ask is the one whose request parks the run;
         // a later answer before the same park is not the account of it.
@@ -3044,7 +3496,14 @@ export class Session {
 
   private present<T>(card: Card): Promise<T> {
     return new Promise<T>((resolve) => {
-      this.pending = resolve as (value: unknown) => void;
+      const entry = { card, resolve: resolve as (value: unknown) => void };
+      if (this.pending !== null || this.state.card !== null) {
+        // A card already owns the screen: queue behind it instead of
+        // overwriting its resolver and stranding the first question.
+        this.cardQueue.push(entry);
+        return;
+      }
+      this.pending = entry.resolve;
       this.update({ card });
     });
   }
@@ -3052,7 +3511,13 @@ export class Session {
   private settle(value: unknown): void {
     const pending = this.pending;
     this.pending = null;
-    this.update({ card: null });
+    const next = this.cardQueue.shift();
+    if (next !== undefined) {
+      this.pending = next.resolve;
+      this.update({ card: next.card });
+    } else {
+      this.update({ card: null });
+    }
     pending?.(value);
   }
 

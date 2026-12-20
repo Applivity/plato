@@ -104,6 +104,19 @@ describe('the status line', () => {
     expect(line).toContain('summary due next run');
   });
 
+  it('shows the Plato Memory label and a queued switch sentence', () => {
+    const short = text(statusLine({ ...FULL, memoryMode: 'short' }, 200));
+    expect(short).toContain('Plato Memory: Short notes');
+    const fullPending = statusLine(
+      { ...FULL, memoryMode: 'full', memoryAppliesAfterReply: true },
+      200,
+    );
+    expect(text(fullPending)).toContain('Plato Memory: Full results');
+    expect(text(fullPending)).toContain('Applies after this reply.');
+    expect(fullPending.map((part) => part.key)).toContain('memory');
+    expect(fullPending.map((part) => part.key)).toContain('memory-pending');
+  });
+
   it('names one cold-start step beside the mode, and drops it last', () => {
     const full = statusLine({ ...FULL, waiting: 'checking the model…' }, 200);
     expect(text(full)).toBe(

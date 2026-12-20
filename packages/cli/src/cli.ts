@@ -1,12 +1,21 @@
 import { realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { setImageWasmDir } from '@applivity/plato-core';
+import {
+  rawHistoryForMode,
+  setImageWasmDir,
+  shortHistoryToRawMessages,
+  type CanonicalMessage,
+} from '@applivity/plato-core';
 import { runAcp } from './acp/agent.js';
 import { replayAttachments } from './attachments.js';
 import { platoHome, projectKey } from './paths.js';
 import { runAuth, type AuthContext } from './auth.js';
-import { requestHistory, resolveContextWindow } from './compaction.js';
+import {
+  chatRowsFromHistory,
+  requestHistory,
+  resolveContextWindow,
+} from './compaction.js';
 import { ConfigError, loadConfig } from './config.js';
 import { runConfig } from './configCommand.js';
 import { runDoctor } from './doctor.js';
@@ -195,32 +204,73 @@ async function runPrint(
     return 2;
   }
   const model = parsed.values.model ?? stored?.model;
-  const session = stored ?? createSession(model ?? config.model, mode, team);
+  const memoryMode =
+    stored !== null
+      ? stored.memoryMode === 'full'
+        ? 'full'
+        : 'short'
+      : config.memoryMode === 'full'
+        ? 'full'
+        : 'short';
+  const session =
+    stored ?? createSession(model ?? config.model, mode, team, new Date(), memoryMode);
+  if (stored !== null) session.memoryMode = memoryMode;
+  const fullMode = memoryMode === 'full';
+  const rawStored = fullMode
+    ? rawHistoryForMode('full', session.rawMessages)
+    : undefined;
   // A session that carries a row log may hold a summary: the next request is
   // the summary plus the recent tail, not the flat history the log replaced.
-  const planned =
-    session.log === undefined
-      ? null
-      : requestHistory(
-          // Earlier turns carry what they carried: text bodies verbatim, the
-          // newest three images as bytes (2026-11-30).
-          await replayAttachments(session.log, root, {
-            home: platoHome(env),
-            projectKey: projectKey(root),
-          }),
-          await resolveContextWindow({
-            config,
-            model: model ?? config.model,
-            env,
-          }),
-          config.compactionThreshold,
-        );
-  if (planned !== null && planned.omitted > 0) {
+  // Full mode with saved raw history replays that raw history instead; without
+  // saved raw yet, the earlier short notes become the canonical prefix.
+  let planned: ReturnType<typeof requestHistory> | null = null;
+  if (!fullMode && session.log !== undefined) {
+    planned = requestHistory(
+      // Earlier turns carry what they carried: text bodies verbatim, the
+      // newest three images as bytes (2026-11-30).
+      await replayAttachments(session.log, root, {
+        home: platoHome(env),
+        projectKey: projectKey(root),
+      }),
+      await resolveContextWindow({
+        config,
+        model: model ?? config.model,
+        env,
+      }),
+      config.compactionThreshold,
+    );
+  } else if (fullMode && rawStored === undefined) {
+    const rows = session.log ?? chatRowsFromHistory(session.history);
+    if (rows.length > 0) {
+      planned = requestHistory(
+        await replayAttachments(rows, root, {
+          home: platoHome(env),
+          projectKey: projectKey(root),
+        }),
+        await resolveContextWindow({
+          config,
+          model: model ?? config.model,
+          env,
+        }),
+        config.compactionThreshold,
+      );
+    }
+  }
+  if (!fullMode && planned !== null && planned.omitted > 0) {
+    io.err(
+      `${planned.omitted} older messages were left out of this request to fit the ` +
+        "model's context. The full conversation is still in the transcript.\n",
+    );
+  } else if (fullMode && rawStored === undefined && planned !== null && planned.omitted > 0) {
     io.err(
       `${planned.omitted} older messages were left out of this request to fit the ` +
         "model's context. The full conversation is still in the transcript.\n",
     );
   }
+  const prefixRaw: CanonicalMessage[] =
+    fullMode && rawStored === undefined && planned !== null
+      ? shortHistoryToRawMessages(planned.turns)
+      : [];
 
   return await runTask({
     root,
@@ -231,13 +281,17 @@ async function runPrint(
     env,
     io: { out: io.out, err: io.err, input, prompter },
     ...(model === undefined ? {} : { model }),
-    ...(planned === null
-      ? session.history.length === 0
+    ...(fullMode
+      ? prefixRaw.length === 0
         ? {}
-        : { history: session.history }
-      : planned.turns.length === 0
-        ? {}
-        : { history: planned.turns }),
+        : { historyMessages: prefixRaw }
+      : planned === null
+        ? session.history.length === 0
+          ? {}
+          : { history: session.history }
+        : planned.turns.length === 0
+          ? {}
+          : { history: planned.turns }),
     session,
   });
 }

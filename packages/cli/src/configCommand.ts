@@ -3,6 +3,7 @@ import {
   ConfigError,
   loadConfig,
   saveConfig,
+  type MemoryMode,
   type PlatoConfig,
   type Reasoning,
   type Team,
@@ -30,6 +31,9 @@ Keys
   mode                  plan | edit | auto
   team                  solo | duo | academy
   reasoning             off | low | medium | high
+  memoryMode            short | full — Plato Memory default for new chats:
+                        short = Plato Memory: Short notes (default)
+                        full = Plato Memory: Full results
   compactionThreshold   0.5 to 0.95
   respectGitignore      true | false — skip what .gitignore excludes
   compactionIdle        true | false — summarise after an hour idle, off by default
@@ -45,6 +49,7 @@ type Key =
   | 'mode'
   | 'team'
   | 'reasoning'
+  | 'memoryMode'
   | 'compactionThreshold'
   | 'respectGitignore'
   | 'compactionIdle';
@@ -54,6 +59,7 @@ const KEYS: readonly Key[] = [
   'mode',
   'team',
   'reasoning',
+  'memoryMode',
   'compactionThreshold',
   'respectGitignore',
   'compactionIdle',
@@ -110,6 +116,12 @@ function withValue(
         return { error: 'reasoning must be off, low, medium, or high' };
       }
       return { next: { ...config, reasoning: value as Reasoning } };
+    }
+    case 'memoryMode': {
+      if (value !== 'short' && value !== 'full') {
+        return { error: 'memoryMode must be short or full' };
+      }
+      return { next: { ...config, memoryMode: value as MemoryMode } };
     }
     case 'compactionThreshold': {
       const threshold = Number(value);

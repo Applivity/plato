@@ -48,12 +48,19 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import {
   RunController,
+  nextRawHistory,
+  rawHistoryForMode,
+  shortHistoryToRawMessages,
+  rawOverflow,
+  rawOverflowNotice,
   toolWords,
   type ApprovalRequest,
+  type CanonicalMessage,
   type LoopResult,
 } from '@applivity/plato-core';
-import { loadConfig, type PlatoConfig } from '../config.js';
+import { loadConfig, type MemoryMode, type PlatoConfig } from '../config.js';
 import {
+  overheadFor,
   requestHistory,
   resolveContextWindow,
   toolRowFromEvent,
@@ -69,6 +76,7 @@ import {
   type ToolEvent,
 } from '../host.js';
 import type { Env } from '../paths.js';
+import { isMemoryOverflowNotice } from '../memory.js';
 import { VERSION } from '../version.js';
 import {
   AUTH_REQUIRED,
@@ -123,6 +131,14 @@ interface Session {
   pendingCompaction?: PendingCompaction;
   /** The log index of the run's opening task row, for boundary mapping. */
   openingRow?: number;
+  /** Configured Plato Memory mode for this ACP session. */
+  memoryMode: MemoryMode;
+  /** Full results mode: exact canonical history replayed next prompt. */
+  rawMessages?: CanonicalMessage[];
+  /** Fixed prompt overhead measured by the last run. */
+  overheadTokens?: number;
+  /** One overflow warning per prompt. */
+  overflowNoticedThisRun?: boolean;
   controller: RunController | null;
   /** Answers a pending `session/request_permission` when the turn is cancelled. */
   cancelPermission: (() => void) | null;
@@ -230,6 +246,7 @@ export class AcpAgent {
       id: randomUUID(),
       cwd,
       log: [],
+      memoryMode: config.memoryMode === 'full' ? 'full' : 'short',
       controller: null,
       cancelPermission: null,
       alwaysAllow: new Set(),
@@ -296,18 +313,44 @@ export class AcpAgent {
   ): Promise<{ stopReason: string }> {
     // The history is planned BEFORE this task becomes a row; the loop adds the
     // task as the opening user turn. Receipts, excerpts and the latest summary
-    // ride the same bounded plan the terminal sessions use.
-    const planned = requestHistory(
-      session.log,
-      await resolveContextWindow({ config, model: config.model, env: this.env }),
-      config.compactionThreshold,
-    );
+    // ride the same bounded plan the terminal sessions use. Full results mode
+    // replays its canonical history instead, or the short prefix once.
+    const fullMode = session.memoryMode === 'full';
+    const rawBefore = rawHistoryForMode(session.memoryMode, session.rawMessages);
+    const maxContext = await resolveContextWindow({
+      config,
+      model: config.model,
+      env: this.env,
+    });
+    let planned: ReturnType<typeof requestHistory> | null = null;
+    let prefixRaw: CanonicalMessage[] = [];
+    if (!fullMode || rawBefore === undefined) {
+      planned = requestHistory(session.log, maxContext, config.compactionThreshold);
+      if (fullMode) prefixRaw = shortHistoryToRawMessages(planned.turns);
+    }
+    session.overflowNoticedThisRun = false;
+    if (fullMode && rawBefore !== undefined) {
+      const overflow = rawOverflow(
+        rawBefore,
+        overheadFor(session.log, session.overheadTokens, maxContext),
+        maxContext,
+      );
+      if (overflow !== null) {
+        session.overflowNoticedThisRun = true;
+        this.io.err(`[plato] ${rawOverflowNotice(overflow)}\n`);
+      }
+    }
     session.pendingCompaction = undefined;
     session.log.push({ k: 'msg', cls: 'you', text: task });
     session.openingRow = session.log.length - 1;
     const sink = this.sink(session);
     let result: LoopResult;
     try {
+      const historyMessages = fullMode
+        ? (rawBefore ?? prefixRaw).length > 0
+          ? (rawBefore ?? prefixRaw)
+          : undefined
+        : undefined;
       result = await this.execute(
         {
           root: session.cwd,
@@ -319,7 +362,13 @@ export class AcpAgent {
           // stderr line, with no control to answer them.
           config: { ...config, team: 'solo' },
           env: this.env,
-          ...(planned.turns.length === 0 ? {} : { history: planned.turns }),
+          ...(fullMode
+            ? historyMessages === undefined
+              ? {}
+              : { historyMessages }
+            : planned === null || planned.turns.length === 0
+              ? {}
+              : { history: planned.turns }),
         },
         sink,
         controller,
@@ -329,6 +378,9 @@ export class AcpAgent {
       this.applyPendingCompaction(session);
       const message = error instanceof Error ? error.message : String(error);
       throw new RpcFailure(INTERNAL_ERROR, message);
+    }
+    if (fullMode) {
+      session.rawMessages = nextRawHistory(result.summary, result.conversation);
     }
     this.applyPendingCompaction(session);
     // The next prompt in this session continues this conversation through the
@@ -416,6 +468,9 @@ export class AcpAgent {
         session.shown = '';
         session.messageId = '';
       },
+      context: (event) => {
+        session.overheadTokens = event.overhead;
+      },
       compacted: (event) => {
         session.pendingCompaction = {
           summary: event.summary,
@@ -448,6 +503,10 @@ export class AcpAgent {
       notice(text) {
         // Not protocol: ACP has no notice update, and model transcript should
         // not read like the agent said it. The client's stderr is the log.
+        if (isMemoryOverflowNotice(text)) {
+          if (session.overflowNoticedThisRun === true) return;
+          session.overflowNoticedThisRun = true;
+        }
         agent.io.err(`[plato] ${text}\n`);
       },
     };

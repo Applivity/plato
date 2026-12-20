@@ -9,12 +9,17 @@ import {
   createVault,
   modelSupportsReasoning,
   outsidePathCard,
+  nextRawHistory,
   parseModelRef,
+  rawHistoryForMode,
+  rawOverflow,
+  rawOverflowNotice,
   createWorkspaceDiffReader,
   runAgentLoop,
   seedVault,
   type AgentEvent,
   type ApprovalRequest,
+  type CanonicalMessage,
   type ChatProvider,
   type LoopResult,
   type Mode,
@@ -43,6 +48,8 @@ import {
 } from './attachments.js';
 import {
   chatRowsFromHistory,
+  overheadFor,
+  resolveContextWindow,
   toolRowFromEvent,
   withCompactionRow,
   type ChatRow,
@@ -50,6 +57,7 @@ import {
   type StoredAttachment,
 } from './compaction.js';
 import { type PlatoConfig } from './config.js';
+import { isMemoryOverflowNotice } from './memory.js';
 import {
   createObservers,
   observerSpecs,
@@ -203,6 +211,10 @@ export interface ExecuteOptions {
   /** Set only when the command line named one; a config model fails as config. */
   model?: string;
   history?: { role: 'user' | 'assistant'; text: string }[];
+  /** Full results mode: exact canonical history to replay for this request. */
+  historyMessages?: readonly CanonicalMessage[];
+  /** Full results mode: request-only context (for example recent work). */
+  requestOnlyMessages?: readonly CanonicalMessage[];
   /** D49hd: the newest fold summary when the run continues a compacted chat. */
   recap?: string;
   fetchImpl?: typeof fetch;
@@ -730,6 +742,12 @@ export async function executeTask(
       compact: { mode: 'auto', threshold: config.compactionThreshold },
       ...(mcp.servers.length === 0 ? {} : { mcpServers: mcp.servers }),
       ...(options.history === undefined ? {} : { history: options.history }),
+      ...(options.historyMessages === undefined
+        ? {}
+        : { historyMessages: options.historyMessages }),
+      ...(options.requestOnlyMessages === undefined
+        ? {}
+        : { requestOnlyMessages: options.requestOnlyMessages }),
       // D49cq: the registry and the delivery live in the CLI's live session;
       // a host without one keeps both tools off.
       ...(options.sessions === undefined ? {} : { sessions: options.sessions }),
@@ -1060,6 +1078,43 @@ export async function runTask(options: TaskOptions): Promise<number> {
   // with only flat history gets a log now, so the next request sees what this
   // run read, ran and compacted.
   const session = options.session;
+  const fullMode = session !== undefined && session.memoryMode === 'full';
+  const rawBefore = fullMode
+    ? rawHistoryForMode('full', session.rawMessages)
+    : undefined;
+  if (session !== undefined && !fullMode) {
+    // Short notes never carry stale raw results into this run or the save.
+    delete session.rawMessages;
+  }
+  const loopHistoryMessages = fullMode
+    ? (rawBefore ?? options.historyMessages)
+    : options.historyMessages;
+  let overflowNotice: string | undefined;
+  if (fullMode && rawBefore !== undefined) {
+    const window = await resolveContextWindow({
+      config: options.config,
+      model: options.model ?? options.config.model,
+      env: options.env,
+      ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    });
+    const overflow = rawOverflow(
+      rawBefore,
+      overheadFor(session.log ?? [], session.overheadTokens, window),
+      window,
+    );
+    if (overflow !== null) overflowNotice = rawOverflowNotice(overflow);
+  }
+  const baseNotice = sink.notice.bind(sink);
+  let overflowNoted = false;
+  sink.notice = (text) => {
+    if (isMemoryOverflowNotice(text)) {
+      if (overflowNoted) return;
+      overflowNoted = true;
+    }
+    baseNotice(text);
+  };
+  if (overflowNotice !== undefined) sink.notice(overflowNotice);
   let log: ChatRow[] | undefined =
     session === undefined
       ? undefined
@@ -1126,14 +1181,24 @@ export async function runTask(options: TaskOptions): Promise<number> {
   try {
     // One task and exit: no control in this process can resume a park, so an
     // observer's pause must stop the run rather than strand it.
+    const { history: shortHistory, ...rest } = options;
     result = await executeTask(
-      { ...options, resumable: false },
+      {
+        ...rest,
+        ...(fullMode || shortHistory === undefined ? {} : { history: shortHistory }),
+        ...(loopHistoryMessages === undefined
+          ? {}
+          : { historyMessages: loopHistoryMessages }),
+        resumable: false,
+      },
       sink,
       controller,
     );
   } catch (error) {
     // A failed run that compacted before it failed still keeps its summary.
     applyPendingCompaction();
+    // A failed full-mode run keeps the previously saved raw turns; nothing
+    // partial is persisted.
     const message = error instanceof Error ? error.message : String(error);
     io.err(`plato: ${message}\n`);
     if (options.outputFormat !== 'text') {
@@ -1156,6 +1221,13 @@ export async function runTask(options: TaskOptions): Promise<number> {
       log.push({ k: 'msg', cls: 'bot', text: result.finalText });
       options.session.log = log;
     }
+    if (fullMode) {
+      options.session.rawMessages = nextRawHistory(
+        result.summary,
+        result.conversation,
+      );
+    }
+    options.session.memoryMode = fullMode ? 'full' : 'short';
     options.session.overheadTokens = result.overheadTokens;
     options.session.model = options.model ?? options.config.model;
     options.session.mode = options.mode;

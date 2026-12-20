@@ -33,6 +33,7 @@ describe('config', () => {
     expect(config.model).toBe(DEFAULT_CONFIG.model);
     expect(config.mode).toBe('edit');
     expect(config.team).toBe('solo');
+    expect(config.memoryMode).toBe('short');
   });
 
   it('round-trips a saved config', () => {
@@ -44,6 +45,7 @@ describe('config', () => {
         team: 'duo',
         mode: 'auto',
         reasoning: 'high',
+        memoryMode: 'full',
         compactionThreshold: 0.7,
         respectGitignore: false,
         compactionIdle: true,
@@ -56,6 +58,7 @@ describe('config', () => {
       team: 'duo',
       mode: 'auto',
       reasoning: 'high',
+      memoryMode: 'full',
       compactionThreshold: 0.7,
       respectGitignore: false,
       compactionIdle: true,
@@ -119,6 +122,13 @@ describe('config', () => {
     const config = validateConfig({ connections: [{ id: 'x', kind: 'anthropic' }] });
     expect(config.model).toBe(DEFAULT_CONFIG.model);
     expect(config.reasoning).toBe('off');
+    expect(config.memoryMode).toBe('short');
     expect(config.compactionThreshold).toBe(0.8);
+  });
+
+  it('rejects a memory mode that is neither short nor full', () => {
+    expect(() => validateConfig({ memoryMode: 'long' })).toThrow(/memoryMode/);
+    expect(() => validateConfig({ memoryMode: true })).toThrow(/memoryMode/);
+    expect(validateConfig({ memoryMode: 'full' }).memoryMode).toBe('full');
   });
 });

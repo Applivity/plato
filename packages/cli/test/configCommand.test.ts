@@ -51,6 +51,7 @@ describe('plato config', () => {
     expect(all.out()).toContain('model: stub:test-model');
     expect(all.out()).toContain('respectGitignore: false');
     expect(all.out()).toContain('compactionIdle: false');
+    expect(all.out()).toContain('memoryMode: short');
 
     const one = capture();
     expect(await runConfig(['get', 'mode'], { env, streams: one.streams })).toBe(0);
@@ -85,6 +86,24 @@ describe('plato config', () => {
     expect(await runConfig(['set', 'compactionIdle', 'sometimes'], { env, streams: bad.streams })).toBe(2);
     expect(bad.err()).toContain('compactionIdle must be true or false');
     expect(loadConfig(env).compactionIdle).toBe(true);
+  });
+
+  it('sets the Plato Memory default for new chats and refuses another word', async () => {
+    const env = seeded();
+    const full = capture();
+    expect(await runConfig(['set', 'memoryMode', 'full'], { env, streams: full.streams })).toBe(0);
+    expect(loadConfig(env).memoryMode).toBe('full');
+    expect(full.out()).toContain('memoryMode: full');
+
+    const bad = capture();
+    expect(await runConfig(['set', 'memoryMode', 'long'], { env, streams: bad.streams })).toBe(2);
+    expect(bad.err()).toContain('memoryMode must be short or full');
+    expect(loadConfig(env).memoryMode).toBe('full');
+
+    const help = capture();
+    expect(await runConfig(['--help'], { env, streams: help.streams })).toBe(0);
+    expect(help.out()).toContain('Plato Memory: Short notes');
+    expect(help.out()).toContain('Plato Memory: Full results');
   });
 
   it('refuses a value it cannot use, and changes nothing', async () => {    const env = seeded();

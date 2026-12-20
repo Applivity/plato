@@ -120,7 +120,19 @@ export type ChatRow = LogRow & {
    * beside the right receipt after the run ends.
    */
   callId?: string;
+  /**
+   * A summary row written by a between-run full-results raw fold. Its summary
+   * lives in rawMessages for full replay; short mode must not treat it as its
+   * own fold boundary (it sits after the kept tail), so Full -> Short removes
+   * these rows while leaving ordinary short-fold and in-run compact rows.
+   */
+  rawFold?: boolean;
 };
+
+/** Drop full-mode raw-fold summary rows so short mode resumes from the log. */
+export function withoutRawFoldSummaries(rows: readonly ChatRow[]): ChatRow[] {
+  return rows.filter((row) => !(row.k === 'compact' && row.rawFold === true));
+}
 
 /**
  * Fixed prompt overhead estimate for a legacy session saved before the

@@ -1,10 +1,20 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { INBOUND_MARKER, REPLY_MARKER, type Mode } from '@applivity/plato-core';
+import {
+  INBOUND_MARKER,
+  REPLY_MARKER,
+  parseRawHistory,
+  type CanonicalMessage,
+  type Mode,
+} from '@applivity/plato-core';
 import { stripLeadingBom } from './bom.js';
-import type { ChatRow, StoredAttachment } from './compaction.js';
-import type { Team } from './config.js';
+import {
+  withoutRawFoldSummaries,
+  type ChatRow,
+  type StoredAttachment,
+} from './compaction.js';
+import type { MemoryMode, Team } from './config.js';
 import { platoHome, projectKey, type Env } from './paths.js';
 
 /**
@@ -28,6 +38,11 @@ export interface StoredSession {
   model: string;
   mode: Mode;
   team: Team;
+  /**
+   * Plato Memory for THIS chat. Absent in older files, which read as short.
+   * Settings only seeds new chats; a saved chat keeps its own mode.
+   */
+  memoryMode?: MemoryMode;
   history: { role: 'user' | 'assistant'; text: string }[];
   /**
    * The conversation as rows, including tool digests and any summary. Older
@@ -41,6 +56,13 @@ export interface StoredSession {
    * history the log would send; saved so a resume shows the same number.
    */
   overheadTokens?: number;
+  /**
+   * Full results mode only: the exact canonical conversation (assistant tool
+   * calls and raw tool result blocks included) replayed on the next run. The
+   * row log stays the display/export record. Session files are mode 0600;
+   * run JSONL stays metadata-only.
+   */
+  rawMessages?: CanonicalMessage[];
 }
 
 export function sessionsDir(root: string, env: Env = process.env): string {
@@ -57,6 +79,7 @@ export function createSession(
   mode: Mode,
   team: Team,
   now = new Date(),
+  memoryMode: MemoryMode = 'short',
 ): StoredSession {
   const at = now.toISOString();
   return {
@@ -67,6 +90,7 @@ export function createSession(
     model,
     mode,
     team,
+    memoryMode,
     history: [],
   };
 }
@@ -105,6 +129,11 @@ export function saveSession(
   // A name the person gave wins over the one derived from the first message.
   if (session.titleManual !== true) {
     session.title = titleFor(session.history);
+  }
+  // Short notes never carry raw results, even when a caller left a stale copy
+  // on the object: the file is the one place deletion must be complete.
+  if (session.memoryMode !== 'full') {
+    delete session.rawMessages;
   }
   const path = join(dir, `${session.id}.json`);
   const temporary = `${path}.tmp`;
@@ -218,6 +247,7 @@ function parseLog(value: unknown): ChatRow[] | undefined {
       ...(typeof r['to'] === 'string' ? { to: r['to'] } : {}),
       ...(typeof r['from'] === 'string' ? { from: r['from'] } : {}),
       ...(r['reply'] === true ? { reply: true } : {}),
+      ...(r['rawFold'] === true ? { rawFold: true } : {}),
       ...(attachments === undefined ? {} : { attachments }),
     } as ChatRow);
   }
@@ -245,7 +275,20 @@ function parseSession(text: string): StoredSession | null {  try {
         history.push({ role, text: textValue });
       }
     }
-    const log = parseLog(record['log']);
+    const memoryMode: MemoryMode = record['memoryMode'] === 'full' ? 'full' : 'short';
+    const parsedLog = parseLog(record['log']);
+    // Raw results under short notes are stale, never exposed. Only full mode
+    // reads them back from disk.
+    const rawMessages =
+      memoryMode === 'full' ? parseRawHistory(record['rawMessages']) : undefined;
+    // Raw-fold summary rows are full-mode only and only meaningful beside raw
+    // history; short mode (or a chat with no usable raw) reads the real log.
+    const log =
+      parsedLog === undefined
+        ? undefined
+        : memoryMode === 'full' && rawMessages !== undefined
+          ? parsedLog
+          : withoutRawFoldSummaries(parsedLog);
     return {
       id: record['id'],
       title: typeof record['title'] === 'string' ? record['title'] : '',
@@ -259,8 +302,10 @@ function parseSession(text: string): StoredSession | null {  try {
           : 'edit',
       team:
         record['team'] === 'duo' || record['team'] === 'academy' ? record['team'] : 'solo',
+      memoryMode,
       history,
       ...(log === undefined ? {} : { log }),
+      ...(rawMessages === undefined ? {} : { rawMessages }),
       ...(typeof record['overheadTokens'] === 'number' &&
       Number.isFinite(record['overheadTokens'])
         ? { overheadTokens: record['overheadTokens'] }

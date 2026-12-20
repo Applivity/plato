@@ -43,7 +43,7 @@ describe('the command menu', () => {
       COMMANDS.map((command) => command.name),
     );
     expect(suggest('he').map((command) => command.name)).toEqual(['help']);
-    expect(suggest('m').map((command) => command.name)).toEqual(['mode', 'model']);
+    expect(suggest('m').map((command) => command.name)).toEqual(['mode', 'model', 'memory']);
     expect(suggest('MO')).toEqual(suggest('mo'));
     expect(suggest('zzz')).toEqual([]);
   });

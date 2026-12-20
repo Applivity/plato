@@ -2,18 +2,28 @@ import { createInterface } from 'node:readline/promises';
 import {
   IdleFold,
   RunController,
+  applyFold,
   applyUndo,
   createProvider,
   conversationRecap,
+  foldRawHistory,
+  nextRawHistory,
   parseModelRef,
   planFold,
   planUndo,
+  rawHistoryForMode,
+  rawOverflow,
+  rawOverflowNotice,
+  rawThresholdTokens,
   recentWorkBlock,
   retainedTokens,
+  shortHistoryToRawMessages,
+  shouldAutoCompact,
+  type CanonicalMessage,
   type ChatProvider,
   type Mode,
 } from '@applivity/plato-core';
-import { saveConfig } from './config.js';
+import { saveConfig, type MemoryMode } from './config.js';
 import { createStreamSink, executeTask, summary, undoDir, type RunSink } from './host.js';
 import { replayAttachments } from './attachments.js';
 import { platoHome, projectKey } from './paths.js';
@@ -23,16 +33,26 @@ import { withCloseRejection, type Prompter } from './prompt.js';
 import {
   chatRowsFromHistory,
   foldConversation,
+  foldNotice,
   overheadFor,
   requestHistory,
   resolveContextWindow,
   toolRowFromEvent,
   withCompactionRow,
+  withoutRawFoldSummaries,
   type ChatRow,
   type FoldCause,
   type PendingCompaction,
 } from './compaction.js';
 import { connectionNeedsKey, resolveKey } from './keys.js';
+import {
+  MEMORY_CONFIRM_BODY,
+  MEMORY_CONFIRM_OPTIONS,
+  MEMORY_INVALID,
+  isMemoryOverflowNotice,
+  memoryLabel,
+  memorySwitchNotice,
+} from './memory.js';
 
 /**
  * The plain renderer (D49by): the same engine, the same session rules, and the
@@ -54,8 +74,30 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   let log: ChatRow[] =
     options.stored?.log ?? chatRowsFromHistory(options.stored?.history ?? []);
   let overheadTokens: number | undefined = options.stored?.overheadTokens;
+  let config = options.config;
+  let memoryMode: MemoryMode =
+    options.stored !== undefined
+      ? options.stored.memoryMode === 'full'
+        ? 'full'
+        : 'short'
+      : config.memoryMode === 'full'
+        ? 'full'
+        : 'short';
+  const storedRaw =
+    memoryMode === 'full'
+      ? rawHistoryForMode('full', options.stored?.rawMessages)
+      : undefined;
+  if (memoryMode !== 'full' || storedRaw === undefined) {
+    log = withoutRawFoldSummaries(log);
+  }
+  let rawMessages: CanonicalMessage[] | undefined =
+    storedRaw === undefined ? undefined : storedRaw.map((m) => ({
+      role: m.role,
+      content: m.content.map((b) => ({ ...b })),
+    }));
   let pendingCompaction: PendingCompaction | undefined;
   let compactedThisRun = false;
+  let overflowNoticedThisRun = false;
   let openingRow: number | undefined;
   const applyPendingCompaction = (): void => {
     if (pendingCompaction === undefined) return;
@@ -79,6 +121,13 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       if (currentRow !== undefined) currentRow.attachments = attachments;
     },
     ...baseSink,
+    notice: (text) => {
+      if (isMemoryOverflowNotice(text)) {
+        if (overflowNoticedThisRun) return;
+        overflowNoticedThisRun = true;
+      }
+      baseSink.notice(text);
+    },
     context: (event) => {
       overheadTokens = event.overhead;
     },
@@ -99,7 +148,6 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     },
   };
 
-  let config = options.config;
   let mode: Mode = options.mode ?? config.mode;
   let model = options.model ?? config.model;
   let controller: RunController | null = null;
@@ -142,6 +190,62 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     if (folding || controller !== null) return;
     const maxContext = await contextWindow();
     const overhead = overheadFor(log, overheadTokens, maxContext);
+    const raw = rawHistoryForMode(memoryMode, rawMessages);
+    if (raw !== undefined) {
+      if (
+        cause === 'auto' &&
+        !shouldAutoCompact(
+          rawThresholdTokens(raw, overhead),
+          maxContext,
+          config.compactionThreshold,
+        )
+      ) {
+        return;
+      }
+      const provider = await foldProvider();
+      if (provider === null) return;
+      folding = true;
+      try {
+        const outcome = await foldRawHistory({
+          messages: raw,
+          provider,
+          model,
+          maxContext,
+          threshold: config.compactionThreshold,
+          cause,
+          overheadTokens: overhead,
+          ...(focus.length === 0 ? {} : { focus }),
+        });
+        if (outcome.folded) {
+          rawMessages = outcome.messages;
+          log = applyFold(
+            log,
+            { insertAt: log.length, covered: [], tokens: 0 },
+            { k: 'compact', text: outcome.summary, rawFold: true },
+          );
+          process.stderr.write(
+            `${foldNotice(cause, outcome.coveredMessageRows, outcome.tokens, config.compactionThreshold)}\n`,
+          );
+          return;
+        }
+        if (outcome.status === 'empty-summary') {
+          process.stderr.write(
+            'Compaction produced no summary — the conversation was kept as it was.\n',
+          );
+        } else if (cause === 'manual') {
+          process.stderr.write(
+            `Conversation is at ${outcome.share}% of this model's context — nothing to compact yet.\n`,
+          );
+        }
+      } catch {
+        if (cause === 'manual') {
+          process.stderr.write('Compaction failed — try again in a moment.\n');
+        }
+      } finally {
+        folding = false;
+      }
+      return;
+    }
     if (
       cause === 'auto' &&
       planFold(log, {
@@ -190,7 +294,11 @@ export async function runPlain(options: PlainOptions): Promise<number> {
 
   const idleFold = new IdleFold({
     enabled: () => config.compactionIdle === true,
-    tokens: () => retainedTokens(log, overheadFor(log, overheadTokens, window ?? undefined)),
+    tokens: () => {
+      const overhead = overheadFor(log, overheadTokens, window ?? undefined);
+      const raw = rawHistoryForMode(memoryMode, rawMessages);
+      return raw === undefined ? retainedTokens(log, overhead) : rawThresholdTokens(raw, overhead);
+    },
     busy: () => controller !== null || folding,
     fold: async () => {
       await foldNow('idle');
@@ -217,6 +325,9 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     const recap = conversationRecap(before);
     pendingCompaction = undefined;
     compactedThisRun = false;
+    overflowNoticedThisRun = false;
+    const fullMode = memoryMode === 'full';
+    const rawBefore = rawHistoryForMode(memoryMode, rawMessages);
     const userRow: ChatRow = { k: 'msg', cls: 'you', text: task };
     log.push(userRow);
     openingRow = log.length - 1;
@@ -227,16 +338,43 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     process.on('SIGINT', onSigint);
     try {
       const maxContext = await contextWindow();
-      const plan = requestHistory(before, maxContext, config.compactionThreshold);
-      if (plan.omitted > 0) {
+      let plan: ReturnType<typeof requestHistory> | null = null;
+      let prefixRaw: CanonicalMessage[] = [];
+      if (!fullMode) {
+        plan = requestHistory(before, maxContext, config.compactionThreshold);
+      } else if (rawBefore === undefined) {
+        plan = requestHistory(before, maxContext, config.compactionThreshold);
+        prefixRaw = shortHistoryToRawMessages(plan.turns);
+      }
+      if (plan !== null && plan.omitted > 0) {
         process.stderr.write(
           `${plan.omitted} older messages were left out of this request to fit the ` +
             "model's context. The full conversation is still in the transcript.\n",
         );
       }
       const block = await recentWorkBlock(before, { root: options.root });
-      if (block !== null) {
+      const requestOnly: CanonicalMessage[] | undefined =
+        fullMode && block !== null
+          ? [{ role: 'user', content: [{ type: 'text', text: block }] }]
+          : undefined;
+      if (!fullMode && plan !== null && block !== null) {
         plan.turns.push({ role: 'user', text: block });
+      }
+      const historyMessages = fullMode
+        ? (rawBefore ?? prefixRaw).length > 0
+          ? (rawBefore ?? prefixRaw)
+          : undefined
+        : undefined;
+      if (fullMode && rawBefore !== undefined) {
+        const overflow = rawOverflow(
+          rawBefore,
+          overheadFor(log, overheadTokens, maxContext),
+          maxContext,
+        );
+        if (overflow !== null) {
+          overflowNoticedThisRun = true;
+          process.stderr.write(`${rawOverflowNotice(overflow)}\n`);
+        }
       }
       const result = await executeTask(
         {
@@ -255,13 +393,23 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           // The readline loop reads its next line only after this run returns,
           // so no control here can resume a park.
           resumable: false,
-          ...(plan.turns.length === 0 ? {} : { history: plan.turns }),
+          ...(fullMode
+            ? historyMessages === undefined
+              ? {}
+              : { historyMessages }
+            : plan === null || plan.turns.length === 0
+              ? {}
+              : { history: plan.turns }),
+          ...(requestOnly === undefined ? {} : { requestOnlyMessages: requestOnly }),
           ...(recap === null ? {} : { recap }),
         },
         sink,
         current,
       );
       overheadTokens = result.overheadTokens;
+      if (memoryMode === 'full') {
+        rawMessages = nextRawHistory(result.summary, result.conversation);
+      }
       applyPendingCompaction();
       log.push({ k: 'msg', cls: 'bot', text: result.finalText });
       process.stderr.write(`${summary(result)}\n`);
@@ -321,6 +469,58 @@ export async function runPlain(options: PlainOptions): Promise<number> {
             `Undo: ${result.applied.length} file${
               result.applied.length === 1 ? '' : 's'
             } put back, ${plan.refuse.length} refused.\n`,
+          );
+          break;
+        }
+        case '/memory': {
+          if (argument.length === 0) {
+            process.stdout.write(`${memoryLabel(memoryMode)}\n`);
+            break;
+          }
+          if (argument !== 'short' && argument !== 'full') {
+            process.stdout.write(`${MEMORY_INVALID}\n`);
+            break;
+          }
+          const target = argument as MemoryMode;
+          if (target === memoryMode) {
+            process.stdout.write(`${memoryLabel(memoryMode)}\n`);
+            break;
+          }
+          const hasEarlier = (): boolean => log.some((row) => row.k === 'msg');
+          if (target === 'short') {
+            const hadRaw =
+              rawMessages !== undefined && rawMessages.length > 0;
+            if (hadRaw) {
+              process.stdout.write(`${MEMORY_CONFIRM_BODY}\n`);
+              let answer = '';
+              try {
+                answer = await question(
+                  `${MEMORY_CONFIRM_OPTIONS[0]} / ${MEMORY_CONFIRM_OPTIONS[1]}: `,
+                );
+              } catch {
+                answer = '';
+              }
+              if (
+                answer.trim().toLowerCase() !==
+                MEMORY_CONFIRM_OPTIONS[1].toLowerCase()
+              ) {
+                break;
+              }
+            }
+            const newChat = !hasEarlier();
+            memoryMode = 'short';
+            rawMessages = undefined;
+            log = withoutRawFoldSummaries(log);
+            process.stdout.write(
+              `${memorySwitchNotice('short', { deleted: hadRaw, newChat })}\n`,
+            );
+            break;
+          }
+          const earlierMessages = hasEarlier();
+          memoryMode = 'full';
+          rawMessages = undefined;
+          process.stdout.write(
+            `${memorySwitchNotice('full', { earlierMessages })}\n`,
           );
           break;
         }
@@ -402,6 +602,8 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         }
         case '/new':
           log = [];
+          rawMessages = undefined;
+          memoryMode = config.memoryMode === 'full' ? 'full' : 'short';
           process.stdout.write('New conversation.\n');
           break;
         default:

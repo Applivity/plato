@@ -46,6 +46,14 @@ export const COMMANDS: readonly SlashCommand[] = [
     takes: 'connection:model',
   },
   {
+    name: 'memory',
+    summary: 'Plato Memory: Short notes or Full results',
+    choices: [
+      { value: 'short', summary: 'Keep short notes for this chat' },
+      { value: 'full', summary: 'Keep exact full tool results for this chat' },
+    ],
+  },
+  {
     name: 'team',
     summary: 'Choose the team for the next run',
     choices: [

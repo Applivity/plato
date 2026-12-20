@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Mode } from '@applivity/plato-core';
+import type { MemoryMode, Mode } from '@applivity/plato-core';
 import { stripLeadingBom } from './bom.js';
 import { configPath, type Env } from './paths.js';
 
@@ -24,6 +24,8 @@ export interface ConnectionConfig {
 
 export type Team = 'solo' | 'duo' | 'academy';
 export type Reasoning = 'off' | 'low' | 'medium' | 'high';
+/** Plato Memory: `short` keeps short notes; `full` keeps exact tool results. */
+export type { MemoryMode };
 
 export interface PlatoConfig {
   connections: ConnectionConfig[];
@@ -32,6 +34,12 @@ export interface PlatoConfig {
   team: Team;
   mode: Mode;
   reasoning: Reasoning;
+  /**
+   * Plato Memory default for NEW chats only. A saved chat keeps its own mode.
+   * Optional so a config built by an older caller (or a test) reads as short;
+   * `loadConfig` always fills it.
+   */
+  memoryMode?: MemoryMode;
   compactionThreshold: number;
   /**
    * D49bz: search skips what the repository's `.gitignore` excludes. Off by
@@ -53,6 +61,7 @@ export const DEFAULT_CONFIG: PlatoConfig = {
   team: 'solo',
   mode: 'edit',
   reasoning: 'off',
+  memoryMode: 'short',
   compactionThreshold: 0.8,
   respectGitignore: false,
   compactionIdle: false,
@@ -181,6 +190,13 @@ export function validateConfig(value: unknown, where = 'config'): PlatoConfig {
     DEFAULT_CONFIG.reasoning,
     where,
   );
+  const memoryMode = enumAt(
+    raw,
+    'memoryMode',
+    ['short', 'full'] as const,
+    'short',
+    where,
+  );
 
   const threshold = raw['compactionThreshold'] ?? DEFAULT_CONFIG.compactionThreshold;
   if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.5 || threshold > 0.95) {
@@ -203,6 +219,7 @@ export function validateConfig(value: unknown, where = 'config'): PlatoConfig {
     team,
     mode,
     reasoning,
+    memoryMode,
     compactionThreshold: threshold,
     respectGitignore,
     compactionIdle,
