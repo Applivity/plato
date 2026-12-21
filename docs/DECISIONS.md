@@ -12462,16 +12462,18 @@ previous 0.5.25 drift). All are unreleased.
   and are superseded by this round; the 0.31.63 / 0.5.45 builds were never
   made.
 
-**D49hr — Plato Memory: Short notes by default and opt-in Full results kept and replayed locally (VS Code 0.31.65; Visual Studio 0.5.47; CLI 0.5.28; Capability + Repairs; 2026-12-20).**
+**D49hr — Plato Memory: Short notes by default and opt-in Full results kept and replayed locally (VS Code 0.31.66; Visual Studio 0.5.48; CLI 0.5.28; Capability + Repairs; 2026-12-20; copy polish 2026-12-21).**
 
 Plato Memory is the per-chat choice between short notes and full results. The
 product name is "Plato Memory" (not "remembers"). Commits `78c209e` (core
-memory modes and raw conversation replay support), `fd5412f` (CLI, CLI 0.5.28)
-and `6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47) are on
-local `main`; not pushed, not released and not published. Versions are VS Code
-0.31.65 (`package.json` + `EDITOR_VERSION`), Visual Studio 0.5.47
-(`PlatoVersion` in the csproj + manifest) and CLI 0.5.28 (`package.json` +
-`src/version.ts`).
+memory modes and raw conversation replay support), `fd5412f` (CLI, CLI 0.5.28),
+`6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47) and
+`611cf41` (copy polish: final settings and tooltip copy, VS Code 0.31.66,
+VS 0.5.48) are on local `main`; not pushed, released or published yet. Final
+release versions are VS Code 0.31.66 (`package.json` + `EDITOR_VERSION`),
+Visual Studio 0.5.48 (`PlatoVersion` in the csproj + manifest) and CLI 0.5.28
+(`package.json` + `src/version.ts`); 0.31.65 / 0.5.47 were the pre-polish
+versions of this round.
 
 - **Two modes.** Short notes (default) is the existing stripped row log plus
   bounded excerpts, unchanged. Full results keeps exact raw tool results and
@@ -12502,15 +12504,47 @@ local `main`; not pushed, not released and not published. Versions are VS Code
   confirmation and the notice is "Short notes from your next message on."
   Switching back to Full later starts fresh; user code and changes are
   unaffected.
-- **Settings copy.** Title "Plato Memory"; help "Choose how much Plato keeps
-  from the files it reads and the commands it runs."; Short notes (default):
-  "Plato keeps a short note and a small part of what it read or ran. Chats
-  stay small. If Plato needs more detail later, it reads the file or runs the
-  command again."; Full results: "Plato keeps everything it read or ran in
-  full. Later, Plato can use exact details without reading or running again.
-  Chats become larger. This full record stays on this computer, inside this
-  chat, and can include anything a file or command returned."; footer "This
-  choice applies to new chats. You can change this in any chat."
+- **Settings copy (final, `611cf41`).** Title "Plato Memory"; help "Choose how
+  much Plato keeps from the files it reads and the commands it runs."; footer
+  "This choice applies to new chats. You can change this in any chat."
+  Short notes (default): "Plato keeps a short note and a small preview of what
+  it read or ran." Good: "Chats stay small and light. They use fewer tokens,
+  which can lower API cost and leave more room for longer conversations. A
+  good fit for everyday work." Keep in mind: "When Plato needs more detail
+  later, it reads the file or runs the command again. This small extra step
+  keeps the chat lean." Full results: "Plato keeps everything it read or ran
+  in full." Good: "Later messages can use exact details without reading or
+  running again. This saves time and can give more precise answers for long or
+  detailed tasks." Keep in mind: "Chats grow larger and use more tokens, which
+  can raise API cost and leave less room for new messages. The full record
+  stays on this computer, inside this chat, and can include anything a file or
+  command returned. You can compact the chat or switch to short notes at any
+  time." The settings card shows each option with its summary line and two
+  labelled points ("Good: " and "Keep in mind: "); VS Code's
+  `plato.memory.mode` `enumDescriptions` carry the same text inline with
+  "Good:" / "Keep in mind:". The pre-polish 0.31.65 / 0.5.47 settings copy
+  ("Plato keeps a short note and a small part of what it read or ran. Chats
+  stay small. …" / "… Later, Plato can use exact details without reading or
+  running again. Chats become larger. …") was replaced by `611cf41`.
+- **In-chat popover copy and tooltips (final, `611cf41`).** In the pinned
+  context popover the "Plato Memory" heading has a round "?" info button
+  (standard `.help` style, 16×16, `aria-label="About Plato Memory"`) with the
+  tooltip paragraphs: "Plato reads files and runs commands to help you. Plato
+  Memory controls how much of that work stays in this chat." / "With Short
+  notes, Plato keeps a short note of each step. With Full results, Plato keeps
+  the exact details for later messages." / "This choice applies to this chat
+  only." The Short notes and Full results switch buttons have no separate info
+  buttons; hovering or focusing each switch button shows its own tooltip:
+  Short notes — "Plato keeps a short note and a small preview of what it read
+  or ran." / "Good: Chats stay small and light; fewer tokens can lower API
+  cost." / "Keep in mind: Plato reads the file or runs the command again when
+  it needs more detail. This keeps the chat lean."; Full results — "Plato
+  keeps everything it read or ran in full." / "Good: Later messages can reuse
+  exact details without reading or running again. This saves time and gives
+  more precise answers." / "Keep in mind: Chats grow larger and use more
+  tokens, so API cost can be higher. The record stays on this computer, inside
+  this chat, and can include anything a file or command returned." Tooltips
+  hide on mouse leave, blur, Escape, and when a switch opens the confirmation.
 - **Storage and CLI.** VS Code and Visual Studio raw is stored locally per chat
   in `workspaceState` (tab raw key `plato.chat.<tab>.raw`, saved-chat key
   `plato.chatMemory.<chatId>`), separate from the row log. CLI: `config.json`
@@ -12545,6 +12579,20 @@ local `main`; not pushed, not released and not published. Versions are VS Code
   regression pass. Visual Studio 2022 has 0.5.47 installed (manifest) but was
   not driven live; compaction and overflow UI states were proved by render and
   host tests.
+- **Copy polish verification (2026-12-21, `611cf41`).** Re-run after the
+  polish: core 67 files / 1,619 passed plus 1 skipped; CLI 41 files / 572
+  passed; VS Code 61/61 unit files; Visual Studio host suite exit 0 including
+  the memory-mode host test (version 0.5.48); `memory` render suite 65 checks
+  pass (up from 43: exact settings Good / Keep in mind points, round 16×16 "?"
+  heading button with `aria-label="About Plato Memory"`, no separate switch
+  info buttons, both mode labels fit one line, hover/focus/blur tooltips for
+  the heading and both switches with exact text, tooltip inside the viewport,
+  420 px narrow panel cards stacked and tooltip inside the panel).
+  `memory-webview.test.mjs` asserts the final settings strings, the three
+  tooltip texts and the absence of separate switch info buttons. The live
+  Visual Studio 2026 0.5.47 check above covered Plato Memory behaviour and the
+  pre-polish copy; the 0.5.48 copy polish is verified by unit, host and render
+  tests.
 - **Flash proving-ground matrix (2026-12-20).** Model
   `deepseek:deepseek-flash` (DeepSeek-V4.1-Flash-1214) on the 6 real-repo
   tasks, 3 variants (old 0.5.25, new 0.5.27 bounded receipts, full retention
@@ -12593,11 +12641,25 @@ local `main`; not pushed, not released and not published. Versions are VS Code
   uniform; Flash produced the one full-arm wall-cap run, Pro's final matrix
   had none. Recorded costUsd 0 (unpriced); R&D estimates ~$1.35 off-peak at
   official list prices.
-- **Release state (2026-12-20; committed, not pushed, released or published).**
-  Commits `78c209e`, `fd5412f` and `6fe8b4e` are on local `main`; not pushed,
-  not released and not published.
-  Artifacts: `plato-artifacts/plato-0.31.65.vsix`, 824,688 bytes, SHA-256
-  `4d69194e0bb1dbf4ece6d3874a295479422f2f9b4d2b60d6065d57f6cf600502`;
-  `plato-artifacts/Plato.Vs.0.5.47.vsix`, 34,149,523 bytes, SHA-256
-  `333d70bcf332f52bfe934ecafa8c019c64e3e35da1ea3f7055c79051c238ee4a`.
-  Flash proving-ground matrix passed 54/54 runs (above).
+- **Release state (2026-12-21; founder approved the release to GitHub, npm and
+  Open VSX; not yet pushed or published).** Commits `78c209e`, `fd5412f`,
+  `6fe8b4e` and `611cf41` are on local `main` (17 commits ahead of
+  `origin/main`); the approved release also carries the unpublished D49ho /
+  D49hp and D49hq rounds. Final targets: VS Code 0.31.66, Visual Studio 0.5.48
+  and CLI 0.5.28 (0.31.65 / 0.5.47 were the pre-polish versions; 0.5.27 was
+  built for D49hq and superseded by 0.5.28). Staged artifacts:
+  `plato-artifacts/plato-0.31.66.vsix`, 826,113 bytes, SHA-256
+  `83d7df85ffaa7301a9622f70b2a22dce526a01b441cb9f1616de6fc6121ab1d4`;
+  `plato-artifacts/applivity-plato-0.5.28.tgz`, 975,342 bytes, SHA-256
+  `358fff368df45f5f72d0f962429d98089dc588be2d57708ad6f631a554630840`;
+  `plato-artifacts/Plato.Vs.0.5.48.vsix`, 34,150,799 bytes, SHA-256
+  `2c2642543132ce417b67dbdcefddbbadaeb1beb5cc5b45c85d32092d8d4c833f`.
+  Release notes drafted in
+  `plato-artifacts/release-notes/`: `cli-v0.5.28.md`, `vscode-v0.31.66.md`,
+  `vs-v0.5.48.md`. Superseded staged artifacts: `plato-0.31.65.vsix` (824,688
+  B, SHA-256 `4d69194e0bb1dbf4ece6d3874a295479422f2f9b4d2b60d6065d57f6cf600502`),
+  `Plato.Vs.0.5.47.vsix` (34,149,523 B, SHA-256
+  `333d70bcf332f52bfe934ecafa8c019c64e3e35da1ea3f7055c79051c238ee4a`) and
+  `applivity-plato-0.5.27.tgz` (969,644 B, SHA-256
+  `ee48a69f5392fda1c65ddf2376a3285a2e77e7fab60373d2534a1d7aacd9bbb2`). Flash
+  proving-ground matrix passed 54/54 runs (above).

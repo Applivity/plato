@@ -206,19 +206,32 @@ different, cheaper model for a philosopher is optional.
 **Settings → Plato Memory** chooses how much Plato keeps from the files it
 reads and the commands it runs, as the default for new chats:
 
-- **Short notes (default):** Plato keeps a short note and a small part of what
-  it read or ran. Chats stay small. If Plato needs more detail later, it reads
-  the file or runs the command again.
-- **Full results:** Plato keeps everything it read or ran in full. Later,
-  Plato can use exact details without reading or running again. Chats become
-  larger. This full record stays on this computer, inside this chat, and can
-  include anything a file or command returned.
+- **Short notes (default):** Plato keeps a short note and a small preview of
+  what it read or ran.
+  - **Good:** Chats stay small and light. They use fewer tokens, which can
+    lower API cost and leave more room for longer conversations. A good fit
+    for everyday work.
+  - **Keep in mind:** When Plato needs more detail later, it reads the file or
+    runs the command again. This small extra step keeps the chat lean.
+- **Full results:** Plato keeps everything it read or ran in full.
+  - **Good:** Later messages can use exact details without reading or running
+    again. This saves time and can give more precise answers for long or
+    detailed tasks.
+  - **Keep in mind:** Chats grow larger and use more tokens, which can raise
+    API cost and leave less room for new messages. The full record stays on
+    this computer, inside this chat, and can include anything a file or
+    command returned. You can compact the chat or switch to short notes at any
+    time.
 
 The setting (`plato.memory.mode`) applies to new chats only. Each chat keeps
 its own mode when you reopen or resume it, and you can switch it in the open
-chat. A switch applies from the next message; while Plato is working it
-applies after the current reply. Turning Full results off asks before deleting
-saved full results from that chat; your code and changes are not affected.
+chat from the context popover (click the context ring to pin it). The round
+"?" button beside **Plato Memory** in the popover explains what the two modes
+keep; hover over or focus **Short notes** or **Full results** to see that
+mode's benefits and trade-offs. A switch applies from the next message; while
+Plato is working it applies after the current reply. Turning Full results off
+asks before deleting saved full results from that chat; your code and changes
+are not affected.
 
 ## License
 
