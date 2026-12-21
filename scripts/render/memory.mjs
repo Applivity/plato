@@ -23,8 +23,23 @@ const posted = (p) => p.evaluate(() => window.__posted.slice());
 const clearPosted = (p) => p.evaluate(() => { window.__posted.length = 0; });
 
 const HELP = 'Choose how much Plato keeps from the files it reads and the commands it runs.';
-const SHORT_DESC = 'Plato keeps a short note and a small part of what it read or ran. Chats stay small. If Plato needs more detail later, it reads the file or runs the command again.';
-const FULL_DESC = 'Plato keeps everything it read or ran in full. Later, Plato can use exact details without reading or running again. Chats become larger. This full record stays on this computer, inside this chat, and can include anything a file or command returned.';
+const SHORT_SUMMARY = 'Plato keeps a short note and a small preview of what it read or ran.';
+const SHORT_GOOD_TIP = 'Chats stay small and light; fewer tokens can lower API cost.';
+const SHORT_GOOD_SETTING = 'Chats stay small and light. They use fewer tokens, which can lower API cost and leave more room for longer conversations. A good fit for everyday work.';
+const SHORT_KEEP_TIP = 'Plato reads the file or runs the command again when it needs more detail. This keeps the chat lean.';
+const SHORT_KEEP_SETTING = 'When Plato needs more detail later, it reads the file or runs the command again. This small extra step keeps the chat lean.';
+const FULL_SUMMARY = 'Plato keeps everything it read or ran in full.';
+const FULL_GOOD_TIP = 'Later messages can reuse exact details without reading or running again. This saves time and gives more precise answers.';
+const FULL_GOOD_SETTING = 'Later messages can use exact details without reading or running again. This saves time and can give more precise answers for long or detailed tasks.';
+const FULL_KEEP_TIP = 'Chats grow larger and use more tokens, so API cost can be higher. The record stays on this computer, inside this chat, and can include anything a file or command returned.';
+const FULL_KEEP_SETTING = 'Chats grow larger and use more tokens, which can raise API cost and leave less room for new messages. The full record stays on this computer, inside this chat, and can include anything a file or command returned. You can compact the chat or switch to short notes at any time.';
+const SHORT_DESC = SHORT_SUMMARY;
+const SHORT_POINTS = [`Good: ${SHORT_GOOD_SETTING}`, `Keep in mind: ${SHORT_KEEP_SETTING}`];
+const FULL_DESC = FULL_SUMMARY;
+const FULL_POINTS = [`Good: ${FULL_GOOD_SETTING}`, `Keep in mind: ${FULL_KEEP_SETTING}`];
+const ABOUT_TIP = 'Plato reads files and runs commands to help you. Plato Memory controls how much of that work stays in this chat.\n\nWith Short notes, Plato keeps a short note of each step. With Full results, Plato keeps the exact details for later messages.\n\nThis choice applies to this chat only.';
+const SHORT_TIP = `${SHORT_SUMMARY}\n\nGood: ${SHORT_GOOD_TIP}\n\nKeep in mind: ${SHORT_KEEP_TIP}`;
+const FULL_TIP = `${FULL_SUMMARY}\n\nGood: ${FULL_GOOD_TIP}\n\nKeep in mind: ${FULL_KEEP_TIP}`;
 const FOOTER = 'This choice applies to new chats. You can change this in any chat.';
 const CONFIRM = 'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only. Your code and changes are not affected.';
 const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 7554 tokens more than this model\'s 12000-token context window. Plato sends them without cutting them; the model may reject the request. Compact this chat to summarize earlier messages.';
@@ -46,6 +61,7 @@ const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 755
       checked: c.getAttribute('aria-checked'),
       title: (c.querySelector('.mtitle') || {}).textContent,
       desc: (c.querySelector('.mdesc') || {}).textContent,
+      points: [...c.querySelectorAll('.mpoint')].map((x) => x.textContent),
     }));
     const helps = [...sec.querySelectorAll('.shelp')].map((x) => x.textContent);
     return {
@@ -59,7 +75,10 @@ const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 755
   check('help copy is exact', card.helps[0] === HELP, card.helps);
   check('the two options carry the exact titles', card.cards.length === 2 && card.cards[0].title === 'Short notes (default)' && card.cards[1].title === 'Full results', card.cards);
   check('Short notes description is exact', card.cards[0].desc === SHORT_DESC, card.cards[0].desc);
+  check('Short notes shows its advantages and trade-off', JSON.stringify(card.cards[0].points) === JSON.stringify(SHORT_POINTS), card.cards[0].points);
   check('Full results description is exact', card.cards[1].desc === FULL_DESC, card.cards[1].desc);
+  check('Full results shows its advantages and trade-off', JSON.stringify(card.cards[1].points) === JSON.stringify(FULL_POINTS), card.cards[1].points);
+  await p.screenshot({ path: '/tmp/plato-memory-settings-900.png' });
   check('Short notes is selected by default', card.cards[0].checked === 'true' && card.cards[0].cls.includes('on') && card.cards[1].checked === 'false', card.cards);
   check('footer copy is exact', card.helps[1] === FOOTER, card.helps);
   check('cards are keyboard-reachable radios', card.cards.every((c) => c.role === 'radio'), card.cards);
@@ -130,13 +149,67 @@ const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 755
 
   await p.click('#contextRing');
   await p.waitForTimeout(120);
-  const pinned = await p.evaluate(() => ({
-    pinned: document.querySelector('.ring-wrap').classList.contains('pinned'),
-    controlsShown: getComputedStyle(document.getElementById('ctxb-memory-controls')).display !== 'none',
-    title: document.querySelector('#ctxb-memory-controls h4').textContent,
-  }));
+  const pinned = await p.evaluate(() => {
+    const about = document.getElementById('ctxb-mem-info');
+    const optionInfos = ['ctxb-mem-short-info', 'ctxb-mem-full-info']
+      .map((id) => document.getElementById(id) !== null);
+    return {
+      pinned: document.querySelector('.ring-wrap').classList.contains('pinned'),
+      controlsShown: getComputedStyle(document.getElementById('ctxb-memory-controls')).display !== 'none',
+      title: document.querySelector('#ctxb-memory-controls h4 span').textContent,
+      optionInfos,
+      about: about ? {
+        text: about.textContent,
+        aria: about.getAttribute('aria-label'),
+        cls: about.className,
+        w: about.getBoundingClientRect().width,
+        h: about.getBoundingClientRect().height,
+      } : null,
+    };
+  });
   check('clicking the ring pins the popover', pinned.pinned, pinned);
   check('pinned popover shows the Plato Memory control', pinned.controlsShown && pinned.title === 'Plato Memory', pinned);
+  check('the heading has a round ? button like the rest of Plato',
+    pinned.about && pinned.about.text === '?' && pinned.about.cls.split(/\s+/).includes('help')
+      && pinned.about.w === 16 && pinned.about.h === 16,
+    pinned.about);
+  check('the heading ? button names what it explains', pinned.about && pinned.about.aria === 'About Plato Memory', pinned.about);
+  check('the switch options have no separate info buttons', pinned.optionInfos.every((x) => x === false), pinned.optionInfos);
+  const fit = await p.evaluate(() => ['ctxb-mem-short', 'ctxb-mem-full'].map((id) => {
+    const b = document.getElementById(id);
+    return { id, scrollWidth: b.scrollWidth, clientWidth: b.clientWidth, height: b.getBoundingClientRect().height };
+  }));
+  check('both mode labels fit on one line', fit.every((b) => b.scrollWidth <= b.clientWidth && b.height <= 28), fit);
+
+  for (const [id, text, shot] of [
+    ['ctxb-mem-info', ABOUT_TIP, '/tmp/plato-memory-tip-about.png'],
+    ['ctxb-mem-short', SHORT_TIP, '/tmp/plato-memory-tip-short.png'],
+    ['ctxb-mem-full', FULL_TIP, '/tmp/plato-memory-tip-full.png'],
+  ]) {
+    await p.hover('#' + id);
+    await p.waitForTimeout(120);
+    const tip = await p.evaluate(() => {
+      const t = document.getElementById('helpTip');
+      return t ? { display: t.style.display, text: t.textContent, left: t.getBoundingClientRect().left, right: t.getBoundingClientRect().right, vw: window.innerWidth } : null;
+    });
+    check(`hovering #${id} shows its tooltip`, tip && tip.display === 'block' && tip.text === text, tip);
+    check(`the #${id} tooltip stays in the viewport`, tip && tip.left >= 0 && tip.right <= tip.vw, tip);
+    await p.screenshot({ path: shot });
+  }
+  await p.mouse.move(5, 5);
+  await p.waitForTimeout(80);
+  check('moving off the switch hides the tooltip', await p.evaluate(() => document.getElementById('helpTip').style.display === 'none'));
+
+  await p.focus('#ctxb-mem-short');
+  await p.waitForTimeout(80);
+  const focusedTip = await p.evaluate(() => {
+    const t = document.getElementById('helpTip');
+    return { display: t.style.display, text: t.textContent };
+  });
+  check('focusing a switch option shows its tooltip for keyboard users', focusedTip.display === 'block' && focusedTip.text === SHORT_TIP, focusedTip);
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.waitForTimeout(80);
+  check('blurring the switch option hides the tooltip', await p.evaluate(() => document.getElementById('helpTip').style.display === 'none'));
 
   /* pending while working shows Applies after this reply. */
   await post(p, { type: 'memory', mode: 'full', pending: 'short', working: true, hasRaw: true, overflow: null, defaultMode: 'short' });
@@ -247,6 +320,51 @@ async function ensurePinned(p) {
   check('Switch to short notes posts set-memory-mode short', (await posted(p)).some((m) => m.type === 'set-memory-mode' && m.value === 'short'), await posted(p));
   checkPageClean(p, 'memory confirmation');
   await p.close();
+}
+
+/* 4. Narrow panel: cards stack and the popover tooltip stays inside */
+{
+  const p = await page(420, S({ open: true, memory: { defaultMode: 'short' } }));
+  await p.evaluate(() => {
+    for (const d of document.querySelectorAll('details.sec')) d.open = true;
+  });
+  await p.waitForTimeout(160);
+  const narrow = await p.evaluate(() => {
+    const sec = document.querySelector('#sbody details.sec[data-sec="memory"]');
+    const cards = [...sec.querySelectorAll('.mcard')].map((c) => {
+      const r = c.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, title: c.querySelector('.mtitle').textContent };
+    });
+    return {
+      cards,
+      vw: window.innerWidth,
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      pointsVisible: [...sec.querySelectorAll('.mpoint')].every((x) => x.getBoundingClientRect().height > 0),
+    };
+  });
+  check('at narrow width the two cards stack', narrow.cards.length === 2 && narrow.cards[0].bottom <= narrow.cards[1].top + 1, narrow.cards);
+  check('at narrow width the cards stay inside the panel', narrow.cards.every((c) => c.left >= 0 && c.right <= narrow.vw), narrow);
+  check('at narrow width the page does not scroll sideways', !narrow.overflow, narrow);
+  check('at narrow width the advantages and trade-offs are visible', narrow.pointsVisible, narrow);
+  await p.screenshot({ path: '/tmp/plato-memory-settings-420.png' });
+  checkPageClean(p, 'narrow memory settings');
+  await p.close();
+
+  const q = await page(420, S({ open: false }));
+  await post(q, { type: 'memory', mode: 'short', pending: null, working: false, hasRaw: false, overflow: null, defaultMode: 'short' });
+  await q.click('#contextRing');
+  await q.waitForTimeout(100);
+  await q.hover('#ctxb-mem-short');
+  await q.waitForTimeout(120);
+  const tip = await q.evaluate(() => {
+    const t = document.getElementById('helpTip');
+    const r = t ? t.getBoundingClientRect() : null;
+    return { display: t.style.display, text: t.textContent, left: r.left, right: r.right, vw: window.innerWidth };
+  });
+  check('at narrow width the Short notes tooltip stays inside the panel', tip.display === 'block' && tip.text === SHORT_TIP && tip.left >= 0 && tip.right <= tip.vw, tip);
+  await q.screenshot({ path: '/tmp/plato-memory-tip-narrow.png' });
+  checkPageClean(q, 'narrow memory popover');
+  await q.close();
 }
 
 await finish('memory');

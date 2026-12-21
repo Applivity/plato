@@ -159,7 +159,7 @@ class Sidecar {
       stateDir: dirname(this.settingsPath),
       workspaceStateFile: this.workspaceStateFile,
       sharedStateFile: this.sharedStateFile,
-      version: '0.5.47',
+      version: '0.5.48',
     });
   }
 

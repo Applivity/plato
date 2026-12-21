@@ -926,6 +926,10 @@ export function chatHtml(
   .mcard .mtitle { font-weight:600; font-size:13.5px; margin-bottom:3px; }
   .mcard .mdesc { font-size:11.5px; color:var(--pl-muted);
                   line-height:1.4; overflow-wrap:anywhere; }
+  .mcard .mpoint { font-size:11px; color:var(--pl-muted);
+                   line-height:1.4; margin-top:6px; overflow-wrap:anywhere; }
+  .mcard .mpoint .mlab { color:var(--vscode-foreground);
+                         font-weight:600; }
   /* Academy status block. */
   .astat { margin-top:14px; padding:10px 12px; border-radius:6px;
            border:1px solid var(--pl-border); }
@@ -1618,6 +1622,7 @@ export function chatHtml(
   #contextBreakdown .ctxseg button + button { border-left:1px solid var(--pl-border); }
   #contextBreakdown .ctxseg button.on { background:var(--vscode-button-background);
                                         color:var(--vscode-button-foreground); }
+  #contextBreakdown h4.mem-heading { display:flex; align-items:center; gap:6px; }
   #contextBreakdown #ctxb-thr { flex:1; padding:0; height:4px; }
   #contextBreakdown #ctxb-thr-live { font-variant-numeric:tabular-nums;
                                      font-size:11px; min-width:38px;
@@ -2068,10 +2073,10 @@ export function chatHtml(
         <div class="note warn-note" id="ctxb-overflow" hidden></div>
         <div id="ctxb-memory-controls">
           <div class="ctxsep"></div>
-          <h4>Plato Memory</h4>
+          <h4 class="mem-heading"><span>Plato Memory</span><button type="button" class="help" id="ctxb-mem-info" aria-label="About Plato Memory">?</button></h4>
           <div class="ctxctl-row" id="ctxb-memory-row">
             <span class="lbl">This chat</span>
-            <div class="ctxseg">
+            <div class="ctxseg" role="group" aria-label="Plato Memory for this chat">
               <button type="button" id="ctxb-mem-short">Short notes</button>
               <button type="button" id="ctxb-mem-full">Full results</button>
             </div>
@@ -2346,6 +2351,36 @@ export function chatHtml(
       el.hidden = true;
     }
   }
+  const MEM_NL = String.fromCharCode(10);
+  const MEM_HELP_ABOUT = [
+    'Plato reads files and runs commands to help you. Plato Memory controls how much of that work stays in this chat.',
+    '',
+    'With Short notes, Plato keeps a short note of each step. With Full results, Plato keeps the exact details for later messages.',
+    '',
+    'This choice applies to this chat only.',
+  ].join(MEM_NL);
+  const MEM_HELP_SHORT = [
+    'Plato keeps a short note and a small preview of what it read or ran.',
+    '',
+    'Good: Chats stay small and light; fewer tokens can lower API cost.',
+    '',
+    'Keep in mind: Plato reads the file or runs the command again when it needs more detail. This keeps the chat lean.',
+  ].join(MEM_NL);
+  const MEM_HELP_FULL = [
+    'Plato keeps everything it read or ran in full.',
+    '',
+    'Good: Later messages can reuse exact details without reading or running again. This saves time and gives more precise answers.',
+    '',
+    'Keep in mind: Chats grow larger and use more tokens, so API cost can be higher. The record stays on this computer, inside this chat, and can include anything a file or command returned.',
+  ].join(MEM_NL);
+  function wireMemoryHelp() {
+    const about = document.getElementById('ctxb-mem-info');
+    if (about) wireHelp(about, MEM_HELP_ABOUT);
+    const shortBtn = document.getElementById('ctxb-mem-short');
+    if (shortBtn) wireHelp(shortBtn, MEM_HELP_SHORT);
+    const fullBtn = document.getElementById('ctxb-mem-full');
+    if (fullBtn) wireHelp(fullBtn, MEM_HELP_FULL);
+  }
   function memoryLabelText() {
     return 'Plato Memory: ' + (memoryMode === 'full' ? 'Full results' : 'Short notes');
   }
@@ -2400,6 +2435,7 @@ export function chatHtml(
     if (cancel) cancel.focus();
   }
   function requestMemoryMode(target) {
+    tipHide();
     if (target !== 'short' && target !== 'full') return;
     if (
       target === 'short' && memoryMode === 'full' &&
@@ -3742,6 +3778,7 @@ export function chatHtml(
   function tipEnsure() {
     if (!tipEl) {
       tipEl = document.createElement('div');
+      tipEl.id = 'helpTip';
       tipEl.style.position = 'fixed';
       tipEl.style.zIndex = '9999';
       tipEl.style.pointerEvents = 'none';
@@ -3797,14 +3834,20 @@ export function chatHtml(
   function tipHide() {
     if (tipEl) { tipEl.style.display = 'none'; }
   }
-  function iHelp(text) {
-    const b = el('button', 'help', '?');
-    b.type = 'button';
+  function wireHelp(b, text) {
     b.addEventListener('mouseenter', (ev) => tipShow(ev, text));
     b.addEventListener('mousemove', tipMove);
     b.addEventListener('mouseleave', tipHide);
     b.addEventListener('focus', (ev) => tipShow(ev, text));
     b.addEventListener('blur', tipHide);
+    b.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { tipHide(); }
+    });
+  }
+  function iHelp(text) {
+    const b = el('button', 'help', '?');
+    b.type = 'button';
+    wireHelp(b, text);
     return b;
   }
 
@@ -5154,12 +5197,16 @@ export function chatHtml(
       {
         id: 'short',
         title: 'Short notes (default)',
-        desc: 'Plato keeps a short note and a small part of what it read or ran. Chats stay small. If Plato needs more detail later, it reads the file or runs the command again.',
+        desc: 'Plato keeps a short note and a small preview of what it read or ran.',
+        good: 'Chats stay small and light. They use fewer tokens, which can lower API cost and leave more room for longer conversations. A good fit for everyday work.',
+        keep: 'When Plato needs more detail later, it reads the file or runs the command again. This small extra step keeps the chat lean.',
       },
       {
         id: 'full',
         title: 'Full results',
-        desc: 'Plato keeps everything it read or ran in full. Later, Plato can use exact details without reading or running again. Chats become larger. This full record stays on this computer, inside this chat, and can include anything a file or command returned.',
+        desc: 'Plato keeps everything it read or ran in full.',
+        good: 'Later messages can use exact details without reading or running again. This saves time and can give more precise answers for long or detailed tasks.',
+        keep: 'Chats grow larger and use more tokens, which can raise API cost and leave less room for new messages. The full record stays on this computer, inside this chat, and can include anything a file or command returned. You can compact the chat or switch to short notes at any time.',
       },
     ];
     const memRow = el('div', 'modes');
@@ -5181,6 +5228,14 @@ export function chatHtml(
       });
       card.appendChild(el('div', 'mtitle', opt.title));
       card.appendChild(el('div', 'mdesc', opt.desc));
+      const good = el('div', 'mpoint');
+      good.appendChild(el('span', 'mlab', 'Good: '));
+      good.appendChild(document.createTextNode(opt.good));
+      card.appendChild(good);
+      const keep = el('div', 'mpoint');
+      keep.appendChild(el('span', 'mlab', 'Keep in mind: '));
+      keep.appendChild(document.createTextNode(opt.keep));
+      card.appendChild(keep);
       memRow.appendChild(card);
     }
     memBody.appendChild(memRow);
@@ -5587,6 +5642,7 @@ export function chatHtml(
       closeMemoryConfirm();
     }
   }, true);
+  wireMemoryHelp();
   renderMemory();
   const ctxCnow = document.getElementById('ctxb-cnow');
   const ctxbTT = document.getElementById('ctxb-tt');
