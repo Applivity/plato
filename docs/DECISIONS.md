@@ -12150,8 +12150,9 @@ follow-up `7482aab` ("D49ho follow-up: cap composer auto-grow at 13 lines (VS
 Code 0.31.63, VS 0.5.45)") lowers the cap from about 17 lines to about
 13 lines. Versions are now VS Code 0.31.63 (`packages/vscode/package.json` and
 `EDITOR_VERSION` in `skills.ts`) and Visual Studio 0.5.45 (shared webview in
-the sidecar bundle); CLI 0.5.26 is unchanged. Both commits are on local `main`,
-not pushed and not published.
+the sidecar bundle); CLI 0.5.26 is unchanged. Both commits shipped in the
+2026-12-21 release (VS Code 0.31.66 / Visual Studio 0.5.48; see D49hr release
+state).
 
 - **Scrollbar and ring lanes.** `#q` gets a deterministic 8 px scrollbar
   (`::-webkit-scrollbar`, transparent track, neutral gray thumb at
@@ -12185,11 +12186,11 @@ not pushed and not published.
   render suite passes with the new expectations (275 px cap at 800/600 px,
   260 px at 460 px, 107 px at 307 px; paste stops at 13 lines; crossing back
   restores 275 px); VS Code unit tests 52/52 pass.
-- **Release state (2026-12-19; committed, not pushed, not published).**
-  `13174d8` and `7482aab` are on local `main`; nothing is pushed or published,
-  awaiting the founder's go. The earlier 0.31.62 / 0.5.44 artifacts from
-  `13174d8` remain staged in `plato-artifacts/` and record the 353 px /
-  17-line cap: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
+- **Release state (2026-12-19; committed; shipped 2026-12-21 in VS Code
+  0.31.66 / Visual Studio 0.5.48; see D49hr release state).** `13174d8` and
+  `7482aab` are on `origin/main` (`c142948`). The earlier 0.31.62 / 0.5.44
+  artifacts from `13174d8` remain staged in `plato-artifacts/` and record the
+  353 px / 17-line cap: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
   `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`; the
   0.5.44 live composer check and artifact are recorded under D49hp. The
   0.31.63 / 0.5.45 builds were never made: the D49hq round superseded them
@@ -12203,8 +12204,8 @@ auto-hide flyout or a sliding pane that covers it. Commit `13174d8` adds a
 120 ms occlusion watch to `PlatoWebViewControl.xaml.cs` and bumps Visual
 Studio to 0.5.44 (`PlatoVersion` in the csproj and
 `source.extension.vsixmanifest`); follow-up `7482aab` bumps it to 0.5.45
-without changing the occlusion code. Both commits are on local `main`, not
-pushed and not published.
+without changing the occlusion code. Both commits shipped in the 2026-12-21
+release (Visual Studio 0.5.48; see D49hr release state).
 
 - **Occlusion hit-test (120 ms).** A `DispatcherTimer` ticks every 120 ms and
   hit-tests this pane's WPF visual tree at nine interior sample points (center,
@@ -12282,9 +12283,9 @@ pushed and not published.
   Idle `devenv` CPU with the live pane was 0.141 s over 8 s. A warm restart
   check to confirm the banner does not recur is optional and pending founder
   agreement.
-- **Release state (2026-12-19; committed, not pushed, not published).**
-  `13174d8` is on local `main`; nothing is pushed or published, awaiting the
-  founder's go. VS Code 0.31.62 VSIX packaged on macOS and staged in
+- **Release state (2026-12-19; committed; shipped 2026-12-21 in Visual
+  Studio 0.5.48; see D49hr release state).** `13174d8` is on `origin/main`
+  (`c142948`). VS Code 0.31.62 VSIX packaged on macOS and staged in
   `plato-artifacts/`: `plato-0.31.62.vsix`, 812,414 bytes, SHA-256
   `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`.
   Visual Studio 0.5.44 VSIX built on Windows 11: `Plato.Vs.0.5.44.vsix`,
@@ -12300,10 +12301,9 @@ pushed and not published.
   `Plato.Vs.0.5.44.vsix` (34,131,404 bytes, SHA-256
   `815a754de65169a5cf1474e30d8cdfbdc7561621ea7d9782f5a8960948b12268`) and
   `plato-0.31.62.vsix` (812,414 bytes, SHA-256
-  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`). Status:
-  local `main` at `7482aab` (`13174d8` plus the D49ho follow-up), not pushed
-  and not published; awaiting the founder's go. The staged 0.31.62 / 0.5.44
-  artifacts and the live results above record `13174d8` (353 px / 17-line cap);
+  `6b622cc2f915c5f4a181e80b74561c548e0834fd8f8a2d7c45b9731f01018df1`). The
+  staged 0.31.62 / 0.5.44 artifacts and the live results above record
+  `13174d8` (353 px / 17-line cap);
   the 0.31.63 / 0.5.45 builds were never made, superseded by the D49hq round
   (VS Code 0.31.64 / Visual Studio 0.5.46 / CLI 0.5.27).
 
@@ -12313,14 +12313,16 @@ The founder chose "best of both worlds": keep stripping bulky tool output,
 carry a bounded excerpt on each receipt, make the ring stable and meaningful,
 and persist in-run compaction. Commits `de7a279` (core), `6e19680` (MCP digest
 privacy), `4916444` (hardening), `6b1ba4b` (fold keep-room cap), `c124b3c` (CLI
-parity) and `f7adf61` (VS Code and Visual Studio host) are on local `main`,
-not pushed and not published; they follow the D49ho follow-up `7482aab`
-(13-line / 275 px composer cap, VS Code 0.31.63 / Visual Studio 0.5.45, docs
-`bd031da`). Versions for this round are VS Code 0.31.64
+parity) and `f7adf61` (VS Code and Visual Studio host) shipped in the 2026-12-21
+release at `c142948` (VS Code 0.31.66, Visual Studio 0.5.48, CLI 0.5.28; see
+D49hr release state); they follow the D49ho follow-up `7482aab` (13-line /
+275 px composer cap, VS Code 0.31.63 / Visual Studio 0.5.45, docs `bd031da`).
+Versions for this round were VS Code 0.31.64
 (`packages/vscode/package.json` and `EDITOR_VERSION`), Visual Studio 0.5.46
 (`PlatoVersion` in the csproj and `source.extension.vsixmanifest`) and CLI
 0.5.27 (`packages/cli/package.json` and `src/version.ts`, which also fixes the
-previous 0.5.25 drift). All are unreleased.
+previous 0.5.25 drift); these versions were superseded by the D49hr round
+(VS Code 0.31.65 / 0.5.47, then 0.31.66 / 0.5.48; CLI 0.5.28).
 
 - **Bounded receipts (`excerpt`).** Tool log rows gain an optional `excerpt`.
   Core generates it post-scrub: head 60% and tail 40%, total rendered addition
@@ -12438,9 +12440,11 @@ previous 0.5.25 drift). All are unreleased.
   logs, `artifacts-0546.txt`); Visual Studio and the stub were stopped, the
   original `settings.json` hash matched and was restored, Demo workspace-state
   restored, and 0.5.46 remains installed in Visual Studio 2026.
-- **Release state (2026-12-19; committed, not pushed, not published).** Commits `de7a279`, `6e19680`,
-  `4916444`, `6b1ba4b`, `c124b3c` and `f7adf61` are on local `main`; not pushed
-  and not published. Artifacts so far: `plato-artifacts/plato-0.31.64.vsix`,
+- **Release state (2026-12-19; committed; shipped 2026-12-21 in VS Code
+  0.31.66, Visual Studio 0.5.48 and CLI 0.5.28; see D49hr release state).**
+  Commits `de7a279`, `6e19680`, `4916444`, `6b1ba4b`, `c124b3c` and `f7adf61`
+  are on `origin/main` (`c142948`). Artifacts so far:
+  `plato-artifacts/plato-0.31.64.vsix`,
   816,490 bytes, SHA-256
   `32381da67defc0d80bd22b638e17dde4555b8d35c77292b15b88f28f679fe9ba`;
   `plato-artifacts/applivity-plato-0.5.27.tgz`, 969,644 bytes, SHA-256
@@ -12469,11 +12473,11 @@ product name is "Plato Memory" (not "remembers"). Commits `78c209e` (core
 memory modes and raw conversation replay support), `fd5412f` (CLI, CLI 0.5.28),
 `6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47) and
 `611cf41` (copy polish: final settings and tooltip copy, VS Code 0.31.66,
-VS 0.5.48) are on local `main`; not pushed, released or published yet. Final
-release versions are VS Code 0.31.66 (`package.json` + `EDITOR_VERSION`),
-Visual Studio 0.5.48 (`PlatoVersion` in the csproj + manifest) and CLI 0.5.28
-(`package.json` + `src/version.ts`); 0.31.65 / 0.5.47 were the pre-polish
-versions of this round.
+VS 0.5.48) shipped on 2026-12-21 in the release at `c142948` (see the release
+state below). Final release versions are VS Code 0.31.66 (`package.json` +
+`EDITOR_VERSION`), Visual Studio 0.5.48 (`PlatoVersion` in the csproj +
+manifest) and CLI 0.5.28 (`package.json` + `src/version.ts`); 0.31.65 / 0.5.47
+were the pre-polish versions of this round.
 
 - **Two modes.** Short notes (default) is the existing stripped row log plus
   bounded excerpts, unchanged. Full results keeps exact raw tool results and
@@ -12641,22 +12645,34 @@ versions of this round.
   uniform; Flash produced the one full-arm wall-cap run, Pro's final matrix
   had none. Recorded costUsd 0 (unpriced); R&D estimates ~$1.35 off-peak at
   official list prices.
-- **Release state (2026-12-21; founder approved the release to GitHub, npm and
-  Open VSX; not yet pushed or published).** Commits `78c209e`, `fd5412f`,
-  `6fe8b4e` and `611cf41` are on local `main` (17 commits ahead of
-  `origin/main`); the approved release also carries the unpublished D49ho /
-  D49hp and D49hq rounds. Final targets: VS Code 0.31.66, Visual Studio 0.5.48
-  and CLI 0.5.28 (0.31.65 / 0.5.47 were the pre-polish versions; 0.5.27 was
-  built for D49hq and superseded by 0.5.28). Staged artifacts:
-  `plato-artifacts/plato-0.31.66.vsix`, 826,113 bytes, SHA-256
-  `83d7df85ffaa7301a9622f70b2a22dce526a01b441cb9f1616de6fc6121ab1d4`;
-  `plato-artifacts/applivity-plato-0.5.28.tgz`, 975,342 bytes, SHA-256
-  `358fff368df45f5f72d0f962429d98089dc588be2d57708ad6f631a554630840`;
-  `plato-artifacts/Plato.Vs.0.5.48.vsix`, 34,150,799 bytes, SHA-256
-  `2c2642543132ce417b67dbdcefddbbadaeb1beb5cc5b45c85d32092d8d4c833f`.
-  Release notes drafted in
+- **Release state (2026-12-21; live on GitHub, npm and Open VSX; the two
+  Marketplaces are staged for the founder and not yet uploaded).** `origin/main`
+  is at `c142948` (the Docs commit on top of `611cf41`), pushed with all the
+  pending D49ho / D49hp / D49hq / D49hr commits; 18 commits since the prior
+  `origin/main`. Live: npm `@applivity/plato` 0.5.28 is `latest` and readable
+  (registry shasum `8165b6a9451af49cf7b0fdda00315ca89ce34186`, integrity
+  `sha512-99pEnhNnk2tn+oY0zf5jyCA/bYLOgkTYl/LbQNqKeItObpzt/4jMtZqL+PlI3vgjxcwpI6cJ89MzgzMgIcOFfw==`,
+  both matching the local tarball; tarball SHA-256
+  `358fff368df45f5f72d0f962429d98089dc588be2d57708ad6f631a554630840`); Open
+  VSX `applivity.plato` 0.31.66 is live (served VSIX downloaded, SHA-256
+  `83d7df85ffaa7301a9622f70b2a22dce526a01b441cb9f1616de6fc6121ab1d4`, equal to
+  the local artifact); GitHub releases `cli-v0.5.28`, `vscode-v0.31.66` and
+  `vs-v0.5.48` are live on `c142948`, each asset downloaded back identical to
+  the local artifact, and the prior releases `cli-v0.5.26`, `vscode-v0.31.61`
+  and `vs-v0.5.43` are marked superseded by them. **Not yet uploaded:** VS Code
+  Marketplace and Visual Studio Marketplace. The builds are staged for the
+  founder in `plato-artifacts/marketplace-2026-12-21/`:
+  `plato-0.31.66.vsix` (826,113 bytes, SHA-256
+  `83d7df85ffaa7301a9622f70b2a22dce526a01b441cb9f1616de6fc6121ab1d4`),
+  `Plato.Vs.0.5.48.vsix` (34,150,799 bytes, SHA-256
+  `2c2642543132ce417b67dbdcefddbbadaeb1beb5cc5b45c85d32092d8d4c833f`) and
+  `README.txt` (names the two uploads). Local staged artifacts match: VS Code
+  0.31.66 VSIX, CLI 0.5.28 tarball and Visual Studio 0.5.48 VSIX (hashes
+  above; `plato-artifacts/plato-0.31.66.vsix`,
+  `plato-artifacts/applivity-plato-0.5.28.tgz`,
+  `plato-artifacts/Plato.Vs.0.5.48.vsix`). Release notes are in
   `plato-artifacts/release-notes/`: `cli-v0.5.28.md`, `vscode-v0.31.66.md`,
-  `vs-v0.5.48.md`. Superseded staged artifacts: `plato-0.31.65.vsix` (824,688
+  `vs-v0.5.48.md`. Superseded build artifacts: `plato-0.31.65.vsix` (824,688
   B, SHA-256 `4d69194e0bb1dbf4ece6d3874a295479422f2f9b4d2b60d6065d57f6cf600502`),
   `Plato.Vs.0.5.47.vsix` (34,149,523 B, SHA-256
   `333d70bcf332f52bfe934ecafa8c019c64e3e35da1ea3f7055c79051c238ee4a`) and
