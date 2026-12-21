@@ -12466,18 +12466,22 @@ previous 0.5.25 drift); these versions were superseded by the D49hr round
   and are superseded by this round; the 0.31.63 / 0.5.45 builds were never
   made.
 
-**D49hr — Plato Memory: Short notes by default and opt-in Full results kept and replayed locally (VS Code 0.31.66; Visual Studio 0.5.48; CLI 0.5.28; Capability + Repairs; 2026-12-20; copy polish 2026-12-21).**
+**D49hr — Plato Memory: Short notes by default and opt-in Full results kept and replayed locally (VS Code 0.31.67; Visual Studio 0.5.49; CLI 0.5.28; Capability + Repairs; 2026-12-20; copy polish 2026-12-21; tooltip contrast repair 2026-12-21).**
 
 Plato Memory is the per-chat choice between short notes and full results. The
 product name is "Plato Memory" (not "remembers"). Commits `78c209e` (core
 memory modes and raw conversation replay support), `fd5412f` (CLI, CLI 0.5.28),
-`6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47) and
+`6fe8b4e` (VS Code and Visual Studio, VS Code 0.31.65, VS 0.5.47),
 `611cf41` (copy polish: final settings and tooltip copy, VS Code 0.31.66,
-VS 0.5.48) shipped on 2026-12-21 in the release at `c142948` (see the release
-state below). Final release versions are VS Code 0.31.66 (`package.json` +
-`EDITOR_VERSION`), Visual Studio 0.5.48 (`PlatoVersion` in the csproj +
-manifest) and CLI 0.5.28 (`package.json` + `src/version.ts`); 0.31.65 / 0.5.47
-were the pre-polish versions of this round.
+VS 0.5.48) and `8a86bb7` (repair: tooltip contrast in Visual Studio light
+theme, VS Code 0.31.67, VS 0.5.49) are on `main`; `78c209e` through `611cf41`
+shipped on 2026-12-21 in the release at `c142948`, and `8a86bb7` sits on local
+`main` on top of `ac3d731`, not yet pushed or published (see the release state
+below). Release versions are VS Code 0.31.67 (`package.json` +
+`EDITOR_VERSION`), Visual Studio 0.5.49 (`PlatoVersion` in the csproj +
+manifest) and CLI 0.5.28 (`package.json` + `src/version.ts`); 0.31.67 / 0.5.49
+supersede 0.31.66 / 0.5.48 (the published pre-repair versions of this round);
+0.31.65 / 0.5.47 were the pre-polish versions.
 
 - **Two modes.** Short notes (default) is the existing stripped row log plus
   bounded excerpts, unchanged. Full results keeps exact raw tool results and
@@ -12565,8 +12569,25 @@ were the pre-polish versions of this round.
   boundary bug — a raw fold row could become a short-mode summary boundary and
   drop the kept tail; CLI and VS Code fixed it, with rollback-safe save order,
   defensive strip on short load, and tests added.
+- **Repair — tooltip contrast in Visual Studio light theme (`8a86bb7`).** In
+  Visual Studio's light theme the tooltips rendered light gray text (`#cccccc`)
+  on a light bubble (`#f0f0f0`) because the Visual Studio host does not define
+  `--vscode-editorWidget-foreground`. The shared help tooltip (`#helpTip`:
+  every "?" help button and the in-chat Plato Memory switch tooltips) and the
+  "Compact now" tooltip (`#ctxb-tt`) now use
+  `color: var(--vscode-editor-foreground, var(--vscode-editorWidget-foreground, #cccccc))`
+  and
+  `border: 1px solid var(--vscode-editorWidget-border, var(--pl-border, #454545))`.
+  The dark-theme fallback is unchanged (`#cccccc` text on `#252526`, border
+  `#454545`). A `memory` render check simulates the Visual Studio light host
+  and asserts dark text `rgb(30,30,30)` on `rgb(240,240,240)` and the dark
+  fallback `rgb(204,204,204)` on `rgb(37,37,38)`. Found by the live Visual
+  Studio 2026 check of the installed 0.5.48 build on Windows 11, which
+  confirmed the final Settings card copy and all three in-chat tooltips
+  rendered and then showed the light-theme contrast issue; the 0.5.49 live
+  check below passed with the fix.
 - **Boundary label.** Capability (opt-in full retention) + Repairs (raw-fold
-  boundary bug).
+  boundary bug; tooltip contrast in Visual Studio light theme).
 - **Verification (final rerun 2026-12-20).** Core 67 files / 1,619 passed,
   1 skipped (memory 40); CLI 41 files / 572 passed; VS Code 61/61 test files;
   all render suites pass (memory render 43 checks); Visual Studio host suite
@@ -12597,6 +12618,33 @@ were the pre-polish versions of this round.
   Visual Studio 2026 0.5.47 check above covered Plato Memory behaviour and the
   pre-polish copy; the 0.5.48 copy polish is verified by unit, host and render
   tests.
+- **Tooltip contrast repair verification (2026-12-21, `8a86bb7`).** `memory`
+  render suite 68 checks pass (up from 65: the Visual Studio light host check
+  asserts tooltip text `rgb(30,30,30)` on `rgb(240,240,240)` and the dark
+  fallback `rgb(204,204,204)` on `rgb(37,37,38)`); VS Code 61/61 unit files;
+  Visual Studio host suite exit 0 including the memory-mode host test (version
+  0.5.49). **Live Visual Studio 0.5.49 check PASSED (2026-12-21; Windows 11
+  field box, Visual Studio 2026, `Demo.sln`, light theme; evidence
+  `/Users/ai/Desktop/plato-artifacts/live-0549-evidence/EVIDENCE.md` with
+  screenshots `vs-0549-settings-memory-card.png`, `vs-0549-popover-pinned.png`,
+  `vs-0549-tooltip-short.png`, `vs-0549-tooltip-full.png`,
+  `vs-0549-tooltip-info.png`, `vs-0549-final-chat.png`):** installed extension
+  manifests report 0.5.49; the Settings Plato Memory card shows the final
+  Good / Keep in mind copy with token and API-cost hints (Short notes stayed
+  the default and was not changed); the pinned context popover has the round
+  16×16 "?" heading button `#ctxb-mem-info` (`aria-label="About Plato
+  Memory"`), the Short notes and Full results switch buttons with no separate
+  info buttons, and only one `.help` button in the memory controls; real hover
+  and focus on Short notes, Full results and the heading "?" all show
+  `#helpTip` with computed color `rgb(30,30,30)` on background
+  `rgb(240,240,240)` and border `rgb(204,206,219)` — the old low-contrast
+  `rgb(204,204,204)` is gone; the exact tooltip text matched, and mouse leave
+  or blur hides it. The earlier 0.5.48 check found the light-theme contrast
+  issue and confirmed the final Settings card copy and all three in-chat
+  tooltips rendered. Recorded oddities (not defects): after unpinning with the
+  ring still focused the popover stays visible via `:focus-within` until focus
+  moves (existing ring behaviour), and the heading "?" tooltip opens below and
+  visually covers the switch row with `pointer-events: none`.
 - **Flash proving-ground matrix (2026-12-20).** Model
   `deepseek:deepseek-flash` (DeepSeek-V4.1-Flash-1214) on the 6 real-repo
   tasks, 3 variants (old 0.5.25, new 0.5.27 bounded receipts, full retention
@@ -12645,11 +12693,15 @@ were the pre-polish versions of this round.
   uniform; Flash produced the one full-arm wall-cap run, Pro's final matrix
   had none. Recorded costUsd 0 (unpriced); R&D estimates ~$1.35 off-peak at
   official list prices.
-- **Release state (2026-12-21; live on GitHub, npm and Open VSX; the two
-  Marketplaces are staged for the founder and not yet uploaded).** `origin/main`
-  is at `c142948` (the Docs commit on top of `611cf41`), pushed with all the
-  pending D49ho / D49hp / D49hq / D49hr commits; 18 commits since the prior
-  `origin/main`. Live: npm `@applivity/plato` 0.5.28 is `latest` and readable
+- **Release state (2026-12-21; VS Code 0.31.66, Visual Studio 0.5.48 and CLI
+  0.5.28 are live on GitHub, npm and Open VSX; the two Marketplaces are staged
+  for the founder and not yet uploaded; the 0.31.67 / 0.5.49 repair is
+  prepared at `8a86bb7` and not yet pushed or published).** `origin/main` is
+  at `ac3d731` (the Docs commit recording the live release, on top of the Docs
+  commit `c142948`); local `main` is one commit ahead at `8a86bb7`, not yet
+  pushed. The release push at `c142948` carried `611cf41` and all the pending
+  D49ho / D49hp / D49hq / D49hr commits (18 commits since the prior
+  `origin/main`). Live: npm `@applivity/plato` 0.5.28 is `latest` and readable
   (registry shasum `8165b6a9451af49cf7b0fdda00315ca89ce34186`, integrity
   `sha512-99pEnhNnk2tn+oY0zf5jyCA/bYLOgkTYl/LbQNqKeItObpzt/4jMtZqL+PlI3vgjxcwpI6cJ89MzgzMgIcOFfw==`,
   both matching the local tarball; tarball SHA-256
@@ -12679,3 +12731,23 @@ were the pre-polish versions of this round.
   `applivity-plato-0.5.27.tgz` (969,644 B, SHA-256
   `ee48a69f5392fda1c65ddf2376a3285a2e77e7fab60373d2534a1d7aacd9bbb2`). Flash
   proving-ground matrix passed 54/54 runs (above).
+  **Prepared follow-up (`8a86bb7`, 2026-12-21; not yet pushed or published):**
+  VS Code 0.31.67 and Visual Studio 0.5.49 carry the light-theme tooltip
+  contrast repair above; CLI stays 0.5.28. Local `main` at `8a86bb7` is one
+  commit ahead of `origin/main` (`ac3d731`). VS Code 0.31.66, Visual Studio
+  0.5.48 and CLI 0.5.28 remain the published versions (GitHub, npm, Open VSX)
+  until the follow-up releases go out; GitHub's `vscode-v0.31.66` and
+  `vs-v0.5.48` releases are not yet marked superseded and no 0.31.67 / 0.5.49
+  GitHub or npm package exists. The `plato-artifacts/marketplace-2026-12-21/`
+  staging folder still holds the 0.31.66 / 0.5.48 builds; the 0.31.67 / 0.5.49
+  builds are to replace them for the founder's VS Code Marketplace and Visual
+  Studio Marketplace uploads. Confirmed artifacts (2026-12-21):
+  `plato-artifacts/plato-0.31.67.vsix`, 826,437 bytes, SHA-256
+  `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`;
+  `plato-artifacts/Plato.Vs.0.5.49.vsix`, 34,151,126 bytes, SHA-256
+  `d578f7e686204af629a419e9e2b6395bfd635c77ae7f216468a4d783af837e8a` (the
+  0.5.49 VSIX matches the copy on the field box; installed manifests report
+  0.5.49; live check evidence
+  `/Users/ai/Desktop/plato-artifacts/live-0549-evidence/EVIDENCE.md`).
+  Follow-up release notes in `plato-artifacts/release-notes/`:
+  `vscode-v0.31.67.md` and `vs-v0.5.49.md` (package sizes and hashes filled).
