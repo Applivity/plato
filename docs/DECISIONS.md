@@ -12693,44 +12693,51 @@ supersede 0.31.66 / 0.5.48 (the published pre-repair versions of this round);
   uniform; Flash produced the one full-arm wall-cap run, Pro's final matrix
   had none. Recorded costUsd 0 (unpriced); R&D estimates ~$1.35 off-peak at
   official list prices.
-- **Release state (2026-12-21; VS Code 0.31.67 is live on Open VSX and
-  GitHub, Visual Studio 0.5.49 is live on GitHub, and CLI 0.5.28 is unchanged
-  and live on npm and GitHub; the two Marketplaces are staged for the founder
-  and not yet uploaded).** `origin/main` is at `4a5e7f5` (the Docs commit on
+- **Release state (2026-12-21; VS Code 0.31.67, Visual Studio 0.5.49 and CLI
+  0.5.28 are live on all five surfaces: npm, Open VSX, GitHub, VS Code
+  Marketplace and Visual Studio Marketplace).** `origin/main` is at `51c8725`
+  (the Docs commit recording this live state, on top of `4a5e7f5`, which is on
   top of `8a86bb7`), pushed. Earlier on 2026-12-21 the release push at
   `c142948` carried `611cf41` and all the pending D49ho / D49hp / D49hq /
   D49hr commits (18 commits since the prior `origin/main`); Docs commits
-  `ac3d731` (live record) and `4a5e7f5` (repair) followed. Live now: npm
-  `@applivity/plato` 0.5.28 is `latest` and readable
-  (registry shasum `8165b6a9451af49cf7b0fdda00315ca89ce34186`, integrity
-  `sha512-99pEnhNnk2tn+oY0zf5jyCA/bYLOgkTYl/LbQNqKeItObpzt/4jMtZqL+PlI3vgjxcwpI6cJ89MzgzMgIcOFfw==`,
-  both matching the local tarball; tarball SHA-256
-  `358fff368df45f5f72d0f962429d98089dc588be2d57708ad6f631a554630840`); Open
-  VSX `applivity.plato` 0.31.67 is live (served VSIX downloaded, SHA-256
-  `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`, equal to
-  the local artifact; 0.31.66 is superseded as latest on Open VSX); GitHub
-  releases `vscode-v0.31.67` and `vs-v0.5.49` are live on `4a5e7f5`, each
-  asset downloaded back identical to the local artifact (`plato-0.31.67.vsix`,
-  826,437 bytes, SHA-256
-  `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`;
-  `Plato.Vs.0.5.49.vsix`, 34,151,126 bytes, SHA-256
-  `d578f7e686204af629a419e9e2b6395bfd635c77ae7f216468a4d783af837e8a`), and the
-  prior releases `vscode-v0.31.66` and `vs-v0.5.48` are marked superseded by
-  them; GitHub release `cli-v0.5.28` and npm `@applivity/plato` 0.5.28 remain
-  live and unchanged. Earlier-release records: GitHub releases `cli-v0.5.28`
-  (unchanged), `vscode-v0.31.66` and `vs-v0.5.48` (now superseded) went live
-  on `c142948` on 2026-12-21, and the prior releases `cli-v0.5.26`,
-  `vscode-v0.31.61` and `vs-v0.5.43` were marked superseded by them. **Not
-  yet uploaded:** VS Code Marketplace and Visual Studio Marketplace (still at
-  their last uploaded builds, VS Code 0.31.61 and Visual Studio 0.5.43 from
-  2026-12-18). The staging folder `plato-artifacts/marketplace-2026-12-21/`
-  now holds the new builds for the founder: `plato-0.31.67.vsix` (826,437
-  bytes, SHA-256
-  `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`),
-  `Plato.Vs.0.5.49.vsix` (34,151,126 bytes, SHA-256
-  `d578f7e686204af629a419e9e2b6395bfd635c77ae7f216468a4d783af837e8a`) and the
-  updated `README.txt` (names the two uploads); the older 0.31.66 / 0.5.48
-  files were replaced there. Local artifacts: `plato-artifacts/plato-0.31.67.vsix`
+  `ac3d731` (live record), `4a5e7f5` (repair) and `51c8725` followed. Live
+  (verified 2026-12-21):
+  - npm `@applivity/plato` 0.5.28 is `latest` and readable (registry shasum
+    `8165b6a9451af49cf7b0fdda00315ca89ce34186`, integrity
+    `sha512-99pEnhNnk2tn+oY0zf5jyCA/bYLOgkTYl/LbQNqKeItObpzt/4jMtZqL+PlI3vgjxcwpI6cJ89MzgzMgIcOFfw==`,
+    both matching the local tarball; tarball SHA-256
+    `358fff368df45f5f72d0f962429d98089dc588be2d57708ad6f631a554630840`);
+  - Open VSX `applivity.plato` 0.31.67 is live and latest (served VSIX
+    downloaded, SHA-256
+    `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`, equal
+    to the local artifact; 0.31.66 is superseded as latest);
+  - VS Code Marketplace `applivity.plato` latest is 0.31.67 (gallery
+    `lastUpdated` 2026-12-21T04:59:03Z; the item page shows 0.31.67 and the
+    earlier listing lag cleared; a direct package download, decompressed,
+    SHA-256
+    `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`,
+    identical to `plato-0.31.67.vsix`);
+  - Visual Studio Marketplace `applivity.plato-vs` latest is 0.5.49 (gallery
+    `lastUpdated` 2026-12-21T04:59:29Z; a direct package download,
+    decompressed, SHA-256
+    `d578f7e686204af629a419e9e2b6395bfd635c77ae7f216468a4d783af837e8a`,
+    identical to `Plato.Vs.0.5.49.vsix`);
+  - GitHub releases `vscode-v0.31.67` and `vs-v0.5.49` are live on `4a5e7f5`,
+    each asset downloaded back identical to the local artifact
+    (`plato-0.31.67.vsix`, 826,437 bytes, SHA-256
+    `af8037c4f969c7c4d469396283e37f442c5bfc21b0c32a1189eff72732290007`;
+    `Plato.Vs.0.5.49.vsix`, 34,151,126 bytes, SHA-256
+    `d578f7e686204af629a419e9e2b6395bfd635c77ae7f216468a4d783af837e8a`), and
+    the prior releases `vscode-v0.31.66` and `vs-v0.5.48` are marked superseded
+    by them; GitHub release `cli-v0.5.28` is live and unchanged.
+  Earlier-release records: GitHub releases `cli-v0.5.28` (unchanged),
+  `vscode-v0.31.66` and `vs-v0.5.48` (now superseded) went live on `c142948`
+  on 2026-12-21, and the prior releases `cli-v0.5.26`, `vscode-v0.31.61` and
+  `vs-v0.5.43` were marked superseded by them. The staging folder
+  `plato-artifacts/marketplace-2026-12-21/` (holding `plato-0.31.67.vsix`,
+  `Plato.Vs.0.5.49.vsix` and `README.txt`) is no longer needed for this
+  release; it is left in place for the founder to remove. Local artifacts:
+  `plato-artifacts/plato-0.31.67.vsix`
   (826,437 bytes), `plato-artifacts/Plato.Vs.0.5.49.vsix` (34,151,126 bytes,
   same hash on the field box copy, installed manifests report 0.5.49) and
   `plato-artifacts/applivity-plato-0.5.28.tgz` (975,342 bytes, SHA-256
