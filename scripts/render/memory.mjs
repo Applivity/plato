@@ -196,6 +196,40 @@ const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 755
     check(`the #${id} tooltip stays in the viewport`, tip && tip.left >= 0 && tip.right <= tip.vw, tip);
     await p.screenshot({ path: shot });
   }
+
+  /* Visual Studio light theme: --vscode-editorWidget-foreground is empty, so
+     the tooltip must fall back to --vscode-editor-foreground, not #cccccc. */
+  await p.mouse.move(5, 5);
+  await p.waitForTimeout(60);
+  await p.evaluate(() => {
+    document.documentElement.style.setProperty('--vscode-editorWidget-background', '#f0f0f0');
+    document.documentElement.style.setProperty('--vscode-editor-foreground', '#1e1e1e');
+  });
+  await p.hover('#ctxb-mem-info');
+  await p.waitForTimeout(120);
+  const vsLight = await p.evaluate(() => {
+    const t = document.getElementById('helpTip');
+    const cs = t ? getComputedStyle(t) : null;
+    return t && cs ? { display: t.style.display, color: cs.color, bg: cs.backgroundColor } : null;
+  });
+  check('VS light theme tooltip text uses editor-foreground',
+    vsLight && vsLight.display === 'block' && vsLight.color === 'rgb(30, 30, 30)', vsLight);
+  check('VS light theme tooltip background stays editorWidget-background',
+    vsLight && vsLight.bg === 'rgb(240, 240, 240)', vsLight);
+  await p.screenshot({ path: '/tmp/plato-memory-tip-vs-light.png' });
+  await p.evaluate(() => {
+    document.documentElement.style.removeProperty('--vscode-editorWidget-background');
+    document.documentElement.style.removeProperty('--vscode-editor-foreground');
+  });
+  await p.waitForTimeout(100);
+  const darkBack = await p.evaluate(() => {
+    const t = document.getElementById('helpTip');
+    const cs = t ? getComputedStyle(t) : null;
+    return t && cs ? { display: t.style.display, color: cs.color, bg: cs.backgroundColor } : null;
+  });
+  check('dark-theme tooltip fallback still uses #cccccc on #252526',
+    darkBack && darkBack.color === 'rgb(204, 204, 204)' && darkBack.bg === 'rgb(37, 37, 38)', darkBack);
+
   await p.mouse.move(5, 5);
   await p.waitForTimeout(80);
   check('moving off the switch hides the tooltip', await p.evaluate(() => document.getElementById('helpTip').style.display === 'none'));

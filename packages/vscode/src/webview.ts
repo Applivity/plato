@@ -1643,8 +1643,8 @@ export function chatHtml(
      so hover the icon shows a styled bubble above it. */
   #ctxb-tt { position:fixed; z-index:9999; pointer-events:none; display:none;
              background:var(--vscode-editorWidget-background,#252526);
-             color:var(--vscode-editorWidget-foreground,#cccccc);
-             border:1px solid var(--vscode-editorWidget-border,#454545);
+             color:var(--vscode-editor-foreground, var(--vscode-editorWidget-foreground, #cccccc));
+             border:1px solid var(--vscode-editorWidget-border, var(--pl-border, #454545));
              padding:3px 8px; border-radius:4px; font-size:11px;
              box-shadow:0 2px 8px rgba(0,0,0,.3); white-space:nowrap; }
   #ctxb-tt.show { display:block; }
@@ -3790,8 +3790,8 @@ export function chatHtml(
       tipEl.style.lineHeight = '1.5';
       tipEl.style.whiteSpace = 'pre-line';
       tipEl.style.background = 'var(--vscode-editorWidget-background,#252526)';
-      tipEl.style.color = 'var(--vscode-editorWidget-foreground,#cccccc)';
-      tipEl.style.border = '1px solid var(--vscode-editorWidget-border,#454545)';
+      tipEl.style.color = 'var(--vscode-editor-foreground, var(--vscode-editorWidget-foreground, #cccccc))';
+      tipEl.style.border = '1px solid var(--vscode-editorWidget-border, var(--pl-border, #454545))';
       tipEl.style.boxShadow = '0 2px 10px rgba(0,0,0,.35)';
       document.body.appendChild(tipEl);
     }
