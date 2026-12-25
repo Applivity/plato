@@ -60,7 +60,10 @@ import {
   evidenceStats,
   failureEvidence,
   guidanceDigestNote,
-  // Observer hardening B (2026-12-26): deterministic completion checks and
+  // Observer hardening C1 (2026-12-26): the shared tool digest line with a
+  // visible cut marker.
+  toolDigestLine,
+  // Observer hardening B/C (2026-12-26): deterministic completion checks and
   // the stash/timeline facts they take.
   CompletionTimeline,
   StashTracker,
@@ -10380,32 +10383,25 @@ class ChatHost {
       const digest: DigestEntry[] = [];
       const evidence: {
         changes: string[];
-        commands: string[];
+        commands: { command: string; stashActive?: boolean }[];
         failure?: string;
         failureCommand?: string;
+        failureAt?: number;
+        failureStashActive?: boolean;
         output?: string;
+        outputAt?: number;
+        outputStashActive?: boolean;
       } = {
         changes: [],
         commands: [],
       };
+      // Observer hardening C3 (2026-12-26): whether a git stash was active
+      // when each foreground shell command started, by tool-event id.
+      const stashBeforeCommand = new Map<string, boolean>();
       let errNotified = false;
       let parseErrNotified = false;
       let cutShortNotified = false;
       this.send('notice', `[${name}] watching — ${spec.ref}`, noticeMeta);
-      // Arg summaries in digest entries (D33+): a philosopher steering code
-      // needs to see WHICH files/commands are involved, not just tool names.
-      const argHint = (args: Record<string, unknown>): string => {
-        if (typeof args['path'] === 'string') {
-          return ` ${String(args['path']).slice(0, 120)}`;
-        }
-        if (typeof args['command'] === 'string') {
-          return ` ${String(args['command']).slice(0, 120)}`;
-        }
-        if (typeof args['pattern'] === 'string') {
-          return ` /${String(args['pattern']).slice(0, 80)}/`;
-        }
-        return '';
-      };
       const launchCheck = (
         finalAnswer?: string,
         completionFlags?: CompletionFlag[],
@@ -10414,16 +10410,40 @@ class ChatHost {
         // read, and send only edits made since the previous check.
         const entriesSnapshot = digest.slice();
         const narrationSnapshot = agent.narrationSnapshot();
+        // Observer hardening C2 (2026-12-26): an output or failure is 'stale'
+        // when it predates the last source edit, and 'current' otherwise;
+        // omitted when either time is unknown.
+        const stateAt = (
+          at: number | undefined,
+        ): 'current' | 'stale' | undefined => {
+          const lastEdit = completionTimeline.snapshot().lastSourceEditAt;
+          if (at === undefined || lastEdit === undefined) return undefined;
+          return at >= lastEdit ? 'current' : 'stale';
+        };
+        const failureState = stateAt(evidence.failureAt);
+        const outputState = stateAt(evidence.outputAt);
         const snapshot: {
           changes: string[];
-          recentCommands: string[];
+          recentCommands: { command: string; stashActive?: boolean }[];
           failure?: string;
           output?: string;
+          failureState?: 'current' | 'stale';
+          outputState?: 'current' | 'stale';
+          failureStashActive?: boolean;
+          outputStashActive?: boolean;
         } = {
           changes: [...evidence.changes],
           recentCommands: [...evidence.commands],
           ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
           ...(evidence.output === undefined ? {} : { output: evidence.output }),
+          ...(failureState === undefined ? {} : { failureState }),
+          ...(outputState === undefined ? {} : { outputState }),
+          ...(evidence.failureStashActive === undefined
+            ? {}
+            : { failureStashActive: evidence.failureStashActive }),
+          ...(evidence.outputStashActive === undefined
+            ? {}
+            : { outputStashActive: evidence.outputStashActive }),
         };
         evidence.changes = [];
         const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
@@ -10561,17 +10581,34 @@ class ChatHost {
       };
       bus.on((e) => {
         if (e.type === 'tool-event') {
+          // Observer hardening C1 (2026-12-26): core's shared tool digest line
+          // shows the full command or path, with a visible cut marker.
           digest.push({
             kind: 'tool',
-            text: `${e.tool}${e.args ? argHint(e.args as Record<string, unknown>) : ''} ${
-              e.phase
-            }${e.ok === false ? ' (error)' : ''}`,
+            text: toolDigestLine(e.tool, e.args, e.phase, e.ok),
           });
+          // Observer hardening C3: remember whether a git stash was active
+          // when a foreground shell command starts; the command's output or
+          // failure is labelled "tree without your change" when it was.
+          if (
+            e.phase === 'allowed' &&
+            e.tool === 'shell' &&
+            e.id !== undefined &&
+            typeof e.args === 'object' &&
+            e.args !== null &&
+            typeof (e.args as Record<string, unknown>)['command'] === 'string' &&
+            (e.args as Record<string, unknown>)['run_in_background'] !== true
+          ) {
+            stashBeforeCommand.set(e.id, stashTracker.active);
+          }
           if (e.phase === 'done') {
             const argsForCommand =
               typeof e.args === 'object' && e.args !== null
                 ? (e.args as Record<string, unknown>)
                 : undefined;
+            const stashActive =
+              e.id === undefined ? undefined : stashBeforeCommand.get(e.id);
+            if (e.id !== undefined) stashBeforeCommand.delete(e.id);
             // D49hj: keep the last few foreground shell commands in full
             // bounded form for the live check; never recorded raw.
             if (e.tool === 'shell' && argsForCommand?.['run_in_background'] !== true) {
@@ -10579,8 +10616,13 @@ class ChatHost {
                 typeof argsForCommand?.['command'] === 'string'
                   ? argsForCommand['command'].trim()
                   : '';
-              if (command.length > 0 && evidence.commands.at(-1) !== command) {
-                evidence.commands.push(command);
+              if (
+                command.length > 0 &&
+                evidence.commands.at(-1)?.command !== command
+              ) {
+                evidence.commands.push(
+                  stashActive === undefined ? { command } : { command, stashActive },
+                );
                 if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
                   evidence.commands.shift();
                 }
@@ -10607,19 +10649,27 @@ class ChatHost {
                 if (command !== undefined && command === evidence.failureCommand) {
                   evidence.failure = undefined;
                   evidence.failureCommand = undefined;
+                  evidence.failureAt = undefined;
+                  evidence.failureStashActive = undefined;
                 }
                 const out = commandOutputEvidence(e.tool, e.args, e.output);
                 evidence.output = out ?? undefined;
+                evidence.outputAt = out === null ? undefined : Date.now();
+                evidence.outputStashActive = out === null ? undefined : stashActive;
               } else if (e.tool === 'bash_output') {
                 const out = commandOutputEvidence(e.tool, e.args, e.output);
                 if (out !== null) {
                   evidence.output = out;
+                  evidence.outputAt = Date.now();
+                  evidence.outputStashActive = undefined;
                 }
               }
             } else {
               const failure = failureEvidence(e.tool, e.args, e.output);
               if (failure !== null) {
                 evidence.failure = failure;
+                evidence.failureAt = Date.now();
+                evidence.failureStashActive = stashActive;
                 const args =
                   typeof e.args === 'object' && e.args !== null
                     ? (e.args as Record<string, unknown>)
@@ -10629,6 +10679,8 @@ class ChatHost {
                 // A newer shell failure supersedes an older success output.
                 if (e.tool === 'shell') {
                   evidence.output = undefined;
+                  evidence.outputAt = undefined;
+                  evidence.outputStashActive = undefined;
                 }
               }
             }
