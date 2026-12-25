@@ -115,6 +115,69 @@ describe('ObserverAgent', () => {
     expect(o.interventions).toBe(2);
   });
 
+  it('runs a final-answer review at the cap and allows one guidance beyond it (change A)', async () => {
+    let calls = 0;
+    const provider: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(): Promise<TurnResponse> {
+        calls += 1;
+        return {
+          content: [
+            { type: 'text', text: '{"action":"guidance","message":"fix the failing test"}' },
+          ],
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const o = new ObserverAgent(provider, { ...OPTS, maxInterventions: 2 });
+    await o.observe('t', []);
+    await o.observe('t', []);
+    expect(o.exhausted).toBe(true);
+    expect(o.canCheck(false)).toBe(false);
+    expect(o.canCheck(true)).toBe(true);
+
+    // A live check is still skipped at the cap and makes no provider call.
+    const before = calls;
+    expect(await o.observe('t', [])).toEqual({ action: 'noop' });
+    expect(calls).toBe(before);
+
+    // The final review runs: one guidance may go beyond the cap.
+    const first = await o.observe('t', [], undefined, 'n', 'all done, tests pass');
+    expect(first).toEqual({ action: 'guidance', message: 'fix the failing test' });
+    expect(o.interventions).toBe(3);
+    expect(o.finalGuidanceBeyondCap).toBe(1);
+
+    // A second final guidance beyond the cap is refused.
+    const second = await o.observe('t', [], undefined, 'n', 'all done again');
+    expect(second).toEqual({ action: 'noop' });
+    expect(o.interventions).toBe(3);
+    expect(o.finalGuidanceBeyondCap).toBe(1);
+  });
+
+  it('still honours pause and cancel on a final review at the cap (change A)', async () => {
+    const o = new ObserverAgent(
+      fakeProvider('{"action":"cancel","message":"the diff does not do the task"}'),
+      { ...OPTS, maxInterventions: 1 },
+    );
+    await o.observe('t', []);
+    expect(o.exhausted).toBe(true);
+    expect(await o.observe('t', [], undefined, 'n', 'done')).toEqual({
+      action: 'cancel',
+      message: 'the diff does not do the task',
+    });
+  });
+
+  it('does not count final guidance against the beyond-cap counter under the cap (change A)', async () => {
+    const o = new ObserverAgent(
+      fakeProvider('{"action":"guidance","message":"check the second test"}'),
+      OPTS,
+    );
+    await o.observe('t', [], undefined, 'n', 'done, tests pass');
+    await o.observe('t', [], undefined, 'n', 'done again, tests pass');
+    expect(o.interventions).toBe(2);
+    expect(o.finalGuidanceBeyondCap).toBe(0);
+  });
+
   it('provider failure never disturbs the run', async () => {
     const o = new ObserverAgent(
       fakeProvider(new Error('observer endpoint down')),

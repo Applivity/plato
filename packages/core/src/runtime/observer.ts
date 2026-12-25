@@ -657,6 +657,13 @@ export class ObserverAgent {
   lastRaw: string | null = null;
   /** Actions the philosopher wanted but the tier config disabled (D33+). */
   degraded = 0;
+  /**
+   * Change A: guidance messages a final-answer review sent after the
+   * intervention cap was already used (0 or 1). The final review is exempt
+   * from the cap so a late false "done" is still caught, but it may steer the
+   * worker at most once beyond the budget.
+   */
+  finalGuidanceBeyondCap = 0;
   /** Metered philosopher usage (D33+): tokens across all checks. */
   inputTokens = 0;
   outputTokens = 0;
@@ -683,6 +690,15 @@ export class ObserverAgent {
 
   get exhausted(): boolean {
     return this.interventions >= this.opts.maxInterventions;
+  }
+
+  /**
+   * Change A: a live check stops at the cap; a final-answer review is exempt
+   * so a run is never reported done without a last look from a philosopher
+   * who used its budget.
+   */
+  canCheck(final: boolean): boolean {
+    return !this.exhausted || final;
   }
 
   /** Builds the condensed run digest for the model. */
@@ -801,7 +817,10 @@ export class ObserverAgent {
     finalAnswer?: string,
     signal?: AbortSignal,
   ): Promise<ObserverAction> {
-    if (this.exhausted) {
+    // Change A: the final-answer review is exempt from the exhausted gate.
+    const isFinal = finalAnswer !== undefined;
+    const beyondCap = this.exhausted;
+    if (beyondCap && !isFinal) {
       return { action: 'noop' };
     }
     let raw: string;
@@ -885,6 +904,11 @@ export class ObserverAgent {
       return { action: 'noop' };
     }
     if (parsed.action === 'guidance') {
+      if (beyondCap && this.finalGuidanceBeyondCap >= 1) {
+        // Change A: the one guidance a final review may send beyond the cap
+        // has been used. A later final answer cannot steer the worker again.
+        return { action: 'noop' };
+      }
       const diff = evidence?.diff;
       if (
         finalAnswer === undefined &&
@@ -900,6 +924,9 @@ export class ObserverAgent {
     }
     if (parsed.action !== 'noop') {
       this.interventions += 1;
+      if (beyondCap && isFinal && parsed.action === 'guidance') {
+        this.finalGuidanceBeyondCap += 1;
+      }
     }
     return parsed;
   }
