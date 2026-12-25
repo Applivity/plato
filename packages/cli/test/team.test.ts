@@ -1287,6 +1287,72 @@ describe('completion gate (reviewFinal)', () => {
     expect(checks.at(-1)).toMatchObject({ final: true, action: 'noop' });
   });
 
+  it('shows the other philosopher the guidance sent so far, with its author (observer hardening D)', async () => {
+    const seen: Record<string, string[]> = { Aristotle: [], Pythagoras: [] };
+    const providerFor = (name: string, action: object): ChatProvider => ({
+      id: 'openai',
+      async completeTurn(req) {
+        const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+        seen[name]!.push(block?.text ?? '');
+        return {
+          content: [{ type: 'text', text: JSON.stringify(action) }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    });
+    const spec = (name: string): ObserverSpec => ({
+      name,
+      ref: 'stub:test-model',
+      role: '',
+      guidance: true,
+      pause: false,
+      cancel: false,
+      maxInterventions: 5,
+      hex: '#ffffff',
+    });
+    const { handles } = await createObservers([spec('Aristotle'), spec('Pythagoras')], {
+      config: config(),
+      env: { PLATO_KEY_STUB: 'sk-test' },
+      provider: (s) =>
+        s.name === 'Aristotle'
+          ? providerFor('Aristotle', {
+              action: 'guidance',
+              message: 'check the parser edge case',
+            })
+          : providerFor('Pythagoras', { action: 'noop' }),
+    });
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'fix the parser' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'fix the parser',
+      model: 'stub:test-model',
+      mode: 'edit',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'read_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'a.ts' },
+    });
+    await watchers.reviewTurn();
+    await watchers.reviewTurn();
+    expect(seen['Pythagoras']).toHaveLength(2);
+    expect(seen['Pythagoras']![0]).not.toContain('GUIDANCE SENT SO FAR IN THIS RUN');
+    expect(seen['Pythagoras']![1]).toContain('GUIDANCE SENT SO FAR IN THIS RUN (all philosophers):');
+    expect(seen['Pythagoras']![1]).toContain('- Aristotle: check the parser edge case');
+    expect(seen['Aristotle']![1]).toContain('- Aristotle: check the parser edge case');
+  });
+
   it('reviewTurn awaits the live check before returning its guidance', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

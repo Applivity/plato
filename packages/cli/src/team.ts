@@ -7,6 +7,7 @@ import {
   EVIDENCE_MAX_COMMANDS,
   ObserverAgent,
   TeamConfigError,
+  addGuidanceHistory,
   changeEvidence,
   colorHex,
   commandOutputEvidence,
@@ -25,6 +26,7 @@ import {
   type DigestEntry,
   type ModelPrice,
   type ObserverEvidence,
+  type ObserverGuidanceEntry,
   type RunController,
   type WorkspaceDiff,
 } from '@applivity/plato-core';
@@ -109,6 +111,8 @@ export interface ObserverHandle {
   ref: string;
   hex: string;
   agent: ObserverAgent;
+  /** Observer hardening D: the run's guidance, from every philosopher, shared by reference. */
+  guidanceHistory: ObserverGuidanceEntry[];
 }
 
 export interface ObserverSkip {
@@ -135,6 +139,9 @@ export async function createObservers(
 ): Promise<{ handles: ObserverHandle[]; skipped: ObserverSkip[] }> {
   const handles: ObserverHandle[] = [];
   const skipped: ObserverSkip[] = [];
+  // Observer hardening D: one list per run. Every philosopher's agent reads the
+  // same array, so each digest shows the guidance sent by all philosophers.
+  const guidanceHistory: ObserverGuidanceEntry[] = [];
 
   for (const spec of specs) {
     const parts = splitModelRef(spec.ref);
@@ -179,10 +186,12 @@ export async function createObservers(
       name: spec.name,
       ref: spec.ref,
       hex: spec.hex,
+      guidanceHistory,
       agent: new ObserverAgent(provider, {
         model: spec.ref,
         role: spec.role,
         ...(options.recap === undefined ? {} : { recap: options.recap }),
+        guidanceHistory,
         ...(price === undefined ? {} : { price }),
         guidance: spec.guidance,
         pause: spec.pause,
@@ -418,6 +427,9 @@ export function watchObservers(
 
             if (action.action === 'guidance') {
               options.controller.sendGuidance(action.message);
+              // Observer hardening D: every philosopher's next digest shows this
+              // guidance, with its author, not only the one who sent it.
+              addGuidanceHistory(handle.guidanceHistory, handle.name, action.message);
               // D49hh: the next check sees what this one already asked, so a
               // resolved point is not repeated turn after turn.
               digest.push(guidanceDigestNote(action.message));
