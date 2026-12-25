@@ -5,7 +5,12 @@
  * are injected, so everything here is unit-testable without network.
  */
 import type { ChatProvider, TurnResponse } from '../providers/types.js';
-import { formatCompletionFlags, type CompletionFlag } from './completion-check.js';
+import type { ToolPhase } from './bus.js';
+import {
+  formatCompletionFlags,
+  type CompletionFlag,
+  type StashEvidence,
+} from './completion-check.js';
 import { estimateCost, type ModelPrice } from './cost.js';
 
 export type ObserverAction =
@@ -50,6 +55,25 @@ export interface DigestEntry {
 }
 
 /**
+ * Change C2 (D49hs): whether a shown output or failure came after the worker's
+ * last source edit. `'stale'` means it came from before the last edit and is
+ * not a current result or failure. Omit it when the relation is unknown.
+ */
+export type EditRelationState = 'current' | 'stale';
+
+/** Change C2/C3 (D49hs): the one wording for state labels in the digest. */
+export const EDIT_RELATION_CURRENT = 'after your last edit (current tree)';
+export const EDIT_RELATION_STALE = 'STALE: from before your last edit';
+export const STASH_ACTIVE_LABEL = 'TREE WITHOUT YOUR CHANGE';
+
+/** Change C3 (D49hs): one recent shell command and whether it ran under a stash. */
+export interface RecentCommand {
+  command: string;
+  /** True when a `git stash` was active while this command ran. */
+  stashActive?: boolean;
+}
+
+/**
  * D49hg/D49hh: bounded evidence from the run's own tool calls and working
  * tree, sent to the philosopher with the digest. A philosopher never reads the
  * workspace itself; code and command output are therefore attached per check
@@ -73,14 +97,23 @@ export interface ObserverEvidence {
   /**
    * D49hj: the last few foreground shell commands (full bounded text), so a
    * compound patch-and-check command older than the latest evidence is still
-   * visible to the observer. Never written to the run record.
+   * visible to the observer. Never written to the run record. Change C3: an
+   * item may carry `stashActive` when it ran while a git stash was active.
    */
-  recentCommands?: string[];
+  recentCommands?: Array<string | RecentCommand>;
   /**
    * Change B (D49hs): deterministic completion-check flags computed at the
    * final answer. Shown in the FINAL ANSWER REVIEW digest when non-empty.
    */
   completionFlags?: CompletionFlag[];
+  /** Change C2 (D49hs): relation of the shown failure to the last source edit. */
+  failureState?: EditRelationState;
+  /** Change C2 (D49hs): relation of the shown output to the last source edit. */
+  outputState?: EditRelationState;
+  /** Change C3 (D49hs): the shown failure ran while a git stash was active. */
+  failureStashActive?: boolean;
+  /** Change C3 (D49hs): the shown output ran while a git stash was active. */
+  outputStashActive?: boolean;
 }
 
 export interface ObserverEvidenceStats {
@@ -129,18 +162,105 @@ function clipMiddle(text: string, max: number): string {
   return `${text.slice(0, head)}…${text.slice(-tail)}`;
 }
 
+/** Change C1 (D49hs): longest path shown in a digest tool line. */
+export const DIGEST_PATH_MAX_CHARS = 200;
+
+/**
+ * Change C1 (D49hs): a shell command as shown in the digest. Collapses
+ * whitespace; when it must be cut, keeps the head and tail and says so with a
+ * visible marker — a cut line must never read as the whole command.
+ */
+export function clipCommandLine(
+  command: string,
+  max: number = EVIDENCE_COMMAND_MAX_CHARS,
+): string {
+  const one = command.replace(/\s+/g, ' ').trim();
+  if (one.length <= max) return one;
+  const marker = `[INCOMPLETE COMMAND — cut at ${max} characters]`;
+  const room = Math.max(2, max - marker.length - 4);
+  const head = Math.ceil(room * 0.6);
+  const tail = room - head;
+  return `${one.slice(0, head)}… ${marker} …${one.slice(-tail)}`;
+}
+
+/** Change C1 (D49hs): a path as shown in the digest, cut with a visible marker. */
+export function clipPathLine(path: string, max: number = DIGEST_PATH_MAX_CHARS): string {
+  const one = path.trim();
+  if (one.length <= max) return one;
+  const marker = `[INCOMPLETE PATH — cut at ${max} characters]`;
+  const room = Math.max(2, max - marker.length - 4);
+  const head = Math.ceil(room * 0.6);
+  const tail = room - head;
+  return `${one.slice(0, head)}… ${marker} …${one.slice(-tail)}`;
+}
+
+/**
+ * Change C1 (D49hs): the `[tool]` digest entry text, shared by CLI and VS Code.
+ * Hosts replace their own arg hint (which cut commands at 120 characters with
+ * no marker) with this so both surfaces show the same line.
+ */
+export function toolDigestLine(
+  tool: string,
+  args: unknown,
+  phase: ToolPhase,
+  ok?: boolean,
+): string {
+  let hint = '';
+  if (typeof args === 'object' && args !== null) {
+    const a = args as Record<string, unknown>;
+    if (typeof a['path'] === 'string') {
+      hint = ` ${clipPathLine(a['path'])}`;
+    } else if (typeof a['command'] === 'string') {
+      hint = ` ${clipCommandLine(a['command'])}`;
+    }
+  }
+  return `${tool}${hint} ${phase}${ok === false ? ' (error)' : ''}`;
+}
+
 function evidenceTarget(args: unknown): string {
   if (typeof args !== 'object' || args === null) {
     return '';
   }
   const a = args as Record<string, unknown>;
   if (typeof a['path'] === 'string') {
-    return a['path'].slice(0, 120);
+    return clipPathLine(a['path']);
   }
   if (typeof a['command'] === 'string') {
-    return clipMiddle(a['command'].trim(), EVIDENCE_COMMAND_MAX_CHARS);
+    return clipCommandLine(a['command']);
   }
   return '';
+}
+
+function recentCommandOf(item: string | RecentCommand): {
+  command: string;
+  stashActive: boolean;
+} {
+  return typeof item === 'string'
+    ? { command: item, stashActive: false }
+    : { command: item.command, stashActive: item.stashActive === true };
+}
+
+/** Change C2/C3 (D49hs): heading for the failure or output block. */
+function evidenceHeading(
+  kind: 'failure' | 'output',
+  state: EditRelationState | undefined,
+  stashActive: boolean | undefined,
+): string {
+  const base = kind === 'failure' ? 'LAST FAILED TOOL OUTPUT' : 'LAST COMMAND OUTPUT';
+  const tail = ' (truncated):';
+  if (stashActive === true) {
+    const staleText = state === 'stale' ? `; ${EDIT_RELATION_STALE}` : '';
+    return `${base} — ${STASH_ACTIVE_LABEL}: this command ran while git stash was active${staleText}${tail}`;
+  }
+  if (state === 'stale') {
+    return kind === 'failure'
+      ? `${base} — ${EDIT_RELATION_STALE}; not a current failure${tail}`
+      : `${base} — ${EDIT_RELATION_STALE}; not a current result${tail}`;
+  }
+  if (state === 'current') {
+    return `${base} — ${EDIT_RELATION_CURRENT}${tail}`;
+  }
+  return `${base}${tail}`;
 }
 
 export type CommandContextKind = 'stash' | 'other' | 'both';
@@ -171,6 +291,54 @@ export function commandContextNote(command: string): string | null {
     `NOTE: this command uses ${which}; its output may come from a stashed, ` +
     'saved, or different tree state, not the current working tree.'
   );
+}
+
+const STASH_COMMAND = /\bgit\s+(?:-[^\s]+\s+)*stash(?:\s+([^\s;|&]+))?/gi;
+const STASH_IGNORED = new Set(['list', 'show', 'drop', 'clear', 'create', 'store']);
+
+/**
+ * Change C3 (D49hs): tracks whether a `git stash` is active while the run's
+ * shell commands execute. Hosts read `active` before a foreground shell command
+ * and call `note(command)` after it.
+ */
+export class StashTracker {
+  private stashActive = false;
+  private used = false;
+
+  /** True while a git stash holds the worker's change. */
+  get active(): boolean {
+    return this.stashActive;
+  }
+
+  /** True once any `git stash push/save` was seen in this run. */
+  get usedDuringRun(): boolean {
+    return this.used;
+  }
+
+  note(command: string): void {
+    STASH_COMMAND.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = STASH_COMMAND.exec(command)) !== null) {
+      const word = (match[1] ?? '').toLowerCase();
+      if (word === 'pop' || word === 'apply') {
+        this.stashActive = false;
+        continue;
+      }
+      if (STASH_IGNORED.has(word)) continue;
+      // `git stash`, `git stash push`, `git stash save`, or a stash option.
+      this.stashActive = true;
+      this.used = true;
+    }
+  }
+
+  /** B2 evidence from this tracker plus the end-of-run facts. */
+  snapshot(listCount?: number, workingTreeEmpty?: boolean): StashEvidence {
+    return {
+      usedDuringRun: this.used,
+      ...(listCount === undefined ? {} : { listCount }),
+      ...(workingTreeEmpty === undefined ? {} : { workingTreeEmpty }),
+    };
+  }
 }
 
 function shellCommandNote(tool: string, args: unknown): string | null {
@@ -512,8 +680,8 @@ export function evidenceStats(
   // `diff` is '' for a clean tree, which still has no diff characters sent.
   const output = evidence.output?.trim() ?? '';
   const commands = (evidence.recentCommands ?? [])
-    .map((c) => c.trim())
-    .filter((c) => c.length > 0);
+    .map(recentCommandOf)
+    .filter((c) => c.command.trim().length > 0);
   if (
     changes.length === 0 &&
     failure.length === 0 &&
@@ -523,7 +691,7 @@ export function evidenceStats(
   ) {
     return undefined;
   }
-  const shownCommands = commands.map((c) => clipMiddle(c, EVIDENCE_COMMAND_MAX_CHARS));
+  const shownCommands = commands.map((c) => clipCommandLine(c.command));
   const chars =
     changes.reduce((sum, c) => sum + c.length, 0) +
     failure.length +
@@ -531,7 +699,7 @@ export function evidenceStats(
     output.length +
     shownCommands.reduce((sum, c) => sum + c.length, 0);
   const kinds = commands
-    .map(commandContextKind)
+    .map((c) => commandContextKind(c.command))
     .filter((k): k is CommandContextKind => k !== null);
   const commandContext: CommandContextKind | undefined =
     kinds.length === 0
@@ -547,7 +715,9 @@ export function evidenceStats(
     chars,
     ...(shownCommands.length === 0 ? {} : { commands: shownCommands.length }),
     ...(commandContext === undefined ? {} : { commandContext }),
-    ...(commands.some((c) => c.length > EVIDENCE_COMMAND_MAX_CHARS)
+    ...(commands.some(
+      (c) => c.command.replace(/\s+/g, ' ').trim().length > EVIDENCE_COMMAND_MAX_CHARS,
+    )
       ? { commandTruncated: true }
       : {}),
   };
@@ -615,6 +785,9 @@ const SYSTEM =
   'Trust the actual working-tree diff and command output when they are shown ' +
   'over a summary of them. A command-output NOTE that says the output may ' +
   'come from a stashed, saved, or different tree state means that output is ' +
+  'not evidence about the current working tree. An output labelled "STALE: ' +
+  'from before your last edit" is not a current result or failure. An output ' +
+  'labelled "TREE WITHOUT YOUR CHANGE" ran while git stash was active and is ' +
   'not evidence about the current working tree. The working-tree diff shows ' +
   'changes to tracked files made since this run started. If a ' +
   'YOUR PREVIOUS GUIDANCE line is in the ' +
@@ -750,24 +923,30 @@ export class ObserverAgent {
       }
     }
     const recent = (evidence?.recentCommands ?? [])
-      .map((c) => c.trim())
-      .filter((c) => c.length > 0);
+      .map(recentCommandOf)
+      .filter((c) => c.command.trim().length > 0);
     if (recent.length > 0) {
       lines.push('RECENT SHELL COMMANDS (most recent last, truncated):');
       for (let i = 0; i < recent.length; i++) {
-        const shown = clipMiddle(recent[i]!, EVIDENCE_COMMAND_MAX_CHARS);
-        const note = commandContextNote(recent[i]!);
-        lines.push(`${i + 1}. ${shown}${note === null ? '' : ` ${note}`}`);
+        const item = recent[i]!;
+        const shown = clipCommandLine(item.command);
+        const note = commandContextNote(item.command);
+        const stash = item.stashActive ? ` [${STASH_ACTIVE_LABEL}]` : '';
+        lines.push(`${i + 1}. ${shown}${stash}${note === null ? '' : ` ${note}`}`);
       }
     }
     const failure = evidence?.failure?.trim() ?? '';
     if (failure.length > 0) {
-      lines.push('LAST FAILED TOOL OUTPUT (truncated):');
+      lines.push(
+        evidenceHeading('failure', evidence?.failureState, evidence?.failureStashActive),
+      );
       lines.push(failure);
     }
     const output = evidence?.output?.trim() ?? '';
     if (output.length > 0) {
-      lines.push('LAST COMMAND OUTPUT (truncated):');
+      lines.push(
+        evidenceHeading('output', evidence?.outputState, evidence?.outputStashActive),
+      );
       lines.push(output);
     }
     const final = finalAnswer?.trim() ?? '';

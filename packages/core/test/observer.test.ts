@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DIGEST_PATH_MAX_CHARS,
+  EDIT_RELATION_CURRENT,
+  EDIT_RELATION_STALE,
   EVIDENCE_CHANGE_MAX_CHARS,
   EVIDENCE_COMMAND_MAX_CHARS,
   EVIDENCE_FAILURE_MAX_CHARS,
@@ -8,7 +11,12 @@ import {
   GUIDANCE_DIGEST_MAX_CHARS,
   ObserverAgent,
   RECAP_MAX_CHARS,
+  STASH_ACTIVE_LABEL,
+  StashTracker,
   changeEvidence,
+  clipCommandLine,
+  clipPathLine,
+  toolDigestLine,
   commandContextNote,
   commandOutputEvidence,
   evidenceStats,
@@ -953,5 +961,132 @@ describe('recent command history and guidance clipping (D49hj)', () => {
         .split(/\s+/)
         .every((word) => ['alpha', 'beta', 'gamma', 'delta'].includes(word)),
     ).toBe(true);
+  });
+});
+
+describe('digest state-tracking (change C)', () => {
+  it('C1 keeps a full command line and cuts a long one with a visible marker', () => {
+    const command = 'python -m pytest testing/tests/test_very_long_module_name.py -k test_something -x';
+    expect(command.length).toBeGreaterThan(80);
+    const line = toolDigestLine('shell', { command }, 'done', true);
+    expect(line).toBe(`shell ${command} done`);
+    expect(line).not.toContain('INCOMPLETE');
+
+    const long = `python -m pytest ${'dir/'.repeat(200)}test_all.py --maxfail=1`;
+    const cut = toolDigestLine('shell', { command: long }, 'done', true);
+    expect(cut).toContain('INCOMPLETE COMMAND');
+    expect(cut).toContain(`cut at ${EVIDENCE_COMMAND_MAX_CHARS} characters`);
+    expect(cut).toContain('--maxfail=1');
+    expect(clipCommandLine(long).length).toBeLessThanOrEqual(EVIDENCE_COMMAND_MAX_CHARS);
+
+    expect(toolDigestLine('apply_diff', { path: 'src/a.ts' }, 'requested')).toBe(
+      'apply_diff src/a.ts requested',
+    );
+    expect(toolDigestLine('shell', { command: 'pytest' }, 'done', false)).toBe(
+      'shell pytest done (error)',
+    );
+    const longPath = `src/${'deep/'.repeat(80)}file.ts`;
+    const pathLine = toolDigestLine('write_file', { path: longPath }, 'done', true);
+    expect(pathLine).toContain('INCOMPLETE PATH');
+    expect(clipPathLine(longPath).length).toBeLessThanOrEqual(DIGEST_PATH_MAX_CHARS);
+  });
+
+  it('C2 labels a failure and an output as current or stale, and leaves the heading plain when unknown', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const current = o.digest('t', [], {
+      changes: [],
+      failure: 'shell pytest failed:\nFAILED test_a',
+      output: 'shell pytest succeeded:\n5 passed',
+      failureState: 'current',
+      outputState: 'current',
+    });
+    expect(current).toContain(`LAST FAILED TOOL OUTPUT — ${EDIT_RELATION_CURRENT} (truncated):`);
+    expect(current).toContain(`LAST COMMAND OUTPUT — ${EDIT_RELATION_CURRENT} (truncated):`);
+    expect(current).not.toContain('STALE');
+
+    const stale = o.digest('t', [], {
+      changes: [],
+      failure: 'shell pytest failed:\nFAILED test_a',
+      output: 'shell pytest succeeded:\n5 passed',
+      failureState: 'stale',
+      outputState: 'stale',
+    });
+    expect(stale).toContain(
+      `LAST FAILED TOOL OUTPUT — ${EDIT_RELATION_STALE}; not a current failure (truncated):`,
+    );
+    expect(stale).toContain(
+      `LAST COMMAND OUTPUT — ${EDIT_RELATION_STALE}; not a current result (truncated):`,
+    );
+
+    const unknown = o.digest('t', [], {
+      changes: [],
+      failure: 'shell pytest failed:\nFAILED test_a',
+      output: 'shell pytest succeeded:\n5 passed',
+    });
+    expect(unknown).toContain('LAST FAILED TOOL OUTPUT (truncated):');
+    expect(unknown).toContain('LAST COMMAND OUTPUT (truncated):');
+  });
+
+  it('C3 labels commands and outputs produced while a git stash was active', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: [],
+      recentCommands: [
+        'git stash push -q',
+        { command: 'python -m pytest tests/test_a.py', stashActive: true },
+      ],
+      output: 'shell python -m pytest tests/test_a.py succeeded:\n2 passed',
+      outputState: 'current',
+      outputStashActive: true,
+      failure: 'shell python -m pytest tests/test_b.py failed:\nFAILED test_b',
+      failureState: 'stale',
+      failureStashActive: true,
+    });
+    expect(d).toContain(
+      `2. python -m pytest tests/test_a.py [${STASH_ACTIVE_LABEL}]`,
+    );
+    expect(d).toContain(
+      `LAST COMMAND OUTPUT — ${STASH_ACTIVE_LABEL}: this command ran while git stash was active (truncated):`,
+    );
+    expect(d).toContain(
+      `LAST FAILED TOOL OUTPUT — ${STASH_ACTIVE_LABEL}: this command ran while git stash was active; ${EDIT_RELATION_STALE} (truncated):`,
+    );
+    // A plain string command carries no stash label.
+    const plain = o.digest('t', [], { changes: [], recentCommands: ['pytest -q'] });
+    expect(plain).toContain('1. pytest -q');
+    expect(plain).not.toContain(STASH_ACTIVE_LABEL);
+  });
+
+  it('tracks stash push, pop and read-only stash commands in order', () => {
+    const t = new StashTracker();
+    expect(t.active).toBe(false);
+    expect(t.usedDuringRun).toBe(false);
+    t.note('git stash list');
+    t.note('git stash show');
+    expect(t.active).toBe(false);
+    expect(t.usedDuringRun).toBe(false);
+
+    t.note('git stash push -q -- a.py');
+    expect(t.active).toBe(true);
+    expect(t.usedDuringRun).toBe(true);
+    t.note('python -m pytest tests/test_a.py');
+    expect(t.active).toBe(true);
+    t.note('git stash pop -q');
+    expect(t.active).toBe(false);
+    expect(t.usedDuringRun).toBe(true);
+    expect(t.snapshot(0, false)).toEqual({
+      usedDuringRun: true,
+      listCount: 0,
+      workingTreeEmpty: false,
+    });
+
+    const bare = new StashTracker();
+    bare.note('git stash -u');
+    expect(bare.active).toBe(true);
+    const chained = new StashTracker();
+    chained.note('git stash push -q; pytest -q; git stash apply -q');
+    expect(chained.usedDuringRun).toBe(true);
+    expect(chained.active).toBe(false);
+    expect(chained.snapshot()).toEqual({ usedDuringRun: true });
   });
 });
