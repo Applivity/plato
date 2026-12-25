@@ -6,6 +6,7 @@ import {
   EVIDENCE_MAX_CHANGES,
   EVIDENCE_MAX_COMMANDS,
   ObserverAgent,
+  StashTracker,
   TeamConfigError,
   addGuidanceHistory,
   changeEvidence,
@@ -21,6 +22,7 @@ import {
   loadDuoConfig,
   loadTeamConfig,
   splitModelRef,
+  toolDigestLine,
   type AgentBus,
   type ChatProvider,
   type DigestEntry,
@@ -252,20 +254,6 @@ export interface WatchObserverOptions {
   workspaceDiff?: () => Promise<WorkspaceDiff | undefined>;
 }
 
-/** A short hint about which file, command, or pattern a tool call touched. */
-function argHint(args: Record<string, unknown>): string {
-  if (typeof args['path'] === 'string') {
-    return ` ${args['path'].slice(0, 120)}`;
-  }
-  if (typeof args['command'] === 'string') {
-    return ` ${args['command'].slice(0, 120)}`;
-  }
-  if (typeof args['pattern'] === 'string') {
-    return ` /${args['pattern'].slice(0, 80)}/`;
-  }
-  return '';
-}
-
 /**
  * Subscribes every observer to the run's bus. A decision is taken at the start
  * of a turn after the first, one observer at a time. Each philosopher is
@@ -320,16 +308,28 @@ export function watchObservers(
 
   for (const handle of handles) {
     const digest: DigestEntry[] = [];
+    // Observer hardening C3: the tree state for each foreground shell command.
+    const stash = new StashTracker();
     const evidence: {
       changes: string[];
-      commands: string[];
+      commands: Array<{ command: string; stashActive?: boolean }>;
       failure?: string;
       failureCommand?: string;
+      failureSeq?: number;
+      failureStashActive?: boolean;
       output?: string;
+      outputSeq?: number;
+      outputStashActive?: boolean;
     } = {
       changes: [],
       commands: [],
     };
+    // Observer hardening C2: the order of the last edit and of the shown
+    // output, to label each as current or stale. Unknown until an edit is
+    // seen, so no label is guessed. A counter, not a clock, so two events in
+    // the same millisecond keep their real order.
+    let eventSeq = 0;
+    let lastEditSeq: number | undefined;
     let errorNotified = false;
     let parseErrorNotified = false;
     let cutShortNotified = false;
@@ -348,15 +348,39 @@ export function watchObservers(
       const narrationSnapshot = handle.agent.narrationSnapshot();
       const snapshot: {
         changes: string[];
-        recentCommands: string[];
+        recentCommands: Array<{ command: string; stashActive?: boolean }>;
         failure?: string;
         output?: string;
+        failureState?: 'current' | 'stale';
+        outputState?: 'current' | 'stale';
+        failureStashActive?: boolean;
+        outputStashActive?: boolean;
       } = {
         changes: [...evidence.changes],
-        recentCommands: [...evidence.commands],
+        recentCommands: evidence.commands.map((c) => ({ ...c })),
         ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
         ...(evidence.output === undefined ? {} : { output: evidence.output }),
+        ...(evidence.failureStashActive === undefined
+          ? {}
+          : { failureStashActive: evidence.failureStashActive }),
+        ...(evidence.outputStashActive === undefined
+          ? {}
+          : { outputStashActive: evidence.outputStashActive }),
       };
+      if (
+        evidence.failure !== undefined &&
+        evidence.failureSeq !== undefined &&
+        lastEditSeq !== undefined
+      ) {
+        snapshot.failureState = evidence.failureSeq >= lastEditSeq ? 'current' : 'stale';
+      }
+      if (
+        evidence.output !== undefined &&
+        evidence.outputSeq !== undefined &&
+        lastEditSeq !== undefined
+      ) {
+        snapshot.outputState = evidence.outputSeq >= lastEditSeq ? 'current' : 'stale';
+      }
       evidence.changes = [];
       const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
         const assembled: ObserverEvidence = {
@@ -539,22 +563,34 @@ export function watchObservers(
           typeof event.args === 'object' && event.args !== null
             ? (event.args as Record<string, unknown>)
             : undefined;
+        // Observer hardening C1: the full command or path, cut only at Core's
+        // 600-char bound with a visible marker, never silently at 120 chars.
         digest.push({
           kind: 'tool',
-          text: `${event.tool}${args === undefined ? '' : argHint(args)} ${event.phase}${
-            event.ok === false ? ' (error)' : ''
-          }`,
+          text: toolDigestLine(event.tool, event.args, event.phase, event.ok),
         });
         if (event.phase === 'done') {
+          eventSeq += 1;
+          const seq = eventSeq;
+          const foregroundShell =
+            event.tool === 'shell' && args?.['run_in_background'] !== true;
+          // Observer hardening C3: the stash state the command ran under, read
+          // before its own stash command is noted.
+          const stashActive = stash.active;
           // D49hj: keep the last few foreground shell commands in full bounded
           // form for the live check; they are context, never recorded raw.
-          if (event.tool === 'shell' && args?.['run_in_background'] !== true) {
+          if (foregroundShell) {
             const command =
               typeof args?.['command'] === 'string' ? args['command'].trim() : '';
-            if (command.length > 0 && evidence.commands.at(-1) !== command) {
-              evidence.commands.push(command);
-              if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
-                evidence.commands.shift();
+            if (command.length > 0) {
+              stash.note(command);
+              if (evidence.commands.at(-1)?.command !== command) {
+                evidence.commands.push(
+                  stashActive ? { command, stashActive: true } : { command },
+                );
+                if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
+                  evidence.commands.shift();
+                }
               }
             }
           }
@@ -562,6 +598,7 @@ export function watchObservers(
             const change = changeEvidence(event.tool, event.args);
             if (change !== null) {
               evidence.changes.push(change);
+              lastEditSeq = seq;
               if (evidence.changes.length > EVIDENCE_MAX_CHANGES) {
                 evidence.changes.shift();
               }
@@ -570,18 +607,24 @@ export function watchObservers(
             // and later succeeds, the failure is resolved; a different command
             // succeeding leaves the earlier failure visible. A background
             // launch is not a result: its output arrives through bash_output.
-            if (event.tool === 'shell' && args?.['run_in_background'] !== true) {
+            if (foregroundShell) {
               const command = typeof args?.['command'] === 'string' ? args['command'] : undefined;
               if (command !== undefined && command === evidence.failureCommand) {
                 evidence.failure = undefined;
                 evidence.failureCommand = undefined;
+                evidence.failureSeq = undefined;
+                evidence.failureStashActive = undefined;
               }
               const out = commandOutputEvidence(event.tool, event.args, event.output);
               evidence.output = out ?? undefined;
+              evidence.outputSeq = out === null ? undefined : seq;
+              evidence.outputStashActive = out === null ? undefined : stashActive;
             } else if (event.tool === 'bash_output') {
               const out = commandOutputEvidence(event.tool, event.args, event.output);
               if (out !== null) {
                 evidence.output = out;
+                evidence.outputSeq = seq;
+                evidence.outputStashActive = stash.active;
               }
             }
           } else {
@@ -590,9 +633,13 @@ export function watchObservers(
               evidence.failure = failure;
               evidence.failureCommand =
                 typeof args?.['command'] === 'string' ? args['command'] : undefined;
+              evidence.failureSeq = seq;
+              evidence.failureStashActive = stashActive;
               // A newer shell failure supersedes an older success output.
               if (event.tool === 'shell') {
                 evidence.output = undefined;
+                evidence.outputSeq = undefined;
+                evidence.outputStashActive = undefined;
               }
             }
           }

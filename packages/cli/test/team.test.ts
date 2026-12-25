@@ -564,7 +564,9 @@ describe('philosopher context (D49hd)', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toContain('FILE CHANGES SINCE YOUR LAST CHECK (truncated):');
     expect(seen[0]).toContain('CODE_LINE = 1');
-    expect(seen[0]).toContain('LAST FAILED TOOL OUTPUT (truncated):');
+    expect(seen[0]).toContain(
+      'LAST FAILED TOOL OUTPUT — after your last edit (current tree) (truncated):',
+    );
     expect(seen[0]).toContain('FAILURE_LINE');
     expect(checks).toHaveLength(1);
     expect(checks[0]?.digest).not.toContain('CODE_LINE');
@@ -676,7 +678,9 @@ describe('philosopher context (D49hd)', () => {
     // A successful command supersedes the earlier failure.
     expect(seen[0]).not.toContain('OLD_FAILURE_LINE');
     expect(seen[0]).not.toContain('LAST FAILED TOOL OUTPUT');
-    expect(seen[0]).toContain('LAST COMMAND OUTPUT (truncated):');
+    expect(seen[0]).toContain(
+      'LAST COMMAND OUTPUT — after your last edit (current tree) (truncated):',
+    );
     expect(seen[0]).toContain('2 passed in 0.1s');
     expect(checks).toHaveLength(1);
     expect(checks[0]?.digest).not.toContain('WORKING TREE DIFF');
@@ -1387,5 +1391,140 @@ describe('completion gate (reviewFinal)', () => {
     expect(checks).toHaveLength(1);
     expect(checks[0]).not.toHaveProperty('final');
     expect(controller.drainGuidance()).toHaveLength(1);
+  });
+});
+
+describe('observer digest state labels (observer hardening C)', () => {
+  async function setupOne() {
+    const seen: string[] = [];
+    const provider: ChatProvider = {
+      id: 'openai',
+      async completeTurn(req) {
+        const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+        seen.push(block?.text ?? '');
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      { config: config(), env: { PLATO_KEY_STUB: 'sk-test' }, provider: () => provider },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    return { seen, bus, watchers };
+  }
+
+  it('shows the full long command in the tool line and marks a cut command visibly (C1)', async () => {
+    const { seen, bus, watchers } = await setupOne();
+    const long =
+      'python -m pytest tests/test_a.py -k "' + 'flag_'.repeat(24) + '" --maxfail=1';
+    const huge = `echo ${'x'.repeat(700)}`;
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: long },
+      output: 'PASS',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'shell',
+      phase: 'done',
+      ok: true,
+      args: { command: huge },
+      output: 'PASS',
+    });
+    await watchers.reviewTurn();
+    expect(seen[0]).toContain(`[tool] shell ${long} done`);
+    expect(seen[0]).toContain('[INCOMPLETE COMMAND — cut at 600 characters]');
+  });
+
+  it('labels output current after an edit and stale when an edit lands later (C2)', async () => {
+    const { seen, bus, watchers } = await setupOne();
+    const shell = (output: string) =>
+      bus.emit({
+        type: 'tool-event',
+        runId: 'r',
+        tool: 'shell',
+        phase: 'done',
+        ok: true,
+        args: { command: 'pytest -q' },
+        output,
+      });
+    shell('OLD_PASS');
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'write_file',
+      phase: 'done',
+      ok: true,
+      args: { path: 'src/a.ts', content: 'export const a = 1;\n' },
+    });
+    await watchers.reviewTurn();
+    expect(seen[0]).toContain(
+      'LAST COMMAND OUTPUT — STALE: from before your last edit; not a current result (truncated):',
+    );
+    shell('NEW_PASS');
+    await watchers.reviewTurn();
+    expect(seen[1]).toContain(
+      'LAST COMMAND OUTPUT — after your last edit (current tree) (truncated):',
+    );
+    expect(seen[1]).toContain('NEW_PASS');
+  });
+
+  it('labels a command and its output run under git stash as the tree without the change (C3)', async () => {
+    const { seen, bus, watchers } = await setupOne();
+    const shell = (command: string, output: string) =>
+      bus.emit({
+        type: 'tool-event',
+        runId: 'r',
+        tool: 'shell',
+        phase: 'done',
+        ok: true,
+        args: { command },
+        output,
+      });
+    shell('git stash push -q -- a.py', 'Saved working directory');
+    shell('pytest -q', 'STASHED_PASS');
+    await watchers.reviewTurn();
+    expect(seen[0]).toContain(
+      'LAST COMMAND OUTPUT — TREE WITHOUT YOUR CHANGE: this command ran while git stash was active (truncated):',
+    );
+    expect(seen[0]).toContain('2. pytest -q [TREE WITHOUT YOUR CHANGE]');
+    shell('git stash pop -q', 'Dropped refs/stash');
+    shell('pytest -q', 'REAL_PASS');
+    await watchers.reviewTurn();
+    expect(seen[1]).toContain('LAST COMMAND OUTPUT (truncated):');
+    expect(seen[1]).toContain('REAL_PASS');
   });
 });
