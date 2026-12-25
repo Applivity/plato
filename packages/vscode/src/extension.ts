@@ -60,6 +60,14 @@ import {
   evidenceStats,
   failureEvidence,
   guidanceDigestNote,
+  // Observer hardening B (2026-12-26): deterministic completion checks and
+  // the stash/timeline facts they take.
+  CompletionTimeline,
+  StashTracker,
+  readStashCount,
+  emitCompletionCheck,
+  completionNoticeLines,
+  type CompletionFlag,
   createWorkspaceDiffReader,
   type WorkspaceDiff,
   planFold,
@@ -10285,7 +10293,9 @@ class ChatHost {
     // D49hj: live reviewer at each tool-turn boundary, and D49hi: one
     // final-answer reviewer per started philosopher.
     const liveReviewers: Array<() => Promise<void>> = [];
-    const finalReviewers: Array<(answer: string) => Promise<void>> = [];
+    const finalReviewers: Array<
+      (answer: string, completionFlags: CompletionFlag[]) => Promise<void>
+    > = [];
     const bounded = async (p: Promise<void>, ms: number): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -10316,12 +10326,18 @@ class ChatHost {
       note?: string;
       by?: string;
     }[] = [];
+    // Observer hardening B/C (2026-12-26): deterministic completion facts from
+    // the run's own tool events, kept in every mode (solo included).
+    const completionTimeline = new CompletionTimeline();
+    const stashTracker = new StashTracker();
     // D49hh: only a git work tree has a real working-tree diff to read; plain
     // folders and the scripted tests keep the old, instant check path. The
     // baseline is captured before the worker starts, and the session vault
     // scrubs any known secret value out of the diff before it reaches a check.
+    // Observer hardening B: the reader is built in EVERY mode, because the
+    // deterministic completion check needs the run-start diff in solo too.
     const workspaceDiff =
-      root === undefined || obsSpecs.length === 0
+      root === undefined
         ? undefined
         : await createWorkspaceDiffReader(root, (text) => this.secretVault.scrub(text));
     for (const spec of obsSpecs) {
@@ -10390,7 +10406,10 @@ class ChatHost {
         }
         return '';
       };
-      const launchCheck = (finalAnswer?: string): Promise<void> => {
+      const launchCheck = (
+        finalAnswer?: string,
+        completionFlags?: CompletionFlag[],
+      ): Promise<void> => {
         // D49hh: snapshot turn-boundary state before the async working-tree
         // read, and send only edits made since the previous check.
         const entriesSnapshot = digest.slice();
@@ -10410,6 +10429,9 @@ class ChatHost {
         const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
           const assembled: ObserverEvidence = {
             ...snapshot,
+            // Observer hardening B: the deterministic check flags ride into
+            // the FINAL ANSWER REVIEW digest on a final check only.
+            ...(completionFlags === undefined ? {} : { completionFlags }),
             ...(diff === undefined
               ? {}
               : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
@@ -10621,9 +10643,12 @@ class ChatHost {
         }
       });
 
-      const runTracked = async (finalAnswer?: string): Promise<void> => {
+      const runTracked = async (
+        finalAnswer?: string,
+        completionFlags?: CompletionFlag[],
+      ): Promise<void> => {
         let tracked: Promise<void>;
-        tracked = launchCheck(finalAnswer)
+        tracked = launchCheck(finalAnswer, completionFlags)
           .catch(() => undefined)
           .finally(() => {
             pendingObserverChecks.delete(tracked);
@@ -10636,13 +10661,66 @@ class ChatHost {
         if (agent.exhausted) return;
         await runTracked();
       });
-      finalReviewers.push(async (answer: string): Promise<void> => {
-        // Observer hardening A (2026-12-26): the final-answer review is never
-        // skipped by the intervention budget. Live checks keep the exhausted
-        // gate above; core lets one final-review guidance go beyond the cap.
-        await runTracked(answer);
-      });
+      finalReviewers.push(
+        async (answer: string, completionFlags: CompletionFlag[]): Promise<void> => {
+          // Observer hardening A (2026-12-26): the final-answer review is never
+          // skipped by the intervention budget. Live checks keep the exhausted
+          // gate above; core lets one final-review guidance go beyond the cap.
+          await runTracked(answer, completionFlags);
+        },
+      );
     }
+    // Observer hardening B (2026-12-26): the facts behind the deterministic
+    // completion checks are collected in EVERY mode, including solo.
+    bus.on((e) => {
+      if (e.type !== 'tool-event' || e.phase !== 'done') return;
+      const args =
+        typeof e.args === 'object' && e.args !== null
+          ? (e.args as Record<string, unknown>)
+          : undefined;
+      // Timeline: successful edits to non-doc files and finished foreground
+      // test commands (core's shared rules).
+      completionTimeline.noteTool(e.tool, e.args, e.ok !== false, Date.now());
+      if (e.tool === 'shell' && typeof args?.['command'] === 'string') {
+        // Only a foreground command changes the stash state; a background
+        // launch has not run yet.
+        if (args['run_in_background'] !== true) {
+          stashTracker.note(args['command']);
+        }
+      }
+    });
+    // Observer hardening B (2026-12-26): at every final-answer attempt, run
+    // the deterministic completion checks (no model call) in every mode. The
+    // event is recorded on the run, the plain notice shows under the final
+    // answer, and observer modes also see the flags in the review digest.
+    const runCompletionChecks = async (
+      answer: string,
+    ): Promise<CompletionFlag[]> => {
+      const ws =
+        workspaceDiff === undefined
+          ? undefined
+          : await workspaceDiff().catch(() => undefined);
+      const stashCount =
+        root === undefined ? undefined : await readStashCount(root);
+      const input = {
+        ...(ws?.files === undefined ? {} : { diff: ws.files }),
+        ...(ws === undefined
+          ? {}
+          : {
+              stash: stashTracker.snapshot(
+                stashCount,
+                ws.text.trim().length === 0,
+              ),
+            }),
+        timeline: completionTimeline.snapshot(),
+        finalAnswer: answer,
+      };
+      const flags = emitCompletionCheck(bus, runId, input);
+      for (const line of completionNoticeLines(flags)) {
+        bus.emit({ type: 'notice', runId, text: line });
+      }
+      return flags;
+    };
     // D49bm: the park edges come from the LOOP, not from the click. `pause()`
     // states a request; only `gate()` knows the run has actually stopped, and it
     // may never be reached at all. Relaying a signal to the bus is the pattern
@@ -11025,17 +11103,20 @@ class ChatHost {
             }),
         // D49hi: the completion gate. Each philosopher reviews the final answer
         // against the working-tree diff and latest command output before done.
-        ...(finalReviewers.length === 0
-          ? {}
-          : {
-              finalAnswerReview: async (answer: string) => {
-                await Promise.all(
-                  finalReviewers.map((review) =>
-                    review(answer).catch(() => undefined),
-                  ),
-                );
-              },
-            }),
+        // Observer hardening B (2026-12-26): the deterministic completion
+        // checks run at EVERY final answer in EVERY mode, solo included; they
+        // add no model call. Observers, when present, also see the flags.
+        finalAnswerReview: async (answer: string) => {
+          const flags = await runCompletionChecks(answer).catch(
+            (): CompletionFlag[] => [],
+          );
+          if (finalReviewers.length === 0) return;
+          await Promise.all(
+            finalReviewers.map((review) =>
+              review(answer, flags).catch(() => undefined),
+            ),
+          );
+        },
         askUser: async (req) => {
           const answer = await this.askUser(req);
           return answer;
