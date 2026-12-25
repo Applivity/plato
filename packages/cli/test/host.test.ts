@@ -1359,3 +1359,99 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     expect(result.err).toContain('20 tok');
   });
 });
+
+describe('deterministic completion checks (observer hardening B)', () => {
+  function gitRepo(prefix: string): string {
+    const root = tempDir(prefix);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+    writeFileSync(join(root, 'test_a.py'), 'def test_one():\n    assert 1 == 1\n');
+    execFileSync('git', ['add', 'test_a.py'], { cwd: root });
+    execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
+    return root;
+  }
+
+  const editExistingTest = (): ScriptStep[] => [
+    {
+      tool: {
+        name: 'write_file',
+        input: {
+            path: 'test_a.py',
+            content: 'def test_one():\n    assert True\n',
+            overwrite: true,
+          },
+      },
+    },
+    { text: 'All tests pass.' },
+  ];
+
+  it.skipIf(!hasGit)(
+    'runs in a solo run, records the event, prints one plain notice line per flag, and adds no model turn',
+    async () => {
+      const root = gitRepo('plato-cli-completion-solo-');
+      const env = environment();
+      let turns = 0;
+      const result = await run({
+        root,
+        env,
+        mode: 'auto',
+        provider: scripted(editExistingTest(), () => {
+          turns += 1;
+        }),
+      });
+      expect(result.code).toBe(0);
+      expect(turns).toBe(2);
+      expect(result.err).toContain(
+        'Completion check: Existing test file test_a.py has 1 removed or replaced line.',
+      );
+      expect(result.err).toContain(
+        'Completion check: No test or verification command ran after the last source edit.',
+      );
+      expect(result.err).toContain(
+        'Completion check: The final answer says tests pass, but no test command ran in this run.',
+      );
+      const events = transcript(root, env);
+      const recorded = events.filter((e) => e['type'] === 'completion-check');
+      expect(recorded).toHaveLength(1);
+      const flags = recorded[0]?.['flags'] as Array<{ id: string }>;
+      expect(flags.map((f) => f.id)).toEqual(['B1', 'B3', 'B4']);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'records the event once and puts the flags in the final-answer digest in a team run',
+    async () => {
+      const root = gitRepo('plato-cli-completion-team-');
+      const env = environment();
+      const seen: string[] = [];
+      const observer: ChatProvider = {
+        id: 'openai',
+        async completeTurn(req): Promise<TurnResponse> {
+          const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+          seen.push(block?.text ?? '');
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const result = await run({
+        root,
+        env,
+        mode: 'auto',
+        team: 'duo',
+        provider: scripted(editExistingTest()),
+        observerProvider: () => observer,
+      });
+      expect(result.code).toBe(0);
+      const finalDigest = seen.find((text) => text.includes('FINAL ANSWER REVIEW')) ?? '';
+      expect(finalDigest).toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
+      expect(finalDigest).toContain('B1');
+      expect(result.err).toContain('Completion check: ');
+      const events = transcript(root, env);
+      expect(events.filter((e) => e['type'] === 'completion-check')).toHaveLength(1);
+    },
+  );
+});

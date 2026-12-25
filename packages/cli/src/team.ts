@@ -26,6 +26,7 @@ import {
   type AgentBus,
   type ChatProvider,
   type DigestEntry,
+  type CompletionFlag,
   type ModelPrice,
   type ObserverEvidence,
   type ObserverGuidanceEntry,
@@ -277,14 +278,16 @@ export function watchObservers(
    * D49hi: the completion gate. Runs each philosopher's final check with the
    * coder's final answer, bounded so a slow observer never hangs the run.
    */
-  reviewFinal(answer: string): Promise<void>;
+  reviewFinal(answer: string, completionFlags?: CompletionFlag[]): Promise<void>;
 } {
   // One stop notice for the run, however many observers ask to pause.
   let pauseStopNotified = false;
   // Checks still in flight; the host settles these before closing the record.
   const pending = new Set<Promise<void>>();
   const liveReviewers: Array<() => Promise<void>> = [];
-  const finalReviewers: Array<(answer: string) => Promise<void>> = [];
+  const finalReviewers: Array<
+    (answer: string, completionFlags?: CompletionFlag[]) => Promise<void>
+  > = [];
   // D49he: the run id for observer-check records, known once the loop starts.
   let currentRunId = '';
   options.bus.on((event) => {
@@ -335,7 +338,10 @@ export function watchObservers(
     let cutShortNotified = false;
     hooks.event({ type: 'watching', name: handle.name, ref: handle.ref, hex: handle.hex });
 
-    const launchCheck = (finalAnswer?: string): Promise<void> => {
+    const launchCheck = (
+      finalAnswer?: string,
+      completionFlags: CompletionFlag[] = [],
+    ): Promise<void> => {
       hooks.event({
         type: 'state',
         name: handle.name,
@@ -382,18 +388,27 @@ export function watchObservers(
         snapshot.outputState = evidence.outputSeq >= lastEditSeq ? 'current' : 'stale';
       }
       evidence.changes = [];
-      const observeWith = (diff: WorkspaceDiff | undefined): Promise<void> => {
+      const observeWith = (
+        diff: WorkspaceDiff | undefined,
+        completionFlags: CompletionFlag[],
+      ): Promise<void> => {
         const assembled: ObserverEvidence = {
           ...snapshot,
           ...(diff === undefined
             ? {}
             : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+          ...(completionFlags.length === 0 ? {} : { completionFlags }),
         };
         const stats = evidenceStats(assembled);
         // A clean working tree has no counts; still pass it so the check is
         // told the tracked tree is clean instead of silently seeing nothing.
+        // The final check also passes the completion-check flags on their own.
         const sentEvidence =
-          assembled.diff === undefined && stats === undefined ? undefined : assembled;
+          assembled.diff === undefined &&
+          stats === undefined &&
+          completionFlags.length === 0
+            ? undefined
+            : assembled;
         const recordDigest = handle.agent.digest(
           options.task,
           entriesSnapshot,
@@ -532,15 +547,18 @@ export function watchObservers(
           });
       };
       return options.workspaceDiff === undefined
-        ? observeWith(undefined)
+        ? observeWith(undefined, completionFlags)
         : options.workspaceDiff()
             .catch(() => undefined)
-            .then((diff) => observeWith(diff));
+            .then((diff) => observeWith(diff, completionFlags));
     };
 
-    const runTracked = async (finalAnswer?: string): Promise<void> => {
+    const runTracked = async (
+      finalAnswer?: string,
+      completionFlags: CompletionFlag[] = [],
+    ): Promise<void> => {
       let tracked: Promise<void>;
-      tracked = launchCheck(finalAnswer)
+      tracked = launchCheck(finalAnswer, completionFlags)
         .catch(() => undefined)
         .finally(() => {
           pending.delete(tracked);
@@ -665,8 +683,8 @@ export function watchObservers(
     });
     // A spent budget never skips the final-answer review: core allows the one
     // review and at most one guidance beyond the cap (observer hardening A).
-    finalReviewers.push(async (answer: string) => {
-      await runTracked(answer);
+    finalReviewers.push(async (answer: string, completionFlags?: CompletionFlag[]) => {
+      await runTracked(answer, completionFlags ?? []);
     });
   }
 
@@ -689,9 +707,9 @@ export function watchObservers(
         liveReviewers.map((review) => review().catch(() => undefined)),
       );
     },
-    async reviewFinal(answer: string): Promise<void> {
+    async reviewFinal(answer: string, completionFlags?: CompletionFlag[]): Promise<void> {
       await Promise.all(
-        finalReviewers.map((review) => review(answer).catch(() => undefined)),
+        finalReviewers.map((review) => review(answer, completionFlags).catch(() => undefined)),
       );
     },
   };

@@ -1,11 +1,16 @@
 import { join, resolve } from 'node:path';
 import {
   AgentBus,
+  CompletionTimeline,
   MAX_MESSAGE_ATTACH_BYTES,
   RunController,
+  StashTracker,
   TranscriptWriter,
   approvalHeading,
+  completionNoticeLines,
   createProvider,
+  emitCompletionCheck,
+  readStashCount,
   createVault,
   modelSupportsReasoning,
   outsidePathCard,
@@ -21,6 +26,8 @@ import {
   type ApprovalRequest,
   type CanonicalMessage,
   type ChatProvider,
+  type CompletionCheckInput,
+  type CompletionFlag,
   type LoopResult,
   type Mode,
   type OutsidePathCard,
@@ -582,10 +589,47 @@ export async function executeTask(
   // pre-existing uncommitted work is not attributed to the run. A plain
   // folder has no diff to read and keeps the instant check path. Captured
   // before the worker runs so the first turn's edits are in the diff.
-  const workspaceDiff =
-    handles.length === 0
-      ? undefined
-      : await createWorkspaceDiffReader(options.root, (text) => vault.scrub(text));
+  // Observer hardening B: solo runs read the same baseline for the completion
+  // checks, so the reader is created in every mode.
+  const workspaceDiff = await createWorkspaceDiffReader(options.root, (text) =>
+    vault.scrub(text),
+  );
+  // Observer hardening B: the deterministic completion checks. The timeline
+  // and stash facts follow every finished tool call, in every mode.
+  const completionTimeline = new CompletionTimeline();
+  const completionStash = new StashTracker();
+  bus.on((event) => {
+    if (event.type !== 'tool-event' || event.phase !== 'done') return;
+    completionTimeline.noteTool(event.tool, event.args, event.ok !== false);
+    if (event.tool === 'shell') {
+      const args =
+        typeof event.args === 'object' && event.args !== null
+          ? (event.args as Record<string, unknown>)
+          : undefined;
+      if (
+        args?.['run_in_background'] !== true &&
+        typeof args?.['command'] === 'string'
+      ) {
+        completionStash.note(args['command']);
+      }
+    }
+  });
+  // Runs at every final-answer attempt: computes B1–B4, records the
+  // `completion-check` event, and shows one plain notice line per flag.
+  const completionChecksAt = async (answer: string): Promise<CompletionFlag[]> => {
+    const ws = await workspaceDiff?.();
+    const listCount = ws === undefined ? undefined : await readStashCount(options.root);
+    const workingTreeEmpty = ws === undefined ? undefined : ws.text.trim() === '';
+    const input: CompletionCheckInput = {
+      ...(ws?.files === undefined ? {} : { diff: ws.files }),
+      stash: completionStash.snapshot(listCount, workingTreeEmpty),
+      timeline: completionTimeline.snapshot(),
+      finalAnswer: answer,
+    };
+    const flags = emitCompletionCheck(bus, currentRunId, input);
+    for (const line of completionNoticeLines(flags)) sink.notice(line);
+    return flags;
+  };
   const watchers = watchObservers(
     handles,
     {
@@ -725,9 +769,12 @@ export async function executeTask(
         : { turnReview: (_completedTurn: number) => watchers.reviewTurn() }),
       // D49hi: the completion gate. Each philosopher reviews the final answer
       // against the working-tree diff and latest command output before done.
-      ...(handles.length === 0
-        ? {}
-        : { finalAnswerReview: (answer: string) => watchers.reviewFinal(answer) }),
+      // Observer hardening B: the deterministic checks run on every final
+      // answer in every mode; solo shows the flags and adds no model turn.
+      finalAnswerReview: async (answer: string) => {
+        const flags = await completionChecksAt(answer);
+        if (handles.length > 0) await watchers.reviewFinal(answer, flags);
+      },
       onText: (text) => sink.textCommitted(text),
       onTextDelta: (textSoFar) => sink.textDelta(textSoFar),
       onToolEvent: (event) => sink.tool(event),
