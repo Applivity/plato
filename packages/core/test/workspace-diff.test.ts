@@ -42,7 +42,7 @@ describe('readWorkspaceDiff (D49hh)', () => {
     git(dir, 'add', 'a.py');
     git(dir, 'commit', '-qm', 'init');
 
-    expect(await readWorkspaceDiff(dir)).toEqual({ text: '', truncated: false });
+    expect(await readWorkspaceDiff(dir)).toEqual({ text: '', truncated: false, files: [] });
 
     // An edit made through the shell (not an edit tool) still shows up.
     writeFileSync(join(dir, 'a.py'), 'value = 2\n');
@@ -93,7 +93,7 @@ describe('readWorkspaceDiff (D49hh)', () => {
     const reader = await createWorkspaceDiffReader(dir);
     expect(reader).toBeDefined();
     // Nothing changed by the run yet: no tracked diff and no new untracked.
-    expect(await reader!()).toEqual({ text: '', truncated: false });
+    expect(await reader!()).toEqual({ text: '', truncated: false, files: [] });
 
     // The worker changes the same file through the shell and creates a new file.
     writeFileSync(join(dir, 'a.py'), 'worker\n');

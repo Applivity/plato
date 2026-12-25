@@ -3,6 +3,7 @@
  * Synchronous in-process pub-sub; listeners are isolated — a throwing
  * listener never breaks the run. The loop is the single emitter.
  */
+import type { CompletionFlag } from './completion-check.js';
 import type { Mode } from './modes.js';
 
 /**
@@ -283,6 +284,17 @@ export type AgentEvent =
         commandContext?: 'stash' | 'other' | 'both';
         commandTruncated?: boolean;
       };
+    }
+  /**
+   * Change B (D49hs): the deterministic completion checks run at a final
+   * answer. One event per final-answer attempt; `flags: []` means the checks
+   * ran and none fired. The last `completion-check` before the run ends is the
+   * run's effective result. Recorded in every mode, solo included.
+   */
+  | {
+      type: 'completion-check';
+      runId: string;
+      flags: CompletionFlag[];
     }
   | {
       type: 'run-completed';

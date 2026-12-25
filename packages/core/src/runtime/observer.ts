@@ -5,6 +5,7 @@
  * are injected, so everything here is unit-testable without network.
  */
 import type { ChatProvider, TurnResponse } from '../providers/types.js';
+import { formatCompletionFlags, type CompletionFlag } from './completion-check.js';
 import { estimateCost, type ModelPrice } from './cost.js';
 
 export type ObserverAction =
@@ -75,6 +76,11 @@ export interface ObserverEvidence {
    * visible to the observer. Never written to the run record.
    */
   recentCommands?: string[];
+  /**
+   * Change B (D49hs): deterministic completion-check flags computed at the
+   * final answer. Shown in the FINAL ANSWER REVIEW digest when non-empty.
+   */
+  completionFlags?: CompletionFlag[];
 }
 
 export interface ObserverEvidenceStats {
@@ -771,6 +777,10 @@ export class ObserverAgent {
           'will finish unless you object (truncated):',
       );
       lines.push(clipMiddle(final, EVIDENCE_FINAL_ANSWER_MAX_CHARS));
+      const flagBlock = formatCompletionFlags(evidence?.completionFlags ?? []);
+      if (flagBlock !== null) {
+        lines.push(flagBlock);
+      }
     }
     // The coder's recent narration is the strongest steering signal: it says
     // what the coder believes it is doing. Keep the tail (most recent), not

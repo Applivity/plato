@@ -2,12 +2,22 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isSecretPath } from '../security/secrets.js';
+import {
+  changedFilesFromDiff,
+  type CompletionDiffFile,
+} from './completion-check.js';
 import { EVIDENCE_DIFF_MAX_CHARS } from './observer.js';
 
 /** D49hh: bounded working-tree diff text and whether it was cut short. */
 export interface WorkspaceDiff {
   text: string;
   truncated: boolean;
+  /**
+   * Change B (D49hs): per-file change facts from the FULL unclipped diff
+   * against the same run-start baseline, so a clipped digest never hides a
+   * changed test file. Present whenever git answered.
+   */
+  files?: CompletionDiffFile[];
 }
 
 export interface WorkspaceDiffOptions {
@@ -129,7 +139,9 @@ export async function readWorkspaceDiff(
   if (out === undefined) {
     return undefined;
   }
-  let text = filterProtectedFiles(out.trimEnd());
+  const tracked = filterProtectedFiles(out.trimEnd());
+  const files = changedFilesFromDiff(tracked);
+  let text = tracked;
   // `git diff` never shows new untracked files, and a file created through
   // the shell has no edit-tool excerpt either. Names alone tell the check
   // that something new exists; protected and baseline-untracked paths are
@@ -149,15 +161,27 @@ export async function readWorkspaceDiff(
   }
   text = text.trimEnd();
   if (text.length === 0) {
-    return { text: '', truncated: false };
+    return { text: '', truncated: false, files };
   }
   if (text.length <= EVIDENCE_DIFF_MAX_CHARS) {
-    return { text, truncated: false };
+    return { text, truncated: false, files };
   }
   return {
     text: `${text.slice(0, EVIDENCE_DIFF_MAX_CHARS - 1)}…`,
     truncated: true,
+    files,
   };
+}
+
+/**
+ * Change B (D49hs): entries in `git stash list` at the end of a run.
+ * Undefined when the folder is not a git work tree or git fails.
+ */
+export async function readStashCount(root: string): Promise<number | undefined> {
+  if (!isGitWorkTree(root)) return undefined;
+  const out = await runGit(root, ['stash', 'list'], 64 * 1024);
+  if (out === undefined) return undefined;
+  return out.split('\n').filter((line) => line.trim().length > 0).length;
 }
 
 /**

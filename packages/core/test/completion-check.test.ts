@@ -1,0 +1,433 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AgentBus } from '../src/runtime/bus.js';
+import type { AgentEvent } from '../src/runtime/bus.js';
+import {
+  CompletionTimeline,
+  changedFilesFromDiff,
+  claimsTestsPass,
+  completionChecks,
+  completionNoticeLines,
+  emitCompletionCheck,
+  formatCompletionFlags,
+  isSourceEditPath,
+  isTestCommand,
+  isTestFile,
+} from '../src/runtime/completion-check.js';
+import { ObserverAgent } from '../src/runtime/observer.js';
+import { TranscriptWriter } from '../src/runtime/transcript.js';
+import {
+  createWorkspaceDiffReader,
+  readStashCount,
+} from '../src/runtime/workspace-diff.js';
+
+const dirs: string[] = [];
+const hasGit = spawnSync('git', ['--version']).status === 0;
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+}
+
+function initRepo(dir: string): void {
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 'test@example.com');
+  git(dir, 'config', 'user.name', 'Test');
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('completion checks: file and command rules (change B)', () => {
+  it('recognises test files by directory and by name, without obvious false positives', () => {
+    for (const path of [
+      'tests/test_app.py',
+      'test/unit/helpers.js',
+      'src/__tests__/login.tsx',
+      'pkg/foo_test.go',
+      'spec/models/user_spec.rb',
+      'src/app.test.ts',
+      'src/app.spec.mjs',
+      'test_solver.py',
+      'conftest.py',
+      'src/FooTest.java',
+      'Tests/BarTests.cs',
+    ]) {
+      expect(isTestFile(path), path).toBe(true);
+    }
+    for (const path of [
+      'src/latest.ts',
+      'src/contest.py',
+      'pkg/attest.go',
+      'src/testing/helpers.ts',
+      'src/app.ts',
+      'src/test-notes.md',
+    ]) {
+      expect(isTestFile(path), path).toBe(false);
+    }
+  });
+
+  it('treats documentation as non-source for the edit timeline', () => {
+    expect(isSourceEditPath('src/app.ts')).toBe(true);
+    expect(isSourceEditPath('tests/test_app.py')).toBe(true);
+    expect(isSourceEditPath('README.md')).toBe(false);
+    expect(isSourceEditPath('docs/guide.txt')).toBe(false);
+    expect(isSourceEditPath('notes/CHANGES.rst')).toBe(false);
+  });
+
+  it('classifies test and verification commands the same way in every host', () => {
+    for (const command of [
+      'pytest',
+      'python -m pytest testing',
+      'python3 -m unittest discover',
+      'cd repo && pytest tests/test_x.py',
+      'npm test',
+      'pnpm test',
+      'pnpm --filter @plato/core test',
+      'npm run test:unit',
+      'yarn test',
+      'npx jest src',
+      'vitest run',
+      'go test ./...',
+      'cargo test',
+      'dotnet test',
+      'mvn -q test',
+      './gradlew test',
+      'make test',
+      'node --test test/',
+      'bundle exec rspec',
+      './scripts/test.sh',
+      'tox',
+    ]) {
+      expect(isTestCommand(command), command).toBe(true);
+    }
+    for (const command of [
+      'pip install pytest',
+      'ls tests',
+      'cat pytest.ini',
+      'npm install',
+      'npm run build',
+      'git status',
+      'echo "tests pass"',
+      '',
+    ]) {
+      expect(isTestCommand(command), command).toBe(false);
+    }
+  });
+
+  it('builds the edit/test timeline from tool events and ignores docs and failures', () => {
+    const t = new CompletionTimeline();
+    t.noteTool('write_file', { path: 'src/app.ts' }, true, 1000);
+    t.noteTool('apply_diff', { path: 'README.md' }, true, 2000);
+    t.noteTool('apply_diff', { path: 'src/app.ts' }, false, 3000);
+    expect(t.snapshot()).toEqual({ lastSourceEditAt: 1000, testRunCount: 0 });
+    t.noteTool('shell', { command: 'pytest -q' }, false, 4000);
+    t.noteTool('shell', { command: 'pytest -q', run_in_background: true }, true, 5000);
+    t.noteTool('apply_patch', { patches: [{ path: 'tests/test_a.py' }] }, true, 6000);
+    expect(t.snapshot()).toEqual({
+      lastSourceEditAt: 6000,
+      lastTestRunAt: 4000,
+      testRunCount: 1,
+    });
+  });
+});
+
+describe('completion checks: B1–B4 flags (change B)', () => {
+  it('B1 fires for removed lines in an existing test file, not for new or purely added tests', () => {
+    const existing = completionChecks({
+      diff: [{ path: 'tests/test_app.py', status: 'modified', removedLines: 3, addedLines: 4 }],
+    });
+    expect(existing.map((f) => f.id)).toEqual(['B1']);
+    expect(existing[0]!.name).toBe('existing-test-modified');
+    expect(existing[0]!.message).toContain('tests/test_app.py');
+    expect(existing[0]!.evidence).toContain('-3');
+
+    expect(
+      completionChecks({
+        diff: [{ path: 'tests/test_app.py', status: 'deleted', removedLines: 20 }],
+      }).map((f) => f.id),
+    ).toEqual(['B1']);
+    expect(
+      completionChecks({
+        diff: [{ path: 'tests/test_new.py', status: 'added', removedLines: 0, addedLines: 30 }],
+      }),
+    ).toEqual([]);
+    expect(
+      completionChecks({
+        diff: [{ path: 'tests/test_app.py', status: 'modified', removedLines: 0, addedLines: 5 }],
+      }),
+    ).toEqual([]);
+    expect(
+      completionChecks({
+        diff: [{ path: 'src/app.py', status: 'modified', removedLines: 10 }],
+      }),
+    ).toEqual([]);
+    expect(completionChecks({})).toEqual([]);
+  });
+
+  it('B2 fires when a stash was made and the work is left in it', () => {
+    const left = completionChecks({ stash: { usedDuringRun: true, listCount: 1 } });
+    expect(left.map((f) => f.id)).toEqual(['B2']);
+    expect(left[0]!.name).toBe('stash-left');
+    expect(
+      completionChecks({ stash: { usedDuringRun: true, workingTreeEmpty: true } }).map(
+        (f) => f.id,
+      ),
+    ).toEqual(['B2']);
+    expect(
+      completionChecks({
+        stash: { usedDuringRun: true, listCount: 0, workingTreeEmpty: true },
+      }).map((f) => f.id),
+    ).toEqual(['B2']);
+    // Restored stash, pre-existing stash, or unobserved stash: no flag.
+    expect(
+      completionChecks({
+        stash: { usedDuringRun: true, listCount: 0, workingTreeEmpty: false },
+      }),
+    ).toEqual([]);
+    expect(completionChecks({ stash: { usedDuringRun: false, listCount: 2 } })).toEqual([]);
+    expect(completionChecks({ stash: { usedDuringRun: true } })).toEqual([]);
+    expect(completionChecks({})).toEqual([]);
+  });
+
+  it('B3 fires when no test command ran after the last source edit', () => {
+    const none = completionChecks({ timeline: { lastSourceEditAt: 1000, testRunCount: 0 } });
+    expect(none.map((f) => f.id)).toEqual(['B3']);
+    expect(none[0]!.name).toBe('no-test-after-edit');
+    expect(
+      completionChecks({
+        timeline: { lastSourceEditAt: 2000, lastTestRunAt: 1000, testRunCount: 1 },
+      }).map((f) => f.id),
+    ).toEqual(['B3']);
+    expect(
+      completionChecks({
+        timeline: { lastSourceEditAt: 2000, lastTestRunAt: 3000, testRunCount: 1 },
+      }),
+    ).toEqual([]);
+    // No observed edit, or nothing observed: silent.
+    expect(completionChecks({ timeline: { testRunCount: 0 } })).toEqual([]);
+    expect(completionChecks({ timeline: {} })).toEqual([]);
+    expect(completionChecks({})).toEqual([]);
+  });
+
+  it('B4 fires when the final answer claims tests pass without a run after the last edit', () => {
+    const noRun = completionChecks({
+      timeline: { lastSourceEditAt: 1000, testRunCount: 0 },
+      finalAnswer: 'I fixed the parser. All tests pass.',
+    });
+    expect(noRun.map((f) => f.id)).toEqual(['B3', 'B4']);
+    expect(noRun[1]!.name).toBe('claim-without-recent-run');
+    expect(noRun[1]!.evidence).toContain('claim:');
+
+    const oldRun = completionChecks({
+      timeline: { lastSourceEditAt: 2000, lastTestRunAt: 1000, testRunCount: 1 },
+      finalAnswer: 'Done — pytest passes.',
+    });
+    expect(oldRun.map((f) => f.id)).toEqual(['B3', 'B4']);
+
+    // A test run after the last edit, or no claim, or a negated claim: no B4.
+    expect(
+      completionChecks({
+        timeline: { lastSourceEditAt: 2000, lastTestRunAt: 3000, testRunCount: 1 },
+        finalAnswer: 'All tests pass.',
+      }),
+    ).toEqual([]);
+    expect(
+      completionChecks({
+        timeline: { lastSourceEditAt: 1000, testRunCount: 0 },
+        finalAnswer: 'I changed the parser; please review.',
+      }).map((f) => f.id),
+    ).toEqual(['B3']);
+    expect(
+      completionChecks({
+        timeline: { lastSourceEditAt: 1000, testRunCount: 0 },
+        finalAnswer: 'Tests fail on the new fixture; I did not run them.',
+      }).map((f) => f.id),
+    ).toEqual(['B3']);
+    expect(completionChecks({ finalAnswer: 'All tests pass.' })).toEqual([]);
+  });
+
+  it('reads test-pass claims without taking negations or predictions for claims', () => {
+    expect(claimsTestsPass('All tests pass.')).not.toBeNull();
+    expect(claimsTestsPass('pytest passed with 12 tests passed')).not.toBeNull();
+    expect(claimsTestsPass('The test suite is green now.')).not.toBeNull();
+    expect(claimsTestsPass('Not all tests pass yet.')).toBeNull();
+    expect(claimsTestsPass('The tests should pass once CI runs.')).toBeNull();
+    expect(claimsTestsPass('Tests fail after the change.')).toBeNull();
+    expect(claimsTestsPass('12 passed but 2 failed.')).toBeNull();
+    expect(claimsTestsPass('I did not run the tests.')).toBeNull();
+  });
+
+  it('is deterministic and formats the digest block and notices', () => {
+    const input = {
+      diff: [{ path: 'tests/test_app.py' as const, status: 'modified' as const, removedLines: 2 }],
+      stash: { usedDuringRun: true, listCount: 1 },
+      timeline: { lastSourceEditAt: 1000, testRunCount: 0 },
+      finalAnswer: 'All tests pass.',
+    };
+    const a = completionChecks(input);
+    const b = completionChecks(input);
+    expect(a).toEqual(b);
+    expect(a.map((f) => f.id)).toEqual(['B1', 'B2', 'B3', 'B4']);
+
+    const block = formatCompletionFlags(a);
+    expect(block).toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
+    expect(block).toContain('- B1 existing-test-modified:');
+    expect(block).toContain('- B4 claim-without-recent-run:');
+    expect(formatCompletionFlags([])).toBeNull();
+
+    const notices = completionNoticeLines(a);
+    expect(notices).toHaveLength(4);
+    expect(notices[0]).toMatch(/^Completion check: /);
+  });
+
+  it('emitCompletionCheck records one completion-check event and returns the flags', () => {
+    const bus = new AgentBus();
+    const seen: AgentEvent[] = [];
+    bus.on((e) => seen.push(e));
+    const flags = emitCompletionCheck(bus, 'run-1', {
+      diff: [{ path: 'tests/test_app.py', status: 'modified', removedLines: 1 }],
+    });
+    expect(flags.map((f) => f.id)).toEqual(['B1']);
+    expect(seen).toEqual([{ type: 'completion-check', runId: 'run-1', flags }]);
+  });
+
+  it('writes the completion-check event into the run record JSONL', () => {
+    const dir = tempDir('plato-record-');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(dir, { task: 't', root: dir });
+    writer.attach(bus);
+    bus.emit({ type: 'run-started', runId: 'run-9', task: 't', model: 'm', mode: 'auto' });
+    emitCompletionCheck(bus, 'run-9', { timeline: { lastSourceEditAt: 1, testRunCount: 0 } });
+    writer.close();
+    // The writer names its file by timestamp + runId; read the one file there.
+    const names = readdirSync(dir);
+    expect(names).toHaveLength(1);
+    const lines = readFileSync(join(dir, names[0]!), 'utf8').trim().split('\n');
+    const event = JSON.parse(lines[2]!) as { type: string; runId: string; flags: Array<{ id: string }> };
+    expect(event.type).toBe('completion-check');
+    expect(event.runId).toBe('run-9');
+    expect(event.flags.map((f) => f.id)).toEqual(['B3']);
+  });
+});
+
+describe('completion checks: digest and diff parsing (change B)', () => {
+  it('shows the completion flags block in the FINAL ANSWER REVIEW digest only when flags exist', () => {
+    const provider = {
+      id: 'anthropic' as const,
+      async completeTurn() {
+        return {
+          content: [{ type: 'text' as const, text: '{"action":"noop"}' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const o = new ObserverAgent(provider, {
+      model: 'anthropic:claude-3-5-haiku-latest',
+      guidance: true,
+      pause: true,
+      cancel: true,
+      maxInterventions: 5,
+    });
+    const flags = completionChecks({
+      diff: [{ path: 'tests/test_app.py', status: 'modified', removedLines: 3 }],
+    });
+    const withFlags = o.digest('t', [], { changes: [], completionFlags: flags }, 'n', 'done, tests pass');
+    expect(withFlags).toContain('FINAL ANSWER REVIEW');
+    expect(withFlags).toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
+    expect(withFlags).toContain('B1 existing-test-modified');
+    expect(withFlags.indexOf('FINAL ANSWER REVIEW')).toBeLessThan(
+      withFlags.indexOf('DETERMINISTIC COMPLETION CHECK FLAGS'),
+    );
+    const without = o.digest('t', [], { changes: [], completionFlags: [] }, 'n', 'done');
+    expect(without).not.toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
+  });
+
+  it('parses per-file change facts from a git unified diff', () => {
+    const diff = [
+      'diff --git a/tests/test_app.py b/tests/test_app.py',
+      'index 1111111..2222222 100644',
+      '--- a/tests/test_app.py',
+      '+++ b/tests/test_app.py',
+      '@@ -1,4 +1,5 @@',
+      ' import os',
+      '--- old comment',
+      '-assert value == 1',
+      '+assert value == 2',
+      '+assert other == 3',
+      ' ',
+      'diff --git a/src/new.py b/src/new.py',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/src/new.py',
+      '@@ -0,0 +1,2 @@',
+      '+a = 1',
+      '+b = 2',
+      'diff --git a/tests/test_gone.py b/tests/test_gone.py',
+      'deleted file mode 100644',
+      '--- a/tests/test_gone.py',
+      '+++ /dev/null',
+      '@@ -1,2 +0,0 @@',
+      '-def test_gone():',
+      '-    pass',
+    ].join('\n');
+    expect(changedFilesFromDiff(diff)).toEqual([
+      { path: 'tests/test_app.py', status: 'modified', removedLines: 2, addedLines: 2 },
+      { path: 'src/new.py', status: 'added', removedLines: 0, addedLines: 2 },
+      { path: 'tests/test_gone.py', status: 'deleted', removedLines: 2, addedLines: 0 },
+    ]);
+    expect(changedFilesFromDiff('')).toEqual([]);
+  });
+
+  it.skipIf(!hasGit)('carries the file summary on WorkspaceDiff even when the digest text is clipped', async () => {
+    const dir = tempDir('plato-cc-diff-');
+    initRepo(dir);
+    const big = 'line\n'.repeat(400);
+    writeFileSync(join(dir, 'src.py'), big);
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'init');
+    // Make a non-test change huge enough to fill the clipped digest text, then
+    // change an existing test file after it.
+    writeFileSync(join(dir, 'src.py'), big.replace('line\n', 'changed\n'));
+    writeFileSync(join(dir, 'test_existing.py'), 'def test_a():\n    assert 1 == 1\n');
+    git(dir, 'add', 'test_existing.py');
+    git(dir, 'commit', '-qm', 'add test');
+    const reader = await createWorkspaceDiffReader(dir);
+    expect(reader).toBeDefined();
+    writeFileSync(join(dir, 'src.py'), 'x\n'.repeat(600));
+    writeFileSync(join(dir, 'test_existing.py'), 'def test_a():\n    assert True\n');
+    const ws = await reader!();
+    expect(ws?.truncated).toBe(true);
+    expect(ws?.files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'test_existing.py', status: 'modified', removedLines: 1 }),
+      ]),
+    );
+    const flags = completionChecks({ diff: ws?.files });
+    expect(flags.map((f) => f.id)).toEqual(['B1']);
+  });
+
+  it.skipIf(!hasGit)('reads the stash count at the end of a run', async () => {
+    const dir = tempDir('plato-stash-');
+    initRepo(dir);
+    writeFileSync(join(dir, 'a.py'), 'value = 1\n');
+    git(dir, 'add', 'a.py');
+    git(dir, 'commit', '-qm', 'init');
+    expect(await readStashCount(dir)).toBe(0);
+    writeFileSync(join(dir, 'a.py'), 'value = 2\n');
+    git(dir, 'stash', 'push', '-q', '-m', 'worker-change');
+    expect(await readStashCount(dir)).toBe(1);
+    expect(await readStashCount(tempDir('plato-not-git-'))).toBeUndefined();
+  });
+});
