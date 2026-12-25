@@ -10637,7 +10637,9 @@ class ChatHost {
         await runTracked();
       });
       finalReviewers.push(async (answer: string): Promise<void> => {
-        if (agent.exhausted) return;
+        // Observer hardening A (2026-12-26): the final-answer review is never
+        // skipped by the intervention budget. Live checks keep the exhausted
+        // gate above; core lets one final-review guidance go beyond the cap.
         await runTracked(answer);
       });
     }

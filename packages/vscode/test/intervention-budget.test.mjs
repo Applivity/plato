@@ -31,6 +31,7 @@ import {
   PLATO_HOME,
   ROOT,
   posts,
+  readRuns,
   readStubLog,
   setScript,
   settings,
@@ -187,27 +188,43 @@ try {
       90_000,
     );
     assert.equal(done.type, 'done', JSON.stringify(done));
+    // Observer hardening A (2026-12-26): live checks still stop at each
+    // philosopher's own cap of two, but the final-answer review is exempt
+    // and may send one guidance beyond the cap. The two final reviews send
+    // their one beyond-cap guidance each (2 + 1 per philosopher), then the
+    // next final reviews are checked and return no intervention.
     assert.equal(
       done.text?.obs,
-      'observer 4 checks · 4 interventions · 80 tok',
-      'each philosopher spends its own two and no more',
+      'observer 8 checks · 6 interventions · 160 tok',
+      'live checks stop at each philosopher’s own two; a final review may add one',
     );
     assert.deepEqual(
       guidanceBy(mark),
-      { Aristotle: 2, Pythagoras: 2 },
-      'each speaks exactly its own budget — neither borrows from the other',
+      { Aristotle: 3, Pythagoras: 3 },
+      'each speaks its own two live guidance plus one beyond the cap from the final review',
     );
     assert.equal(
       await observerCalls(logFrom),
-      4,
-      'four decisions in all: two per member, not five or six from a pool',
+      8,
+      'six live decisions and four final-review decisions in all',
     );
-    // The chat draws a line per answer, all four of them.
+    // The chat draws a line per answer, all six of them.
     const spoken = posts.filter(
       (m, i) =>
         i >= mark && m.type === 'notice' && /\] guidance: /.test(String(m.text)),
     );
-    assert.equal(spoken.length, 4, 'four guidance rows on screen');
+    assert.equal(spoken.length, 6, 'six guidance rows on screen');
+    // The non-final checks keep the cap: each philosopher guided exactly
+    // twice from live checks.
+    const checks = readRuns()
+      .at(-1)
+      .events.filter((e) => e.type === 'observer-check');
+    for (const name of ['Aristotle', 'Pythagoras']) {
+      const live = checks.filter(
+        (e) => e.name === name && e.final !== true && e.action === 'guidance',
+      );
+      assert.equal(live.length, 2, `${name} guides twice from live checks and no more`);
+    }
     await host.panel().disposeAsync();
   }
 } catch (error) {
