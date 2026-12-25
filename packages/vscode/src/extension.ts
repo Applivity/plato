@@ -60,8 +60,10 @@ import {
   evidenceStats,
   failureEvidence,
   guidanceDigestNote,
-  // Observer hardening C1 (2026-12-26): the shared tool digest line with a
-  // visible cut marker.
+  // Observer hardening D (2026-12-26): one shared guidance history per run,
+  // and C1: the shared tool digest line with a visible cut marker.
+  addGuidanceHistory,
+  type ObserverGuidanceEntry,
   toolDigestLine,
   // Observer hardening B/C (2026-12-26): deterministic completion checks and
   // the stash/timeline facts they take.
@@ -10329,6 +10331,9 @@ class ChatHost {
       note?: string;
       by?: string;
     }[] = [];
+    // Observer hardening D (2026-12-26): one guidance history per run, shared
+    // by reference with every philosopher, so each digest shows who asked what.
+    const guidanceHistory: ObserverGuidanceEntry[] = [];
     // Observer hardening B/C (2026-12-26): deterministic completion facts from
     // the run's own tool events, kept in every mode (solo included).
     const completionTimeline = new CompletionTimeline();
@@ -10375,6 +10380,9 @@ class ChatHost {
           pause: spec.pause,
           cancel: spec.cancel,
           maxInterventions: spec.maxInterventions,
+          // Observer hardening D (2026-12-26): the same per-run array reaches
+          // every philosopher, so each digest names who guided what.
+          guidanceHistory,
         },
       );
       const name = spec.name;
@@ -10521,6 +10529,9 @@ class ChatHost {
                 );
               }
               if (a.action === 'guidance') {
+                // Observer hardening D (2026-12-26): every philosopher in the
+                // run sees every guidance sent so far, with its author.
+                addGuidanceHistory(guidanceHistory, name, a.message);
                 this.controller.sendGuidance(a.message);
                 // D49hh: the next check sees what this one already asked, so
                 // a resolved point is not repeated turn after turn.
