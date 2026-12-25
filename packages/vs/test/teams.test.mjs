@@ -554,10 +554,14 @@ try {
     ],
     'every intervention is applied, in order — no hidden run-wide cap',
   );
+  // Observer hardening A (2026-12-26): the eight live checks spend the whole
+  // budget, and the final-answer review still runs after them. The scripted
+  // philosopher has no ninth answer, so the final review returns no action:
+  // nine checks, still eight interventions.
   assert.match(
     String(capDone.text?.obs),
-    /^observer 8 checks · 8 interventions · \d+ tok$/,
-    'the philosopher consulted eight times and each answer was applied',
+    /^observer 9 checks · 8 interventions · \d+ tok$/,
+    'the philosopher was consulted on all eight turns and then reviewed the final answer',
   );
 
   /* ================================================================== */
