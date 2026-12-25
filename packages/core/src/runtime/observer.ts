@@ -19,6 +19,19 @@ export type ObserverAction =
   | { action: 'pause'; message?: string }
   | { action: 'cancel'; message?: string };
 
+/** Change D (D49hs): one guidance message sent in the run, with its author. */
+export interface ObserverGuidanceEntry {
+  /** The philosopher's display name, e.g. "Aristotle". */
+  name: string;
+  /** The guidance text as sent. */
+  message: string;
+}
+
+/** Change D (D49hs): how many run guidance entries one digest shows. */
+export const GUIDANCE_HISTORY_MAX_ENTRIES = 10;
+/** Change D (D49hs): total characters the shared guidance block may use. */
+export const GUIDANCE_HISTORY_MAX_CHARS = 2000;
+
 export interface ObserverOptions {
   model: string;
   /** Extra role text appended to the system prompt. */
@@ -35,6 +48,13 @@ export interface ObserverOptions {
   maxInterventions: number;
   /** D49hf: per-million price read from the provider's own model list. */
   price?: ModelPrice;
+  /**
+   * Change D (D49hs): the run's guidance from EVERY philosopher, shared live
+   * by reference across all observer agents in the run. The host owns this
+   * array and appends with `addGuidanceHistory` whenever any philosopher sends
+   * guidance; each digest shows the list with author names.
+   */
+  guidanceHistory?: ObserverGuidanceEntry[];
 }
 
 /**
@@ -598,6 +618,55 @@ export function guidanceDigestNote(message: string): DigestEntry {
   return { kind: 'note', text: `YOUR PREVIOUS GUIDANCE: ${shown}` };
 }
 
+function clipGuidanceEntry(message: string): string {
+  const one = message.replace(/\s+/g, ' ').trim();
+  return one.length > GUIDANCE_DIGEST_MAX_CHARS
+    ? `${one.slice(0, GUIDANCE_DIGEST_MAX_CHARS - 1)}…`
+    : one;
+}
+
+/**
+ * Change D (D49hs): records one guidance message in the run's shared history.
+ * The host calls this whenever any philosopher sends guidance.
+ */
+export function addGuidanceHistory(
+  history: ObserverGuidanceEntry[],
+  name: string,
+  message: string,
+): void {
+  const one = clipGuidanceEntry(message);
+  if (one.length === 0) return;
+  const author = name.replace(/\s+/g, ' ').trim() || 'philosopher';
+  history.push({ name: author, message: one });
+}
+
+/**
+ * Change D (D49hs): the run's guidance from all philosophers, newest entries
+ * kept, bounded in entries, characters and length per message.
+ */
+export function guidanceHistoryNote(
+  history: readonly ObserverGuidanceEntry[],
+): DigestEntry | null {
+  const entries = history
+    .map((e) => ({
+      name: e.name.replace(/\s+/g, ' ').trim() || 'philosopher',
+      message: clipGuidanceEntry(e.message ?? ''),
+    }))
+    .filter((e) => e.message.length > 0)
+    .slice(-GUIDANCE_HISTORY_MAX_ENTRIES);
+  if (entries.length === 0) return null;
+  const total = (): number =>
+    entries.reduce((sum, e) => sum + e.name.length + e.message.length + 4, 0);
+  while (entries.length > 1 && total() > GUIDANCE_HISTORY_MAX_CHARS) {
+    entries.shift();
+  }
+  const lines = ['GUIDANCE SENT SO FAR IN THIS RUN (all philosophers):'];
+  for (const e of entries) {
+    lines.push(`- ${e.name}: ${e.message}`);
+  }
+  return { kind: 'note', text: lines.join('\n') };
+}
+
 function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -792,7 +861,10 @@ const SYSTEM =
   'changes to tracked files made since this run started. If a ' +
   'YOUR PREVIOUS GUIDANCE line is in the ' +
   'digest, the coder has already seen that point: do not repeat it unless ' +
-  'new evidence shows it is still unaddressed. A change to the working-tree ' +
+  'new evidence shows it is still unaddressed. The GUIDANCE SENT SO FAR list ' +
+  'names every philosopher and the guidance already sent in this run; the ' +
+  'coder has seen all of it, so do not repeat another philosopher\'s point ' +
+  'either. A change to the working-tree ' +
   'diff since your last guidance is the new evidence that reopens a point. ' +
   'If the coder answered your point or explained that the requested behavior ' +
   'is outside the task, accept that answer and do not ask again in ' +
@@ -899,6 +971,10 @@ export class ObserverAgent {
     }
     for (const e of entries.slice(-40)) {
       lines.push(e.kind === 'tool' ? `[tool] ${e.text}` : `[${e.kind}] ${e.text}`);
+    }
+    const sharedGuidance = guidanceHistoryNote(this.opts.guidanceHistory ?? []);
+    if (sharedGuidance !== null) {
+      lines.push(sharedGuidance.text);
     }
     const shown =
       evidence === undefined

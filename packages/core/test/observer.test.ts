@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DIGEST_PATH_MAX_CHARS,
+  GUIDANCE_HISTORY_MAX_CHARS,
+  GUIDANCE_HISTORY_MAX_ENTRIES,
   EDIT_RELATION_CURRENT,
   EDIT_RELATION_STALE,
   EVIDENCE_CHANGE_MAX_CHARS,
@@ -13,6 +15,7 @@ import {
   RECAP_MAX_CHARS,
   STASH_ACTIVE_LABEL,
   StashTracker,
+  addGuidanceHistory,
   changeEvidence,
   clipCommandLine,
   clipPathLine,
@@ -22,7 +25,9 @@ import {
   evidenceStats,
   failureEvidence,
   guidanceDigestNote,
+  guidanceHistoryNote,
 } from '../src/runtime/observer.js';
+import type { ObserverGuidanceEntry } from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
 
 function fakeProvider(reply: string | Error): ChatProvider {
@@ -1088,5 +1093,87 @@ describe('digest state-tracking (change C)', () => {
     expect(chained.usedDuringRun).toBe(true);
     expect(chained.active).toBe(false);
     expect(chained.snapshot()).toEqual({ usedDuringRun: true });
+  });
+});
+
+describe('shared guidance history across philosophers (change D)', () => {
+  it('shows the other philosopher’s guidance with its author in every digest', () => {
+    const history: ObserverGuidanceEntry[] = [];
+    const aristotle = new ObserverAgent(fakeProvider('{"action":"noop"}'), {
+      ...OPTS,
+      guidanceHistory: history,
+    });
+    const pythagoras = new ObserverAgent(fakeProvider('{"action":"noop"}'), {
+      ...OPTS,
+      guidanceHistory: history,
+    });
+    expect(aristotle.digest('t', [])).not.toContain('GUIDANCE SENT SO FAR');
+
+    addGuidanceHistory(history, 'Aristotle', 'Run the failing test before you finish.');
+    const seen = pythagoras.digest('t', []);
+    expect(seen).toContain('GUIDANCE SENT SO FAR IN THIS RUN (all philosophers):');
+    expect(seen).toContain('- Aristotle: Run the failing test before you finish.');
+    // The author of the message also sees the shared list.
+    expect(aristotle.digest('t', [])).toContain('- Aristotle: Run the failing test before you finish.');
+
+    addGuidanceHistory(history, 'Pythagoras', 'Add a regression test for the edge case.');
+    const after = aristotle.digest('t', []);
+    expect(after).toContain('- Aristotle: Run the failing test before you finish.');
+    expect(after).toContain('- Pythagoras: Add a regression test for the edge case.');
+
+    // The existing own-guidance note still works alongside the shared list.
+    const own = aristotle.digest('t', [
+      guidanceDigestNote('Run the failing test before you finish.'),
+    ]);
+    expect(own).toContain('YOUR PREVIOUS GUIDANCE: Run the failing test before you finish.');
+    expect(own).toContain('- Pythagoras: Add a regression test for the edge case.');
+  });
+
+  it('keeps the shared guidance block bounded in entries, message length and total size', () => {
+    const history: ObserverGuidanceEntry[] = [];
+    for (let i = 1; i <= 14; i++) {
+      addGuidanceHistory(history, i % 2 === 0 ? 'Aristotle' : 'Pythagoras', `message ${i}`);
+    }
+    const note = guidanceHistoryNote(history);
+    expect(note).not.toBeNull();
+    const lines = note!.text.split('\n');
+    expect(lines[0]).toBe('GUIDANCE SENT SO FAR IN THIS RUN (all philosophers):');
+    expect(lines).toHaveLength(1 + GUIDANCE_HISTORY_MAX_ENTRIES);
+    expect(note!.text).toContain('- Aristotle: message 14');
+    expect(note!.text).not.toContain('message 3');
+
+    const long = 'x'.repeat(2000);
+    addGuidanceHistory(history, 'Aristotle', long);
+    const clipped = guidanceHistoryNote(history)!;
+    expect(clipped.text).toContain(`${'x'.repeat(GUIDANCE_DIGEST_MAX_CHARS - 1)}…`);
+    expect(clipped.text.length).toBeLessThanOrEqual(GUIDANCE_HISTORY_MAX_CHARS + 120);
+
+    expect(guidanceHistoryNote([])).toBeNull();
+    const empty: ObserverGuidanceEntry[] = [];
+    addGuidanceHistory(empty, 'Aristotle', '   ');
+    expect(empty).toEqual([]);
+    expect(guidanceHistoryNote(empty)).toBeNull();
+  });
+
+  it('the observer prompt tells philosophers not to repeat another philosopher’s point', async () => {
+    const history: ObserverGuidanceEntry[] = [];
+    let system = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          system = req.system;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      { ...OPTS, guidanceHistory: history },
+    );
+    addGuidanceHistory(history, 'Aristotle', 'Run the failing test.');
+    await o.observe('t', []);
+    expect(system).toContain('GUIDANCE SENT SO FAR');
+    expect(system).toContain("do not repeat another philosopher's point");
   });
 });
