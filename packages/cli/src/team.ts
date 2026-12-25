@@ -604,8 +604,9 @@ export function watchObservers(
       if (handle.agent.exhausted) return;
       await runTracked();
     });
+    // A spent budget never skips the final-answer review: core allows the one
+    // review and at most one guidance beyond the cap (observer hardening A).
     finalReviewers.push(async (answer: string) => {
-      if (handle.agent.exhausted) return;
       await runTracked(answer);
     });
   }

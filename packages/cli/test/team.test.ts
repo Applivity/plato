@@ -1248,15 +1248,15 @@ describe('completion gate (reviewFinal)', () => {
     expect(notices).toContain('[Aristotle] guidance: add the missing test');
   });
 
-  it('does not run a final check after the philosopher has spent its budget', async () => {
+  it('runs the final review after the budget is spent, with one guidance beyond the cap', async () => {
     let calls = 0;
-    const { handles, events, watchers } = await setupObserver(
+    const { handles, events, notices, watchers } = await setupObserver(
       () => ({
         id: 'openai',
         async completeTurn() {
           calls += 1;
           return {
-            content: [{ type: 'text', text: '{"action":"guidance","message":"one"}' }],
+            content: [{ type: 'text', text: `{"action":"guidance","message":"g${calls}"}` }],
             usage: { inputTokens: 1, outputTokens: 1 },
             stopReason: 'stop',
           };
@@ -1265,10 +1265,26 @@ describe('completion gate (reviewFinal)', () => {
       1,
     );
     await watchers.reviewTurn();
+    expect(calls).toBe(1);
     expect(handles[0]?.agent.exhausted).toBe(true);
     await watchers.reviewFinal('done');
-    expect(calls).toBe(1);
-    expect(events.filter((e) => e.type === 'observer-check')).toHaveLength(1);
+    // Observer hardening A: the spent budget does not skip the final review,
+    // and the one guidance beyond the cap is accepted.
+    expect(calls).toBe(2);
+    expect(handles[0]?.agent.finalGuidanceBeyondCap).toBe(1);
+    expect(notices).toContain('[Aristotle] guidance: g2');
+    const before = events.filter((e) => e.type === 'observer-check').length;
+    await watchers.reviewFinal('done again');
+    // A second final answer gets no further guidance: core refuses it after the
+    // one beyond-cap guidance has been used, so the check ends as a noop.
+    expect(handles[0]?.agent.finalGuidanceBeyondCap).toBe(1);
+    expect(notices.filter((n) => n.startsWith('[Aristotle] guidance:'))).toEqual([
+      '[Aristotle] guidance: g1',
+      '[Aristotle] guidance: g2',
+    ]);
+    const checks = events.filter((e) => e.type === 'observer-check');
+    expect(checks.length).toBe(before + 1);
+    expect(checks.at(-1)).toMatchObject({ final: true, action: 'noop' });
   });
 
   it('reviewTurn awaits the live check before returning its guidance', async () => {
