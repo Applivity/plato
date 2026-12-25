@@ -1177,3 +1177,35 @@ describe('shared guidance history across philosophers (change D)', () => {
     expect(system).toContain("do not repeat another philosopher's point");
   });
 });
+
+describe('final-answer review prompt (change E)', () => {
+  it('asks the four review questions and keeps the action format and guidance-only rules', async () => {
+    let system = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          system = req.system;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    await o.observe('t', []);
+    expect(system).toContain('When the digest says FINAL ANSWER REVIEW');
+    expect(system).toMatch(/\(1\) does the diff modify or delete\s+existing tests/);
+    expect(system).toMatch(/\(2\) does the diff change behaviour the task did not ask\s+for/);
+    expect(system).toMatch(/\(3\) is every claim in the final answer backed by a command run after\s+the last edit/);
+    expect(system).toMatch(/\(4\) if DETERMINISTIC COMPLETION CHECK FLAGS are shown, are\s+they addressed\?/);
+    // Output format and action schema are unchanged.
+    expect(system).toContain('Answer with EXACTLY one line of');
+    expect(system).toContain('{"action":"noop"}');
+    expect(system).toContain('{"action":"guidance","message":"..."}');
+    expect(system).toContain('{"action":"pause","message":"..."}');
+    expect(system).toContain('{"action":"cancel","message":"..."}');
+    expect(system).toContain('Be conservative: intervene only when clearly warranted');
+  });
+});

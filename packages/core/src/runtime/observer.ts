@@ -874,6 +874,11 @@ const SYSTEM =
   'answer and the run will finish unless you object. Check that answer ' +
   'against the working-tree diff and the latest command output: intervene ' +
   'only for a material gap or a claim the shown diff or output contradicts. ' +
+  'In that review, check four things: (1) does the diff modify or delete ' +
+  'existing tests; (2) does the diff change behaviour the task did not ask ' +
+  'for; (3) is every claim in the final answer backed by a command run after ' +
+  'the last edit; (4) if DETERMINISTIC COMPLETION CHECK FLAGS are shown, are ' +
+  'they addressed? ' +
   'The message on a pause or a cancel is read by the user exactly as you ' +
   'write it, with no other explanation, so it must say what you saw in the ' +
   'run and what the user should check or do next, in one plain sentence. ' +
