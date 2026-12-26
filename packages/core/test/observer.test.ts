@@ -575,6 +575,8 @@ describe('observer evidence (D49hg/D49hh)', () => {
       diff: false,
       output: false,
       chars: 6,
+      // D′ manifest: the heading label actually used (plain, no state known).
+      failureLabel: 'plain',
     });
     expect(
       evidenceStats({ changes: [], diff: 'difftext', output: 'outputtext' }),
@@ -584,6 +586,8 @@ describe('observer evidence (D49hg/D49hh)', () => {
       diff: true,
       output: true,
       chars: 18,
+      diffFilesShown: [],
+      outputLabel: 'plain',
     });
   });
 
@@ -652,6 +656,7 @@ describe('observer evidence (D49hg/D49hh)', () => {
       diff: true,
       output: false,
       chars: expect.any(Number),
+      diffFilesShown: ['a.py'],
     });
   });
 
@@ -1349,5 +1354,112 @@ describe('digest provenance prompt (change C′, D49hs)', () => {
     expect(system).toContain('{"action":"noop"}');
     expect(system).toContain('{"action":"guidance","message":"..."}');
     expect(system).toContain('Be conservative: intervene only when clearly warranted');
+  });
+});
+
+describe('evidence manifest in the run record (change D′, D49hs)', () => {
+  it('records files shown and omitted, changed-file lines, labels and flags', () => {
+    const stats = evidenceStats({
+      changes: [],
+      diff: [
+        'diff --git a/tests/test_a.py b/tests/test_a.py',
+        '+def test_new():',
+        'diff --git a/src/a.py b/src/a.py',
+        '+x = 1',
+        '…',
+        'DIFF EXCERPT TRUNCATED — not shown: src/b.py',
+        'UNTRACKED FILES (not in this diff): tests/test_new.py',
+      ].join('\n'),
+      diffTruncated: true,
+      changedFiles: [
+        { path: 'src/a.py', status: 'modified', removedLines: 1, addedLines: 2 },
+        { path: 'src/b.py', status: 'modified', removedLines: 3, addedLines: 0 },
+        { path: 'tests/test_a.py', status: 'modified', removedLines: 0, addedLines: 4 },
+        { path: 'tests/test_new.py', status: 'added', removedLines: 0, addedLines: 10 },
+      ],
+      noopEdits: ['apply_diff tests/test_residue.py', 'apply_patch a.py'],
+      failure: 'shell pytest failed:\nFAILED test_a',
+      failureState: 'stale',
+      output: 'shell pytest succeeded:\n3 passed',
+      outputState: 'current',
+      outputStashActive: true,
+      completionFlags: [
+        { id: 'B1', name: 'existing-test-modified', message: 'm', evidence: 'e' },
+      ],
+    });
+    expect(stats).toBeDefined();
+    expect(stats!.diffFilesShown).toEqual([
+      'tests/test_a.py',
+      'src/a.py',
+      'tests/test_new.py',
+    ]);
+    expect(stats!.diffFilesOmitted).toBe(1); // src/b.py
+    // Paths and status only — no lines, no message, no evidence text.
+    expect(stats!.changedFiles).toEqual([
+      { path: 'tests/test_a.py', status: 'modified' },
+      { path: 'tests/test_new.py', status: 'added' },
+      { path: 'src/a.py', status: 'modified' },
+      { path: 'src/b.py', status: 'modified' },
+    ]);
+    expect(stats!.changedFilesOmitted).toBe(0);
+    expect(stats!.noopEdits).toBe(2);
+    expect(stats!.failureLabel).toBe('stale');
+    expect(stats!.outputLabel).toBe('stash');
+    expect(stats!.flagsPrinted).toBe(true);
+    const json = JSON.stringify(stats);
+    expect(json).not.toContain('FAILED test_a');
+    expect(json).not.toContain('3 passed');
+    expect(json).not.toContain('apply_diff tests/test_residue.py');
+  });
+
+  it('maps every heading label and stays compatible with old records', () => {
+    const label = (extra: Record<string, unknown>) =>
+      evidenceStats({
+        changes: [],
+        failure: 'x failed:\nboom',
+        ...extra,
+      })?.failureLabel;
+    expect(label({})).toBe('plain');
+    expect(label({ failureState: 'current' })).toBe('current');
+    expect(label({ failureState: 'stale' })).toBe('stale');
+    expect(label({ failureStashActive: true })).toBe('stash');
+    expect(label({ failureState: 'stale', failureStashActive: true })).toBe('stash+stale');
+
+    // Old calls without the new evidence fields yield the old stats shape plus
+    // only the label for a block that was printed; no manifest fields appear
+    // that the evidence could not support.
+    const bare = evidenceStats({ changes: ['abc'] });
+    expect(bare).toEqual({ changes: 1, failure: false, diff: false, output: false, chars: 3 });
+    const withFlags = evidenceStats({
+      changes: [],
+      completionFlags: [
+        { id: 'B3', name: 'no-test-after-edit', message: 'm', evidence: 'e' },
+      ],
+    });
+    expect(withFlags).toEqual({
+      changes: 0,
+      failure: false,
+      diff: false,
+      output: false,
+      chars: 0,
+      flagsPrinted: true,
+    });
+  });
+
+  it('records changed files even when the excerpt hides some and folds the rest', () => {
+    const many = Array.from({ length: 15 }, (_, i) => ({
+      path: `tests/test_case_${String(i).padStart(2, '0')}_long_name.py`,
+      status: 'modified' as const,
+      removedLines: 1,
+      addedLines: 4,
+    }));
+    const stats = evidenceStats({ changes: [], changedFiles: many, diff: '' });
+    expect(stats?.changedFiles?.length).toBeGreaterThan(0);
+    expect(stats?.changedFiles?.length).toBeLessThan(15);
+    expect(stats?.changedFilesOmitted).toBe(15 - stats!.changedFiles!.length);
+    // Each recorded line is path + status only.
+    for (const line of stats!.changedFiles!) {
+      expect(Object.keys(line).sort()).toEqual(['path', 'status']);
+    }
   });
 });

@@ -159,6 +159,56 @@ export interface ObserverEvidenceStats {
   commands?: number;
   commandContext?: CommandContextKind;
   commandTruncated?: boolean;
+  /**
+   * Change D′ (D49hs): evidence manifest — the safe facts an audit needs to
+   * reconstruct what evidence the model received. Paths and counts only; the
+   * excerpts themselves never enter the run record.
+   */
+  changedFiles?: Array<{ path: string; status: CompletionDiffFile['status'] }>;
+  changedFilesOmitted?: number;
+  noopEdits?: number;
+  diffFilesShown?: string[];
+  diffFilesOmitted?: number;
+  failureLabel?: EvidenceHeadingLabel;
+  outputLabel?: EvidenceHeadingLabel;
+  flagsPrinted?: boolean;
+}
+
+/** Change D′ (D49hs): heading label actually used for a failure/output block. */
+export type EvidenceHeadingLabel = 'current' | 'stale' | 'stash' | 'stash+stale' | 'plain';
+
+function evidenceLabel(
+  state: EditRelationState | undefined,
+  stashActive: boolean | undefined,
+): EvidenceHeadingLabel {
+  if (stashActive === true) return state === 'stale' ? 'stash+stale' : 'stash';
+  if (state === 'stale') return 'stale';
+  if (state === 'current') return 'current';
+  return 'plain';
+}
+
+/** Change D′ (D49hs): file names visible inside the diff excerpt text. */
+function diffExcerptFiles(text: string): string[] {
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string): void => {
+    const clean = normalizePath(p.trim());
+    if (clean.length > 0 && !seen.has(clean)) {
+      seen.add(clean);
+      paths.push(clean);
+    }
+  };
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      if (m !== null) add(m[2]!);
+    } else if (line.startsWith('UNTRACKED FILES (not in this diff): ')) {
+      for (const name of line.slice('UNTRACKED FILES (not in this diff): '.length).split(',')) {
+        add(name);
+      }
+    }
+  }
+  return paths;
 }
 
 /** Keep the four most recent changes; each is bounded to about 900 chars. */
@@ -437,16 +487,17 @@ function evidenceHeading(
 ): string {
   const base = kind === 'failure' ? 'LAST FAILED TOOL OUTPUT' : 'LAST COMMAND OUTPUT';
   const tail = ' (truncated):';
-  if (stashActive === true) {
-    const staleText = state === 'stale' ? `; ${EDIT_RELATION_STALE}` : '';
+  const label = evidenceLabel(state, stashActive);
+  if (label === 'stash' || label === 'stash+stale') {
+    const staleText = label === 'stash+stale' ? `; ${EDIT_RELATION_STALE}` : '';
     return `${base} — ${STASH_ACTIVE_LABEL}: this command ran while git stash was active${staleText}${tail}`;
   }
-  if (state === 'stale') {
+  if (label === 'stale') {
     return kind === 'failure'
       ? `${base} — ${EDIT_RELATION_STALE}; not a current failure${tail}`
       : `${base} — ${EDIT_RELATION_STALE}; not a current result${tail}`;
   }
-  if (state === 'current') {
+  if (label === 'current') {
     return `${base} — ${EDIT_RELATION_CURRENT}${tail}`;
   }
   return `${base}${tail}`;
@@ -925,7 +976,10 @@ export function evidenceStats(
     failure.length === 0 &&
     diff.length === 0 &&
     output.length === 0 &&
-    commands.length === 0
+    commands.length === 0 &&
+    (evidence.changedFiles ?? []).length === 0 &&
+    (evidence.noopEdits ?? []).length === 0 &&
+    (evidence.completionFlags ?? []).length === 0
   ) {
     return undefined;
   }
@@ -945,6 +999,16 @@ export function evidenceStats(
       : kinds.includes('both') || (kinds.includes('stash') && kinds.includes('other'))
         ? 'both'
         : kinds[0];
+  const changedBlock = formatChangedFiles(evidence.changedFiles);
+  const noopBlock = formatNoopEdits(evidence.noopEdits);
+  const flags = evidence.completionFlags ?? [];
+  const excerptFiles = diff.length > 0 ? diffExcerptFiles(diff) : undefined;
+  const omittedFromDiff =
+    excerptFiles !== undefined && evidence.changedFiles !== undefined
+      ? evidence.changedFiles.filter(
+          (f) => !excerptFiles.includes(normalizePath(f.path)),
+        ).length
+      : undefined;
   return {
     changes: changes.length,
     failure: failure.length > 0,
@@ -958,6 +1022,32 @@ export function evidenceStats(
     )
       ? { commandTruncated: true }
       : {}),
+    ...(changedBlock === null
+      ? {}
+      : {
+          changedFiles: changedBlock.shown,
+          changedFilesOmitted: changedBlock.omitted,
+        }),
+    ...(noopBlock === null ? {} : { noopEdits: noopBlock.shown.length }),
+    ...(excerptFiles === undefined ? {} : { diffFilesShown: excerptFiles }),
+    ...(omittedFromDiff === undefined ? {} : { diffFilesOmitted: omittedFromDiff }),
+    ...(failure.length === 0
+      ? {}
+      : {
+          failureLabel: evidenceLabel(
+            evidence.failureState,
+            evidence.failureStashActive,
+          ),
+        }),
+    ...(output.length === 0
+      ? {}
+      : {
+          outputLabel: evidenceLabel(
+            evidence.outputState,
+            evidence.outputStashActive,
+          ),
+        }),
+    ...(flags.length > 0 ? { flagsPrinted: true } : {}),
   };
 }
 
