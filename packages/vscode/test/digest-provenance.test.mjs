@@ -49,6 +49,9 @@ try {
   assert.ok(hasGit, 'git is needed for the digest provenance test');
   writeFileSync(join(ROOT, 'src_existing.py'), 'value = 1\n');
   mkdirSync(join(ROOT, 'tests'), { recursive: true });
+  // D49ht: a Python bytecode cache left untracked by a test run must never
+  // appear in the observer's diff evidence or the manifest.
+  mkdirSync(join(ROOT, '__pycache__'), { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: ROOT });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: ROOT });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: ROOT });
@@ -82,6 +85,17 @@ try {
       {
         calls: [
           {
+            tool: 'write_file',
+            args: {
+              path: '__pycache__/noise.cpython-312.pyc',
+              content: 'bytecode-noise\n',
+            },
+          },
+        ],
+      },
+      {
+        calls: [
+          {
             tool: 'apply_diff',
             args: {
               path: 'src_existing.py',
@@ -92,7 +106,7 @@ try {
       },
       { text: 'Done. All tests pass.' },
     ],
-    Array.from({ length: 10 }, () => ({ action: 'noop' })),
+    Array.from({ length: 12 }, () => ({ action: 'noop' })),
   );
   const logFrom = (await readStubLog()).log.length;
   const mark = posts.length;
@@ -163,6 +177,34 @@ try {
       .every((e) => e.evidence?.flagsPrinted === undefined),
     'live checks with no flag block omit flagsPrinted',
   );
+  // D49ht (2026-12-26): the untracked __pycache__/.pyc file is in the
+  // workspace, but no digest evidence block and no manifest names it.
+  const CACHE_PATH = '__pycache__/noise.cpython-312.pyc';
+  assert.ok(
+    calls.every(
+      (text) =>
+        !text.includes(`${CACHE_PATH}:`) &&
+        !text.includes('diff --git a/__pycache__') &&
+        !text.includes(`UNTRACKED FILES (not in this diff): ${CACHE_PATH}`),
+    ),
+    'no bytecode cache path appears in the changed-files block, diff excerpt or untracked line',
+  );
+  assert.ok(
+    calls.some((text) => text.includes(`- ${NEW_TEST}: NEW test file added`)),
+    'the real source change is still shown beside the ignored cache',
+  );
+  assert.ok(
+    checks.every((e) =>
+      (e.evidence?.changedFiles ?? []).every(
+        (f) => !f.path.includes('__pycache__') && !f.path.endsWith('.pyc'),
+      ) &&
+      (e.evidence?.diffFilesShown ?? []).every(
+        (p) => !p.includes('__pycache__') && !p.endsWith('.pyc'),
+      ),
+    ),
+    'the manifest names no bytecode cache path',
+  );
+
   // The stored record digest still carries no evidence excerpts.
   assert.ok(
     checks.every((e) => !String(e.digest).includes('CHANGED FILES SINCE RUN START')),
