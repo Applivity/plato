@@ -1533,3 +1533,87 @@ describe('observer digest provenance (A′–D′)', () => {
     },
   );
 });
+
+describe('Python bytecode caches stay out of the observer evidence (D49ht)', () => {
+  it.skipIf(!hasGit)(
+    'leaves __pycache__/*.pyc out of the digest blocks and the record manifest while a real source edit is shown',
+    async () => {
+      const root = tempDir('plato-cli-pycache-root-');
+      const env = environment();
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+      mkdirSync(join(root, 'src'), { recursive: true });
+      writeFileSync(join(root, 'src', 'a.py'), 'x = 1\n');
+      execFileSync('git', ['add', 'src/a.py'], { cwd: root });
+      execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
+
+      // A test run writes bytecode caches after the run-start baseline.
+      let turns = 0;
+      const worker = scripted(
+        [
+          {
+            tool: {
+              name: 'write_file',
+              input: { path: 'src/a.py', content: 'x = 2\n', overwrite: true },
+            },
+          },
+          { text: 'Updated a.py.' },
+        ],
+        () => {
+          turns += 1;
+          if (turns === 1) {
+            mkdirSync(join(root, 'src', '__pycache__'), { recursive: true });
+            writeFileSync(join(root, 'src', '__pycache__', 'a.cpython-312.pyc'), 'bytecode');
+            mkdirSync(join(root, 'stale'), { recursive: true });
+            writeFileSync(join(root, 'stale', 'old.pyo'), 'bytecode');
+          }
+        },
+      );
+      const seen: string[] = [];
+      const observer: ChatProvider = {
+        id: 'openai',
+        async completeTurn(req): Promise<TurnResponse> {
+          const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+          seen.push(block?.text ?? '');
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const result = await run({
+        root,
+        env,
+        mode: 'auto',
+        team: 'duo',
+        provider: worker,
+        observerProvider: () => observer,
+      });
+      expect(result.code).toBe(0);
+      expect(seen.length).toBeGreaterThanOrEqual(2);
+      const finalDigest = seen.find((text) => text.includes('FINAL ANSWER REVIEW')) ?? '';
+      expect(finalDigest).toContain('CHANGED FILES SINCE RUN START (from the baseline; tests first):');
+      expect(finalDigest).toContain('- src/a.py: existing, +1 -1');
+      for (const digest of seen) {
+        expect(digest).not.toContain('__pycache__');
+        expect(digest).not.toContain('.pyc');
+        expect(digest).not.toContain('.pyo');
+        expect(digest).not.toContain('UNTRACKED FILES');
+      }
+      const events = transcript(root, env);
+      const checks = events.filter((e) => e['type'] === 'observer-check');
+      expect(checks.length).toBeGreaterThanOrEqual(2);
+      for (const check of checks) {
+        const evidence = JSON.stringify(check['evidence'] ?? {});
+        expect(evidence).not.toContain('__pycache__');
+        expect(evidence).not.toContain('.pyc');
+        expect(evidence).not.toContain('.pyo');
+        expect(check['evidence']).toMatchObject({
+          changedFiles: [{ path: 'src/a.py', status: 'modified' }],
+        });
+      }
+    },
+  );
+});
