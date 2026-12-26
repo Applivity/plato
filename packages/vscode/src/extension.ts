@@ -65,6 +65,8 @@ import {
   addGuidanceHistory,
   type ObserverGuidanceEntry,
   toolDigestLine,
+  // Digest provenance fix A′ (2026-12-26): edit-tool calls that changed nothing.
+  noopEditLabel,
   // Observer hardening B/C (2026-12-26): deterministic completion checks and
   // the stash/timeline facts they take.
   CompletionTimeline,
@@ -10338,6 +10340,9 @@ class ChatHost {
     // the run's own tool events, kept in every mode (solo included).
     const completionTimeline = new CompletionTimeline();
     const stashTracker = new StashTracker();
+    // Digest provenance fix A′ (2026-12-26): labels of edit-tool calls that
+    // applied nothing, the newest four kept; shown on every check.
+    const noopEdits: string[] = [];
     // D49hh: only a git work tree has a real working-tree diff to read; plain
     // folders and the scripted tests keep the old, instant check path. The
     // baseline is captured before the worker starts, and the session vault
@@ -10439,9 +10444,11 @@ class ChatHost {
           outputState?: 'current' | 'stale';
           failureStashActive?: boolean;
           outputStashActive?: boolean;
+          noopEdits?: string[];
         } = {
           changes: [...evidence.changes],
           recentCommands: [...evidence.commands],
+          ...(noopEdits.length === 0 ? {} : { noopEdits: [...noopEdits] }),
           ...(evidence.failure === undefined ? {} : { failure: evidence.failure }),
           ...(evidence.output === undefined ? {} : { output: evidence.output }),
           ...(failureState === undefined ? {} : { failureState }),
@@ -10460,6 +10467,10 @@ class ChatHost {
             // Observer hardening B: the deterministic check flags ride into
             // the FINAL ANSWER REVIEW digest on a final check only.
             ...(completionFlags === undefined ? {} : { completionFlags }),
+            // Digest provenance fix A′ (2026-12-26): the run-start changed
+            // files ride on EVERY check (live and final), from the same
+            // per-check diff read.
+            ...(diff?.files === undefined ? {} : { changedFiles: diff.files }),
             ...(diff === undefined
               ? {}
               : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
@@ -10744,6 +10755,16 @@ class ChatHost {
       // Timeline: successful edits to non-doc files and finished foreground
       // test commands (core's shared rules).
       completionTimeline.noteTool(e.tool, e.args, e.ok !== false, Date.now());
+      // Digest provenance fix A′ (2026-12-26): an edit-tool call whose output
+      // says it wrote nothing is recorded so no check reads its patch as a
+      // change.
+      if (e.ok !== false && (e.tool === 'apply_diff' || e.tool === 'apply_patch')) {
+        const label = noopEditLabel(e.tool, e.args, e.excerpt ?? e.output);
+        if (label !== null) {
+          noopEdits.push(label);
+          if (noopEdits.length > 4) noopEdits.shift();
+        }
+      }
       if (e.tool === 'shell' && typeof args?.['command'] === 'string') {
         // Only a foreground command changes the stash state; a background
         // launch has not run yet.
