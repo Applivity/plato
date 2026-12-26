@@ -1319,3 +1319,35 @@ describe('changed-files provenance block (change A′, D49hs)', () => {
     expect(noopEditLabel('apply_diff', diffArgs, undefined)).toBeNull();
   });
 });
+
+describe('digest provenance prompt (change C′, D49hs)', () => {
+  it('explains the excerpt, the edit-tool excerpts and the existing-test rule', async () => {
+    let system = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          system = req.system;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    await o.observe('t', []);
+    expect(system).toContain('at most 1800 characters, changed test files first');
+    expect(system).toContain('can stop mid-file; a file not shown may still have changed');
+    expect(system).toContain('check the CHANGED FILES block');
+    expect(system).toContain('shows what the tool was asked to apply, not a confirmed change to the workspace');
+    expect(system).toContain('an edit can apply nothing');
+    expect(system).toContain('Do not claim that a test existed before this run');
+    expect(system).toContain('unless the CHANGED FILES block, a diff hunk, or a completion-check flag shows it');
+    // Output format, action schema and guidance-only rules unchanged.
+    expect(system).toContain('Answer with EXACTLY one line of');
+    expect(system).toContain('{"action":"noop"}');
+    expect(system).toContain('{"action":"guidance","message":"..."}');
+    expect(system).toContain('Be conservative: intervene only when clearly warranted');
+  });
+});

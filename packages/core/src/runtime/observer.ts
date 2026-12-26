@@ -1027,7 +1027,14 @@ const SYSTEM =
   'from before your last edit" is not a current result or failure. An output ' +
   'labelled "TREE WITHOUT YOUR CHANGE" ran while git stash was active and is ' +
   'not evidence about the current working tree. The working-tree diff shows ' +
-  'changes to tracked files made since this run started. If a ' +
+  'changes to tracked files made since this run started. The working-tree ' +
+  'diff is an excerpt (at most 1800 characters, changed test files first) ' +
+  'and can stop mid-file; a file not shown may still have changed — check ' +
+  'the CHANGED FILES block. An edit-tool change excerpt shows what the tool ' +
+  'was asked to apply, not a confirmed change to the workspace; an edit can ' +
+  'apply nothing. Do not claim that a test existed before this run, or that ' +
+  'existing tests were removed or modified, unless the CHANGED FILES block, ' +
+  'a diff hunk, or a completion-check flag shows it. If a ' +
   'YOUR PREVIOUS GUIDANCE line is in the ' +
   'digest, the coder has already seen that point: do not repeat it unless ' +
   'new evidence shows it is still unaddressed. The GUIDANCE SENT SO FAR list ' +
