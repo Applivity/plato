@@ -578,6 +578,7 @@ describe('philosopher context (D49hd)', () => {
       output: false,
       commands: 1,
       chars: expect.any(Number),
+      failureLabel: 'current',
     });
   });
 
@@ -692,6 +693,8 @@ describe('philosopher context (D49hd)', () => {
       output: true,
       commands: 1,
       chars: expect.any(Number),
+      diffFilesShown: ['a.py'],
+      outputLabel: 'current',
     });
   });
 
@@ -923,6 +926,7 @@ describe('philosopher context (D49hd)', () => {
       diff: true,
       output: false,
       chars: expect.any(Number),
+      diffFilesShown: ['a.py'],
     });
 
     diff = { text: '', truncated: false };
@@ -1526,5 +1530,82 @@ describe('observer digest state labels (observer hardening C)', () => {
     await watchers.reviewTurn();
     expect(seen[1]).toContain('LAST COMMAND OUTPUT (truncated):');
     expect(seen[1]).toContain('REAL_PASS');
+  });
+});
+
+describe('observer digest no-op edits (provenance)', () => {
+  it('names an edit-tool call that applied nothing as a no-op on the next check', async () => {
+    const seen: string[] = [];
+    const checks: Extract<AgentEvent, { type: 'observer-check' }>[] = [];
+    const provider: ChatProvider = {
+      id: 'openai',
+      async completeTurn(req) {
+        const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+        seen.push(block?.text ?? '');
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const { handles } = await createObservers(
+      [
+        {
+          name: 'Aristotle',
+          ref: 'stub:test-model',
+          role: '',
+          guidance: true,
+          pause: false,
+          cancel: false,
+          maxInterventions: 5,
+          hex: '#ffffff',
+        },
+      ],
+      { config: config(), env: { PLATO_KEY_STUB: 'sk-test' }, provider: () => provider },
+    );
+    const bus = new AgentBus();
+    const controller = new RunController();
+    bus.on((event) => {
+      if (event.type === 'observer-check') checks.push(event);
+    });
+    const watchers = watchObservers(
+      handles,
+      { bus, controller, task: 'do the work' },
+      { event: () => undefined, notice: () => undefined, paused: () => undefined },
+    );
+    bus.emit({
+      type: 'run-started',
+      runId: 'r',
+      task: 'do the work',
+      model: 'stub:test-model',
+      mode: 'auto',
+    });
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'apply_diff',
+      phase: 'done',
+      ok: true,
+      args: { path: 'tests/test_residue.py', diffs: [{ search: 'a', replace: 'a' }] },
+      output: 'no change: the SEARCH and REPLACE blocks are identical — nothing was written',
+    });
+    await watchers.reviewTurn();
+    expect(seen[0]).toContain('EDIT-TOOL CALLS THAT CHANGED NOTHING (no change applied):');
+    expect(seen[0]).toContain('- apply_diff tests/test_residue.py: no change applied');
+    expect(checks[0]?.evidence).toMatchObject({ noopEdits: 1 });
+    // A real change is not labelled a no-op.
+    bus.emit({
+      type: 'tool-event',
+      runId: 'r',
+      tool: 'apply_diff',
+      phase: 'done',
+      ok: true,
+      args: { path: 'src/a.ts', diffs: [{ search: 'a', replace: 'b' }] },
+      output: 'applied 1 block(s)',
+    });
+    await watchers.reviewTurn();
+    expect(seen[1]).toContain('- apply_diff tests/test_residue.py: no change applied');
+    expect(checks[1]?.evidence).toMatchObject({ noopEdits: 1 });
   });
 });

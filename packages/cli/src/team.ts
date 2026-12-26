@@ -21,6 +21,7 @@ import {
   guidanceDigestNote,
   loadDuoConfig,
   loadTeamConfig,
+  noopEditLabel,
   splitModelRef,
   toolDigestLine,
   type AgentBus,
@@ -333,6 +334,9 @@ export function watchObservers(
     // the same millisecond keep their real order.
     let eventSeq = 0;
     let lastEditSeq: number | undefined;
+    // Digest provenance fix: edit-tool calls that changed nothing, kept for
+    // the run so every later check is told an edit was a no-op (last 4).
+    const noopEdits: string[] = [];
     let errorNotified = false;
     let parseErrorNotified = false;
     let cutShortNotified = false;
@@ -396,7 +400,14 @@ export function watchObservers(
           ...snapshot,
           ...(diff === undefined
             ? {}
-            : { diff: diff.text, ...(diff.truncated ? { diffTruncated: true } : {}) }),
+            : {
+                diff: diff.text,
+                ...(diff.truncated ? { diffTruncated: true } : {}),
+                // Digest provenance fix A': the changed-file facts from the
+                // run-start baseline, on every check, live and final.
+                ...(diff.files === undefined ? {} : { changedFiles: diff.files }),
+              }),
+          ...(noopEdits.length === 0 ? {} : { noopEdits: [...noopEdits] }),
           ...(completionFlags.length === 0 ? {} : { completionFlags }),
         };
         const stats = evidenceStats(assembled);
@@ -405,6 +416,8 @@ export function watchObservers(
         // The final check also passes the completion-check flags on their own.
         const sentEvidence =
           assembled.diff === undefined &&
+          assembled.changedFiles === undefined &&
+          assembled.noopEdits === undefined &&
           stats === undefined &&
           completionFlags.length === 0
             ? undefined
@@ -609,6 +622,17 @@ export function watchObservers(
                 if (evidence.commands.length > EVIDENCE_MAX_COMMANDS) {
                   evidence.commands.shift();
                 }
+              }
+            }
+          }
+          // Digest provenance fix: an edit call that reported no change is
+          // named as such from now on; it is not evidence that a file changed.
+          if (event.tool === 'apply_diff' || event.tool === 'apply_patch') {
+            const label = noopEditLabel(event.tool, event.args, event.excerpt ?? event.output);
+            if (label !== null) {
+              noopEdits.push(label);
+              if (noopEdits.length > 4) {
+                noopEdits.shift();
               }
             }
           }

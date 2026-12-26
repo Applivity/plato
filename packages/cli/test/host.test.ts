@@ -871,6 +871,10 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         output: false,
         commands: 1,
         chars: expect.any(Number),
+        changedFiles: [{ path: 'a.py', status: 'modified' }],
+        changedFilesOmitted: 0,
+        diffFilesShown: ['a.py'],
+        diffFilesOmitted: 0,
       });
       expect(checks[1]?.['final']).toBe(true);
       expect(checks[1]?.['evidence']).toEqual({
@@ -880,6 +884,10 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
         output: false,
         commands: 1,
         chars: expect.any(Number),
+        changedFiles: [{ path: 'a.py', status: 'modified' }],
+        changedFilesOmitted: 0,
+        diffFilesShown: ['a.py'],
+        diffFilesOmitted: 0,
       });
       expect(String(check?.['digest'] ?? '')).not.toContain('WORKING TREE DIFF');
       expect(String(checks[1]?.['digest'] ?? '')).toContain('FINAL ANSWER REVIEW');
@@ -1452,6 +1460,76 @@ describe('deterministic completion checks (observer hardening B)', () => {
       expect(result.err).toContain('Completion check: ');
       const events = transcript(root, env);
       expect(events.filter((e) => e['type'] === 'completion-check')).toHaveLength(1);
+    },
+  );
+});
+
+describe('observer digest provenance (A′–D′)', () => {
+  it.skipIf(!hasGit)(
+    'passes the changed-file facts on every check, and a new test file reads as NEW in the live and final digests and in the record',
+    async () => {
+      const root = tempDir('plato-cli-provenance-root-');
+      const env = environment();
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+      writeFileSync(join(root, 'README.md'), 'sample\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: root });
+      execFileSync('git', ['commit', '-qm', 'baseline'], { cwd: root });
+
+      const seen: string[] = [];
+      const observer: ChatProvider = {
+        id: 'openai',
+        async completeTurn(req): Promise<TurnResponse> {
+          const block = req.messages[0]?.content[0] as { text?: string } | undefined;
+          seen.push(block?.text ?? '');
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const result = await run({
+        root,
+        env,
+        mode: 'auto',
+        team: 'duo',
+        provider: scripted([
+          {
+            tool: {
+              name: 'write_file',
+              input: {
+                path: 'test_new_thing.py',
+                content: 'def test_new():\n    assert True\n',
+              },
+            },
+          },
+          { text: 'Added the new test.' },
+        ]),
+        observerProvider: () => observer,
+      });
+      expect(result.code).toBe(0);
+      const line = '- test_new_thing.py: NEW test file added in this run (+2 -0)';
+      const finalDigest = seen.find((text) => text.includes('FINAL ANSWER REVIEW')) ?? '';
+      expect(finalDigest).toContain('CHANGED FILES SINCE RUN START (from the baseline; tests first):');
+      expect(finalDigest).toContain(line);
+      // The live check carries the same facts, not only the final check.
+      const liveDigest = seen.find((text) => !text.includes('FINAL ANSWER REVIEW')) ?? '';
+      expect(liveDigest).toContain('CHANGED FILES SINCE RUN START (from the baseline; tests first):');
+      expect(liveDigest).toContain(line);
+
+      const events = transcript(root, env);
+      const checks = events.filter((e) => e['type'] === 'observer-check');
+      const finalCheck = checks.find((c) => c['final'] === true);
+      const liveCheck = checks.find((c) => c['final'] !== true);
+      for (const check of [liveCheck, finalCheck]) {
+        expect(check?.['evidence']).toMatchObject({
+          changedFiles: [{ path: 'test_new_thing.py', status: 'added' }],
+        });
+      }
+      // The stored record digest keeps its rule: no evidence excerpts in it.
+      expect(String(finalCheck?.['digest'] ?? '')).not.toContain('CHANGED FILES SINCE RUN START');
     },
   );
 });
