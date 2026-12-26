@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -137,7 +137,75 @@ describe('readWorkspaceDiff (D49hh)', () => {
     const diff = await readWorkspaceDiff(dir);
     expect(diff).toBeDefined();
     expect(diff?.truncated).toBe(true);
-    expect(diff?.text.length).toBeLessThanOrEqual(EVIDENCE_DIFF_MAX_CHARS);
-    expect(diff?.text.endsWith('…')).toBe(true);
+    const [excerpt, notice] = diff!.text.split('\nDIFF EXCERPT TRUNCATED');
+    expect(excerpt!.length).toBeLessThanOrEqual(EVIDENCE_DIFF_MAX_CHARS);
+    expect(excerpt!.endsWith('…')).toBe(true);
+    expect(notice).toBe(' — not shown: rest of big.py');
+  });
+
+  it.skipIf(!hasGit)('puts changed test files first and names what the cut left out (B′)', async () => {
+    const dir = tempDir('plato-wd-order-');
+    initRepo(dir);
+    mkdirSync(join(dir, 'tests'));
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'tests/test_a.py'), 'def test_old():\n    assert 1 == 1\n');
+    for (const name of ['src/a.py', 'src/b.py', 'src/c.py', 'src/d.py', 'src/e.py', 'src/f.py']) {
+      writeFileSync(join(dir, name), 'old\n');
+    }
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'init');
+
+    writeFileSync(
+      join(dir, 'tests/test_a.py'),
+      'def test_old():\n    assert 1 == 1\n\ndef test_new():\n    assert 2 == 2\n',
+    );
+    for (const name of ['src/a.py', 'src/b.py', 'src/c.py', 'src/d.py', 'src/e.py', 'src/f.py']) {
+      writeFileSync(join(dir, name), 'line\n'.repeat(400));
+    }
+    const ws = await readWorkspaceDiff(dir);
+    expect(ws?.truncated).toBe(true);
+    // The test hunk is inside the 1800-char excerpt, before every source file.
+    expect(ws?.text).toContain('diff --git a/tests/test_a.py b/tests/test_a.py');
+    expect(ws?.text).toContain('+def test_new():');
+    expect(ws?.text.indexOf('tests/test_a.py')).toBeLessThan(ws!.text.indexOf('src/a.py'));
+    // The cut notice names the files that were not shown at all.
+    expect(ws?.text).toContain(
+      'DIFF EXCERPT TRUNCATED — not shown: src/b.py, src/c.py, src/d.py, src/e.py (+1 more)',
+    );
+    // The changed-file facts keep git order and still list every file.
+    expect(ws?.files?.map((f) => f.path)).toEqual([
+      'src/a.py',
+      'src/b.py',
+      'src/c.py',
+      'src/d.py',
+      'src/e.py',
+      'src/f.py',
+      'tests/test_a.py',
+    ]);
+  });
+
+  it.skipIf(!hasGit)('keeps the UNTRACKED FILES line visible after the cut (B′)', async () => {
+    const dir = tempDir('plato-wd-untracked-cut-');
+    initRepo(dir);
+    writeFileSync(join(dir, 'src.py'), 'old\n');
+    git(dir, 'add', 'src.py');
+    git(dir, 'commit', '-qm', 'init');
+    const reader = await createWorkspaceDiffReader(dir);
+    writeFileSync(join(dir, 'src.py'), 'line\n'.repeat(800));
+    mkdirSync(join(dir, 'tests'));
+    writeFileSync(join(dir, 'tests/test_new.py'), 'def test_new():\n    pass\n');
+    const ws = await reader!();
+    expect(ws?.truncated).toBe(true);
+    expect(ws?.text).toContain('DIFF EXCERPT TRUNCATED — not shown: rest of src.py');
+    expect(ws?.text).toContain('UNTRACKED FILES (not in this diff): tests/test_new.py');
+    expect(ws!.text.indexOf('UNTRACKED FILES')).toBeGreaterThan(
+      ws!.text.indexOf('DIFF EXCERPT TRUNCATED'),
+    );
+    expect(ws?.files).toEqual(
+      expect.arrayContaining([
+        { path: 'tests/test_new.py', status: 'added', removedLines: 0, addedLines: 2 },
+        expect.objectContaining({ path: 'src.py', status: 'modified' }),
+      ]),
+    );
   });
 });

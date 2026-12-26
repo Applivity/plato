@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { isSecretPath } from '../security/secrets.js';
 import {
   changedFilesFromDiff,
+  isTestFile,
   type CompletionDiffFile,
 } from './completion-check.js';
 import { EVIDENCE_DIFF_MAX_CHARS } from './observer.js';
@@ -32,6 +33,36 @@ export interface WorkspaceDiffOptions {
 const MAX_UNTRACKED_NAMES = 8;
 /** A′: how many new untracked files the changed-file facts list at most. */
 const MAX_UNTRACKED_FACT_FILES = 50;
+
+/** Change B′ (D49hs): boundary between excerpt and the lines a cut cannot remove. */
+const DIFF_CUT_NOTICE_PREFIX = 'DIFF EXCERPT TRUNCATED — not shown: ';
+const DIFF_OMITTED_NAMES = 4;
+
+interface DiffSection {
+  path: string;
+  text: string;
+}
+
+function splitDiffSections(diff: string): DiffSection[] {
+  if (diff.length === 0) return [];
+  const parts = diff.split(/(?=^diff --git )/m).filter((p) => p.length > 0);
+  return parts.map((part) => {
+    const m = /^diff --git a\/(.+?) b\/(.+)$/m.exec(part);
+    const path = m === null ? '' : m[2]!.replace(/\\/g, '/');
+    return { path, text: part };
+  });
+}
+
+function cutNotice(omitted: string[], lastPartial: string | undefined): string {
+  if (omitted.length === 0) {
+    return lastPartial === undefined
+      ? `${DIFF_CUT_NOTICE_PREFIX}the rest of the diff`
+      : `${DIFF_CUT_NOTICE_PREFIX}rest of ${lastPartial}`;
+  }
+  const named = omitted.slice(0, DIFF_OMITTED_NAMES).map((p) => p || '(unknown file)');
+  const more = omitted.length - named.length;
+  return `${DIFF_CUT_NOTICE_PREFIX}${named.join(', ')}${more > 0 ? ` (+${more} more)` : ''}`;
+}
 
 function countFileLines(root: string, rel: string): number {
   try {
@@ -154,7 +185,15 @@ export async function readWorkspaceDiff(
   }
   const tracked = filterProtectedFiles(out.trimEnd());
   const files = changedFilesFromDiff(tracked);
-  let text = tracked;
+  // Change B′: changed TEST files come first in the excerpt, so a test hunk
+  // is not pushed out by source files in path order; the order inside each
+  // group stays git's. The facts in `files` keep git order.
+  const sections = splitDiffSections(tracked);
+  const ordered = [
+    ...sections.filter((s) => s.path.length > 0 && isTestFile(s.path)),
+    ...sections.filter((s) => s.path.length === 0 || !isTestFile(s.path)),
+  ];
+  let text = ordered.map((s) => s.text).join('');
   // `git diff` never shows new untracked files, and a file created through
   // the shell has no edit-tool excerpt either. Protected and baseline-untracked
   // paths are left out. A′: a new untracked file is a file ADDED in this run,
@@ -177,9 +216,10 @@ export async function readWorkspaceDiff(
     });
   }
   const fresh = freshAll.slice(0, MAX_UNTRACKED_NAMES);
-  if (fresh.length > 0) {
-    const line = `UNTRACKED FILES (not in this diff): ${fresh.join(', ')}`;
-    text = text.length > 0 ? `${text}\n${line}` : line;
+  const rawUntracked =
+    fresh.length > 0 ? `UNTRACKED FILES (not in this diff): ${fresh.join(', ')}` : '';
+  if (rawUntracked.length > 0) {
+    text = text.length > 0 ? `${text}\n${rawUntracked}` : rawUntracked;
   }
   if (options.scrub !== undefined) {
     text = options.scrub(text);
@@ -191,11 +231,30 @@ export async function readWorkspaceDiff(
   if (text.length <= EVIDENCE_DIFF_MAX_CHARS) {
     return { text, truncated: false, files };
   }
-  return {
-    text: `${text.slice(0, EVIDENCE_DIFF_MAX_CHARS - 1)}…`,
-    truncated: true,
-    files,
-  };
+  const clipped = `${text.slice(0, EVIDENCE_DIFF_MAX_CHARS - 1)}…`;
+  // Change B′: name what the cut left out, and keep the UNTRACKED FILES line
+  // (new files, new test files included) after the cut where it cannot be lost.
+  const shownAt = new Set<string>();
+  let pos = 0;
+  let lastPartial: string | undefined;
+  const cutAt = EVIDENCE_DIFF_MAX_CHARS - 1;
+  for (const section of ordered) {
+    if (pos < cutAt) {
+      if (section.path.length > 0) shownAt.add(section.path);
+      lastPartial = section.path.length > 0 ? section.path : undefined;
+    }
+    pos += section.text.length;
+  }
+  const omitted = ordered
+    .map((s) => s.path)
+    .filter((p) => p.length > 0 && !shownAt.has(p));
+  let body = `${clipped}\n${cutNotice(omitted, lastPartial)}`;
+  if (rawUntracked.length > 0 && !clipped.includes(rawUntracked)) {
+    const untracked =
+      options.scrub === undefined ? rawUntracked : options.scrub(rawUntracked);
+    body += `\n${untracked}`;
+  }
+  return { text: body, truncated: true, files };
 }
 
 /**
