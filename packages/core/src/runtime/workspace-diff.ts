@@ -64,6 +64,22 @@ function cutNotice(omitted: string[], lastPartial: string | undefined): string {
   return `${DIFF_CUT_NOTICE_PREFIX}${named.join(', ')}${more > 0 ? ` (+${more} more)` : ''}`;
 }
 
+/**
+ * D49ht: a Python bytecode cache path — any path segment is `__pycache__`, or
+ * the file name ends with `.pyc` / `.pyo` (case-insensitive). Python writes
+ * these during test runs; they are not the worker's change and never enter the
+ * observer's evidence. Ordinary names that merely contain those letters are
+ * not cache paths.
+ */
+export function isBytecodeCachePath(path: string): boolean {
+  const clean = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const parts = clean.split('/').filter((s) => s.length > 0);
+  if (parts.length === 0) return false;
+  if (parts.some((s) => s === '__pycache__')) return true;
+  const base = parts[parts.length - 1]!.toLowerCase();
+  return base.endsWith('.pyc') || base.endsWith('.pyo');
+}
+
 function countFileLines(root: string, rel: string): number {
   try {
     const content = readFileSync(join(root, rel), 'utf8');
@@ -114,7 +130,7 @@ function runGit(
   });
 }
 
-/** Drops whole diff sections for protected files (local.properties, .env, ...). */
+/** Drops whole diff sections for protected files (local.properties, .env, ...) and Python bytecode caches (D49ht). */
 function filterProtectedFiles(diff: string): string {
   if (diff.length === 0) {
     return diff;
@@ -124,7 +140,13 @@ function filterProtectedFiles(diff: string): string {
   for (const part of parts) {
     if (part.length === 0) continue;
     const match = /^diff --git a\/(.+?) b\/(.+)$/m.exec(part);
-    if (match !== null && (isSecretPath(match[1]!) || isSecretPath(match[2]!))) {
+    if (
+      match !== null &&
+      (isSecretPath(match[1]!) ||
+        isSecretPath(match[2]!) ||
+        isBytecodeCachePath(match[1]!) ||
+        isBytecodeCachePath(match[2]!))
+    ) {
       continue;
     }
     kept.push(part);
@@ -201,7 +223,9 @@ export async function readWorkspaceDiff(
   // from disk); a new test file must read as NEW, never as an existing test.
   const freshAll = untrackedNow.filter(
     (name) =>
-      !isSecretPath(name) && options.untrackedBaseline?.has(name) !== true,
+      !isSecretPath(name) &&
+      !isBytecodeCachePath(name) &&
+      options.untrackedBaseline?.has(name) !== true,
   );
   const known = new Set(files.map((f) => f.path));
   for (const name of freshAll.slice(0, MAX_UNTRACKED_FACT_FILES)) {
