@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isSecretPath } from '../security/secrets.js';
 import {
@@ -30,6 +30,19 @@ export interface WorkspaceDiffOptions {
 }
 
 const MAX_UNTRACKED_NAMES = 8;
+/** A′: how many new untracked files the changed-file facts list at most. */
+const MAX_UNTRACKED_FACT_FILES = 50;
+
+function countFileLines(root: string, rel: string): number {
+  try {
+    const content = readFileSync(join(root, rel), 'utf8');
+    if (content.length === 0) return 0;
+    const lines = content.split('\n');
+    return content.endsWith('\n') ? lines.length - 1 : lines.length;
+  } catch {
+    return 0;
+  }
+}
 
 /**
  * D49hh: avoids one process spawn per check in a folder that is not a git work
@@ -143,15 +156,27 @@ export async function readWorkspaceDiff(
   const files = changedFilesFromDiff(tracked);
   let text = tracked;
   // `git diff` never shows new untracked files, and a file created through
-  // the shell has no edit-tool excerpt either. Names alone tell the check
-  // that something new exists; protected and baseline-untracked paths are
-  // left out.
-  const fresh = untrackedNow
-    .filter(
-      (name) =>
-        !isSecretPath(name) && options.untrackedBaseline?.has(name) !== true,
-    )
-    .slice(0, MAX_UNTRACKED_NAMES);
+  // the shell has no edit-tool excerpt either. Protected and baseline-untracked
+  // paths are left out. A′: a new untracked file is a file ADDED in this run,
+  // so it also joins the changed-file facts (status 'added', line count read
+  // from disk); a new test file must read as NEW, never as an existing test.
+  const freshAll = untrackedNow.filter(
+    (name) =>
+      !isSecretPath(name) && options.untrackedBaseline?.has(name) !== true,
+  );
+  const known = new Set(files.map((f) => f.path));
+  for (const name of freshAll.slice(0, MAX_UNTRACKED_FACT_FILES)) {
+    const path = name.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (known.has(path)) continue;
+    known.add(path);
+    files.push({
+      path,
+      status: 'added',
+      removedLines: 0,
+      addedLines: countFileLines(root, name),
+    });
+  }
+  const fresh = freshAll.slice(0, MAX_UNTRACKED_NAMES);
   if (fresh.length > 0) {
     const line = `UNTRACKED FILES (not in this diff): ${fresh.join(', ')}`;
     text = text.length > 0 ? `${text}\n${line}` : line;

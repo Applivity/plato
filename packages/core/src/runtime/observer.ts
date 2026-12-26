@@ -8,6 +8,8 @@ import type { ChatProvider, TurnResponse } from '../providers/types.js';
 import type { ToolPhase } from './bus.js';
 import {
   formatCompletionFlags,
+  isTestFile,
+  type CompletionDiffFile,
   type CompletionFlag,
   type StashEvidence,
 } from './completion-check.js';
@@ -134,6 +136,17 @@ export interface ObserverEvidence {
   failureStashActive?: boolean;
   /** Change C3 (D49hs): the shown output ran while a git stash was active. */
   outputStashActive?: boolean;
+  /**
+   * Change A′ (D49hs): changed-file facts against the run-start baseline, from
+   * the FULL diff (`WorkspaceDiff.files`). Shown as the compact CHANGED FILES
+   * block on every check; `added` means the file is new in this run.
+   */
+  changedFiles?: CompletionDiffFile[];
+  /**
+   * Change A′ (D49hs): labels of edit-tool calls that applied nothing, e.g.
+   * `apply_diff tests/test_residue.py` (see `noopEditLabel`).
+   */
+  noopEdits?: string[];
 }
 
 export interface ObserverEvidenceStats {
@@ -249,6 +262,162 @@ function evidenceTarget(args: unknown): string {
     return clipCommandLine(a['command']);
   }
   return '';
+}
+
+/** Change A′ (D49hs): heading and bound of the CHANGED FILES block. */
+export const CHANGED_FILES_HEADING =
+  'CHANGED FILES SINCE RUN START (from the baseline; tests first):';
+export const CHANGED_FILES_BLOCK_MAX_CHARS = 500;
+/** Change A′ (D49hs): heading and bound of the no-op edit block. */
+export const NOOP_EDITS_HEADING =
+  'EDIT-TOOL CALLS THAT CHANGED NOTHING (no change applied):';
+export const NOOP_EDITS_MAX_SHOWN = 4;
+const NOOP_LABEL_MAX_CHARS = 160;
+
+export interface ChangedFilesBlock {
+  text: string;
+  /** The file lines printed (path and status only). */
+  shown: Array<{ path: string; status: CompletionDiffFile['status'] }>;
+  /** Changed files folded into `+N more files`. */
+  omitted: number;
+}
+
+function changedFileLine(f: CompletionDiffFile): string {
+  const added = f.addedLines ?? 0;
+  const test = isTestFile(f.path);
+  const counts = `+${added} -${f.removedLines}`;
+  if (f.status === 'added') {
+    return test
+      ? `- ${f.path}: NEW test file added in this run (+${added} -0)`
+      : `- ${f.path}: new file added in this run (+${added} -0)`;
+  }
+  if (f.status === 'deleted') {
+    return test
+      ? `- ${f.path}: existing test file DELETED in this run (-${f.removedLines})`
+      : `- ${f.path}: DELETED in this run (-${f.removedLines})`;
+  }
+  if (f.status === 'renamed') {
+    return test
+      ? `- ${f.path}: test file renamed (${counts})`
+      : `- ${f.path}: renamed (${counts})`;
+  }
+  if (test) {
+    return f.removedLines > 0
+      ? `- ${f.path}: existing test file, ${f.removedLines} line${f.removedLines === 1 ? '' : 's'} removed or replaced (${counts})`
+      : `- ${f.path}: existing test file edited, no existing lines removed (${counts})`;
+  }
+  return f.removedLines > 0
+    ? `- ${f.path}: existing, ${counts}`
+    : `- ${f.path}: edited, no existing lines removed (${counts})`;
+}
+
+/**
+ * Change A′ (D49hs): the compact CHANGED FILES block built from the run-start
+ * baseline facts. Changed test files come first and new-in-this-run test files
+ * are named NEW; files beyond the size bound are folded into `+N more files`.
+ */
+export function formatChangedFiles(
+  files: readonly CompletionDiffFile[] | undefined,
+): ChangedFilesBlock | null {
+  if (files === undefined || files.length === 0) return null;
+  const sorted = [...files].sort((a, b) => {
+    const ta = isTestFile(a.path) ? 0 : 1;
+    const tb = isTestFile(b.path) ? 0 : 1;
+    if (ta !== tb) return ta - tb;
+    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  });
+  const shown: ChangedFilesBlock['shown'] = [];
+  const lines: string[] = [];
+  let used = CHANGED_FILES_HEADING.length;
+  for (let i = 0; i < sorted.length; i++) {
+    const f = sorted[i]!;
+    const line = changedFileLine(f);
+    const remaining = sorted.length - i - 1;
+    const reserve =
+      remaining > 0
+        ? `\n+${remaining} more file${remaining === 1 ? '' : 's'}`.length
+        : 0;
+    if (used + 1 + line.length + reserve > CHANGED_FILES_BLOCK_MAX_CHARS) {
+      if (shown.length === 0) {
+        const room = Math.max(
+          10,
+          CHANGED_FILES_BLOCK_MAX_CHARS - used - 1 - reserve,
+        );
+        lines.push(`${line.slice(0, room - 1)}…`);
+        shown.push({ path: f.path, status: f.status });
+      }
+      break;
+    }
+    lines.push(line);
+    shown.push({ path: f.path, status: f.status });
+    used += 1 + line.length;
+  }
+  const omitted = sorted.length - shown.length;
+  if (omitted > 0) {
+    lines.push(`+${omitted} more file${omitted === 1 ? '' : 's'}`);
+  }
+  return { text: [CHANGED_FILES_HEADING, ...lines].join('\n'), shown, omitted };
+}
+
+export interface NoopEditsBlock {
+  text: string;
+  shown: string[];
+}
+
+/**
+ * Change A′ (D49hs): edit-tool calls that applied nothing. The newest four
+ * labels are shown; the model must not read their patch text as a change.
+ */
+export function formatNoopEdits(
+  list: readonly string[] | undefined,
+): NoopEditsBlock | null {
+  if (list === undefined) return null;
+  const clean = list
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length > 0);
+  if (clean.length === 0) return null;
+  const shown = clean
+    .slice(-NOOP_EDITS_MAX_SHOWN)
+    .map((s) =>
+      s.length > NOOP_LABEL_MAX_CHARS ? `${s.slice(0, NOOP_LABEL_MAX_CHARS - 1)}…` : s,
+    );
+  const lines = [NOOP_EDITS_HEADING, ...shown.map((s) => `- ${s}: no change applied`)];
+  return { text: lines.join('\n'), shown };
+}
+
+/**
+ * Change A′ (D49hs): the label for an edit-tool call whose output says it
+ * wrote nothing (`no change:` / `applied 0 block(s)` / `no changes (`), or
+ * null for a real change, another tool, or no output.
+ */
+export function noopEditLabel(
+  tool: string,
+  args: unknown,
+  output: string | null | undefined,
+): string | null {
+  if (tool !== 'apply_diff' && tool !== 'apply_patch') return null;
+  if (typeof output !== 'string') return null;
+  const trimmed = output.trim();
+  const noop =
+    /^no change\b/i.test(trimmed) ||
+    /^applied 0 block\(s\)/i.test(trimmed) ||
+    /^no changes \(/i.test(trimmed);
+  if (!noop) return null;
+  const paths: string[] = [];
+  if (typeof args === 'object' && args !== null) {
+    const a = args as Record<string, unknown>;
+    if (typeof a['path'] === 'string') paths.push(a['path']);
+    if (Array.isArray(a['patches'])) {
+      for (const raw of a['patches']) {
+        if (typeof raw === 'object' && raw !== null) {
+          const p = (raw as Record<string, unknown>)['path'];
+          if (typeof p === 'string') paths.push(p);
+        }
+      }
+    }
+  }
+  const target = paths.length === 0 ? '' : ` ${clipPathLine(paths.join(', '))}`;
+  return `${tool}${target}`;
 }
 
 function recentCommandOf(item: string | RecentCommand): {
@@ -980,6 +1149,14 @@ export class ObserverAgent {
     const sharedGuidance = guidanceHistoryNote(this.opts.guidanceHistory ?? []);
     if (sharedGuidance !== null) {
       lines.push(sharedGuidance.text);
+    }
+    const changedBlock = formatChangedFiles(evidence?.changedFiles);
+    if (changedBlock !== null) {
+      lines.push(changedBlock.text);
+    }
+    const noopBlock = formatNoopEdits(evidence?.noopEdits);
+    if (noopBlock !== null) {
+      lines.push(noopBlock.text);
     }
     const shown =
       evidence === undefined

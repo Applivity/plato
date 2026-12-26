@@ -418,6 +418,28 @@ describe('completion checks: digest and diff parsing (change B)', () => {
     expect(flags.map((f) => f.id)).toEqual(['B1']);
   });
 
+  it.skipIf(!hasGit)('lists a new untracked file as added in WorkspaceDiff.files (A′)', async () => {
+    const dir = tempDir('plato-cc-newtest-');
+    initRepo(dir);
+    writeFileSync(join(dir, 'a.py'), 'value = 1\n');
+    git(dir, 'add', 'a.py');
+    git(dir, 'commit', '-qm', 'init');
+    const reader = await createWorkspaceDiffReader(dir);
+    expect(reader).toBeDefined();
+    writeFileSync(join(dir, 'tests_new.py'), 'def test_one():\n    pass\n');
+    writeFileSync(join(dir, 'src_new.py'), 'a = 1\nb = 2');
+    const ws = await reader!();
+    expect(ws?.files).toEqual(
+      expect.arrayContaining([
+        { path: 'tests_new.py', status: 'added', removedLines: 0, addedLines: 2 },
+        { path: 'src_new.py', status: 'added', removedLines: 0, addedLines: 2 },
+      ]),
+    );
+    expect(ws?.text).toContain('UNTRACKED FILES (not in this diff):');
+    // A new file never fires B1; a new test file is still reported as added.
+    expect(completionChecks({ diff: ws?.files }).map((f) => f.id)).toEqual([]);
+  });
+
   it.skipIf(!hasGit)('reads the stash count at the end of a run', async () => {
     const dir = tempDir('plato-stash-');
     initRepo(dir);

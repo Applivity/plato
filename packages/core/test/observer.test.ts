@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHANGED_FILES_BLOCK_MAX_CHARS,
+  CHANGED_FILES_HEADING,
   DIGEST_PATH_MAX_CHARS,
   GUIDANCE_HISTORY_MAX_CHARS,
   GUIDANCE_HISTORY_MAX_ENTRIES,
@@ -11,6 +13,7 @@ import {
   EVIDENCE_FINAL_ANSWER_MAX_CHARS,
   EVIDENCE_OUTPUT_MAX_CHARS,
   GUIDANCE_DIGEST_MAX_CHARS,
+  NOOP_EDITS_HEADING,
   ObserverAgent,
   RECAP_MAX_CHARS,
   STASH_ACTIVE_LABEL,
@@ -24,8 +27,11 @@ import {
   commandOutputEvidence,
   evidenceStats,
   failureEvidence,
+  formatChangedFiles,
+  formatNoopEdits,
   guidanceDigestNote,
   guidanceHistoryNote,
+  noopEditLabel,
 } from '../src/runtime/observer.js';
 import type { ObserverGuidanceEntry } from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
@@ -1207,5 +1213,109 @@ describe('final-answer review prompt (change E)', () => {
     expect(system).toContain('{"action":"pause","message":"..."}');
     expect(system).toContain('{"action":"cancel","message":"..."}');
     expect(system).toContain('Be conservative: intervene only when clearly warranted');
+  });
+});
+
+describe('changed-files provenance block (change A′, D49hs)', () => {
+  const files = [
+    { path: 'src/a.py', status: 'modified' as const, removedLines: 1, addedLines: 3 },
+    { path: 'tests/test_y.py', status: 'modified' as const, removedLines: 2, addedLines: 3 },
+    { path: 'tests/test_x.py', status: 'added' as const, removedLines: 0, addedLines: 40 },
+    { path: 'tests/test_z.py', status: 'modified' as const, removedLines: 0, addedLines: 5 },
+  ];
+
+  it('names new test files, existing test files with removals and pure additions plainly, tests first', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], { changes: [], changedFiles: files });
+    expect(d).toContain(CHANGED_FILES_HEADING);
+    const lines = d.slice(d.indexOf(CHANGED_FILES_HEADING)).split('\n');
+    expect(lines[1]).toBe('- tests/test_x.py: NEW test file added in this run (+40 -0)');
+    expect(lines[2]).toBe(
+      '- tests/test_y.py: existing test file, 2 lines removed or replaced (+3 -2)',
+    );
+    expect(lines[3]).toBe(
+      '- tests/test_z.py: existing test file edited, no existing lines removed (+5 -0)',
+    );
+    expect(lines[4]).toBe('- src/a.py: existing, +3 -1');
+    // Test lines precede the source line.
+    expect(d.indexOf('tests/test_x.py')).toBeLessThan(d.indexOf('src/a.py'));
+    // The block is on a live check too, not only the final one.
+    expect(d).not.toContain('FINAL ANSWER REVIEW');
+  });
+
+  it('covers deleted tests, pure-addition source edits and deleted source files', () => {
+    const block = formatChangedFiles([
+      { path: 'tests/test_old.py', status: 'deleted', removedLines: 20, addedLines: 0 },
+      { path: 'src/b.py', status: 'modified', removedLines: 0, addedLines: 5 },
+      { path: 'src/c.py', status: 'deleted', removedLines: 7, addedLines: 0 },
+      { path: 'src/new.py', status: 'added', removedLines: 0, addedLines: 12 },
+    ]);
+    expect(block?.text).toContain('- tests/test_old.py: existing test file DELETED in this run (-20)');
+    expect(block?.text).toContain('- src/b.py: edited, no existing lines removed (+5 -0)');
+    expect(block?.text).toContain('- src/c.py: DELETED in this run (-7)');
+    expect(block?.text).toContain('- src/new.py: new file added in this run (+12 -0)');
+    expect(block?.omitted).toBe(0);
+  });
+
+  it('folds files beyond the bound into "+N more files" and stays within the block bound', () => {
+    const many = Array.from({ length: 15 }, (_, i) => ({
+      path: `tests/test_case_${String(i).padStart(2, '0')}_long_name.py`,
+      status: 'modified' as const,
+      removedLines: 1,
+      addedLines: 4,
+    }));
+    const block = formatChangedFiles(many);
+    expect(block).not.toBeNull();
+    expect(block!.text.length).toBeLessThanOrEqual(CHANGED_FILES_BLOCK_MAX_CHARS + 1);
+    expect(block!.shown.length).toBeLessThan(15);
+    expect(block!.shown.length + block!.omitted).toBe(15);
+    expect(block!.text).toMatch(new RegExp(`\\+${block!.omitted} more files?$`));
+    expect(formatChangedFiles([])).toBeNull();
+    expect(formatChangedFiles(undefined)).toBeNull();
+    // Same input in any order gives the same block.
+    const reversed = [...files].reverse();
+    expect(formatChangedFiles(reversed)!.text).toBe(formatChangedFiles(files)!.text);
+  });
+
+  it('shows no-op edit calls in their own block and never as changed files', () => {
+    const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+    const d = o.digest('t', [], {
+      changes: [],
+      changedFiles: [{ path: 'src/a.py', status: 'modified', removedLines: 1, addedLines: 2 }],
+      noopEdits: ['apply_diff tests/test_residue.py'],
+    });
+    expect(d).toContain(NOOP_EDITS_HEADING);
+    expect(d).toContain('- apply_diff tests/test_residue.py: no change applied');
+    expect(d.indexOf(CHANGED_FILES_HEADING)).toBeLessThan(d.indexOf(NOOP_EDITS_HEADING));
+
+    const block = formatNoopEdits(['a', 'b', 'c', 'd', 'e']);
+    expect(block?.shown).toEqual(['b', 'c', 'd', 'e']);
+    expect(formatNoopEdits([])).toBeNull();
+    expect(formatNoopEdits(undefined)).toBeNull();
+  });
+
+  it('labels only real no-op outputs as no-op edits', () => {
+    const diffArgs = { path: 'tests/test_residue.py' };
+    expect(
+      noopEditLabel('apply_diff', diffArgs, 'no change: the edits cancel each other out — nothing was written'),
+    ).toBe('apply_diff tests/test_residue.py');
+    expect(noopEditLabel('apply_diff', diffArgs, 'no change: the SEARCH and REPLACE blocks are identical — nothing was written')).toBe(
+      'apply_diff tests/test_residue.py',
+    );
+    expect(noopEditLabel('apply_diff', diffArgs, 'applied 0 block(s), no-op 2, 1 unchanged')).toBe(
+      'apply_diff tests/test_residue.py',
+    );
+    expect(
+      noopEditLabel(
+        'apply_patch',
+        { patches: [{ path: 'a.py' }, { path: 'b.py' }] },
+        'no changes (2 file(s) already applied)',
+      ),
+    ).toBe('apply_patch a.py, b.py');
+    expect(noopEditLabel('apply_diff', diffArgs, 'applied 1 block(s), no-op 0')).toBeNull();
+    expect(noopEditLabel('apply_diff', diffArgs, 'patched 1 file(s)\na.py: 1 block(s), no-op 0')).toBeNull();
+    expect(noopEditLabel('write_file', { path: 'a.py' }, 'created a.py')).toBeNull();
+    expect(noopEditLabel('shell', { command: 'pytest' }, 'no change: text')).toBeNull();
+    expect(noopEditLabel('apply_diff', diffArgs, undefined)).toBeNull();
   });
 });
