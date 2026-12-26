@@ -214,12 +214,31 @@ try {
       'record digest omits the live command history',
     );
   }
+  // Digest provenance D′ (2026-12-26): the evidence manifest adds changed
+  // files (path and status only), the files shown in the diff excerpt and the
+  // heading labels used; the old count fields are unchanged.
+  const manifest1 = {
+    changedFiles: [{ path: 'ev-a.txt', status: 'added' }],
+    changedFilesOmitted: 0,
+    diffFilesShown: ['ev-a.txt'],
+    diffFilesOmitted: 0,
+  };
+  const manifest3 = {
+    changedFiles: [
+      { path: 'ev-a.txt', status: 'added' },
+      { path: 'tracked.py', status: 'modified' },
+    ],
+    changedFilesOmitted: 0,
+    diffFilesShown: ['tracked.py', 'ev-a.txt'],
+    diffFilesOmitted: 0,
+  };
   assert.deepEqual(checks[0].evidence, {
     changes: 1,
     failure: false,
     diff: hasGit,
     output: false,
     chars: checks[0].evidence.chars,
+    ...(hasGit ? manifest1 : {}),
   });
   assert.deepEqual(checks[1].evidence, {
     changes: 0,
@@ -228,6 +247,7 @@ try {
     output: false,
     commands: 1,
     chars: checks[1].evidence.chars,
+    ...(hasGit ? { ...manifest1, failureLabel: 'plain' } : {}),
   });
   assert.deepEqual(checks[2].evidence, {
     changes: 0,
@@ -236,6 +256,7 @@ try {
     output: false,
     commands: 2,
     chars: checks[2].evidence.chars,
+    ...(hasGit ? { ...manifest3, failureLabel: 'plain' } : {}),
   });
   assert.deepEqual(checks[3].evidence, {
     changes: 0,
@@ -244,6 +265,7 @@ try {
     output: true,
     commands: 3,
     chars: checks[3].evidence.chars,
+    ...(hasGit ? { ...manifest3, outputLabel: 'plain' } : {}),
   });
   assert.equal(checks[4].final, true, 'the last check is marked as the completion gate');
   assert.deepEqual(checks[4].evidence, {
@@ -253,6 +275,7 @@ try {
     output: true,
     commands: 3,
     chars: checks[4].evidence.chars,
+    ...(hasGit ? { ...manifest3, outputLabel: 'plain' } : {}),
   });
   assert.ok(
     checks[4].digest.includes('FINAL ANSWER REVIEW'),
