@@ -12757,3 +12757,175 @@ supersede 0.31.66 / 0.5.48 (the published pre-repair versions of this round);
   proving-ground matrix passed 54/54 runs (above). Live Visual Studio 2026
   0.5.49 light-theme check passed (evidence
   `/Users/ai/Desktop/plato-artifacts/live-0549-evidence/EVIDENCE.md`; above).
+
+
+**D49hs — observer hardening A–E and the digest provenance fix A′–D′: the final-answer review survives a spent budget, completion checks are deterministic, and the evidence window shows what changed (VS Code 0.31.70; Visual Studio 0.5.50; CLI 0.5.31; Repairs; 2026-12-26; release prep 2026-12-27).**
+
+The observer hardening came in two rounds, both driven by the SWE-bench
+observer study. The first round, changes A–E, was built as CLI 0.5.29 and VS
+Code 0.31.68 (internal builds). In the study's after-wave, the Sonnet-worker
+wave met both guidance bars (19 guidance messages, 1 pure false alarm, 1
+material false claim), but the DeepSeek-worker wave failed the
+material-false-claim bar (15 of 61 = 24.6% against the 20% bar), so the
+package was not accepted as written. The revised diagnosis found the cause in
+the observer's evidence window: the working-tree diff excerpt was clipped in
+path order, raw edit-tool excerpts did not say whether an edit changed
+anything or whether a test file was new, and the digest had no changed-file
+facts. The second round, the provenance fix A′–D′, was built as CLI 0.5.30 and
+VS Code 0.31.69 (internal builds). The re-verification wave (After-DeepSeek-2)
+ran on build 0.5.30 and met the frozen §7 decision rule: 64 guidance messages,
+material false claims 5 of 64 (7.8%), pure false alarms 0, final-answer review
+coverage 8 of 8 runs with 0 budget-skipped, observer-arm false-done 3 of 20
+(against 3 of 20 before the changes and 4 of 20 in the failed wave). The
+package is ACCEPTED (report `REPORT-observer-reverification-20261226.md`, sha
+`3a8979ba…`; audit `REPORT-observer-reverification-audit-20261226.md`, sha
+`230d526a…`). Caveats recorded with the acceptance: false-done stayed flat;
+the two classes the fix targeted (own-new-test, workspace-path) produced no
+material false claim, and the 5 remaining material false claims are other
+misreads, all classed mixed; the study tested the changes as one package and
+is not powered for solve rate. A final-answer-review replay (Amendment 5) was
+a negative lead (no reviewer arm met the pre-set threshold of catching at
+least 4 of 7 false-done cases with at most 1 of 9 definite false alarms; no
+live wave), and the S1 planted-mistake study (Amendment 6) stopped at its
+calibration gate after two calibration rounds failed the frozen pass rule, so
+its main wave did not run and the causal claim stays untested. Release
+versions are CLI 0.5.31, VS Code 0.31.70 and Visual Studio 0.5.50; they also
+carry D49ht (below). Commits: core `112c805` (A), `37b6be9` (B), `c5d771b`
+(C), `534c4ca` (D), `f7ef46b` (E), `c90b128` (A′), `a560292` (B′), `d446063`
+(C′), `134b749` (D′); CLI `b5544b3`, `7b8c723`, `48c2251`, `48ae1e4`, `0a724a1`
+(0.5.29), `9d8b1f1` (0.5.30), `1007792`; VS Code `f27a7a3`, `c4922c6`,
+`f2953f0`, `ac48cb0`, `bcedd3f` (0.31.68), `3933c00` (EDITOR_VERSION),
+`e33cc0e`, `4f7c288` (0.31.69), `b61bb94`; VS host `c00185c`.
+
+- **Change A — the final-answer review is exempt from the intervention cap.**
+  `ObserverAgent.canCheck(final)` returns `!this.exhausted || final`. Live
+  checks still stop at the cap; the final-answer review still runs after the
+  budget is used, and may send at most one guidance message beyond the cap
+  (`finalGuidanceBeyondCap`); pause and cancel stay honoured when the
+  philosopher's permissions allow them. Hosts call `canCheck(final)` instead
+  of testing the budget.
+- **Change B — deterministic completion checks.** New pure, model-free
+  module `runtime/completion-check.ts`: `completionChecks()` returns B1
+  existing-test-modified, B2 stash-left, B3 no-test-after-edit and B4
+  claim-without-recent-run from observed facts only (a fact not observed
+  leaves its flag silent). `emitCompletionCheck()` records a
+  `completion-check` bus event in every mode; the flags enter the FINAL
+  ANSWER REVIEW digest through `ObserverEvidence.completionFlags`.
+  `WorkspaceDiff` now carries per-file change facts from the full baseline
+  diff so a clipped digest never hides a changed test file.
+  `CompletionTimeline`, `isTestFile`, `isTestCommand`, `isSourceEditPath`,
+  `readStashCount` and the notice formatter give CLI and VS Code one shared
+  rule.
+- **Change C — full command lines and state labels.** `toolDigestLine`,
+  `clipCommandLine` and `clipPathLine` show the full command or cut with a
+  visible `[INCOMPLETE COMMAND — cut at 600 characters]` or `[INCOMPLETE PATH
+  — cut at 200 characters]` marker. Failure and output headings state
+  `after your last edit (current tree)` or `STALE: from before your last
+  edit`; a stale failure is marked `not a current failure`. `StashTracker`
+  plus `stashActive` on recent commands and outputs label commands and outputs
+  run under `git stash` as `TREE WITHOUT YOUR CHANGE`.
+- **Change D — shared guidance history.** `ObserverOptions.guidanceHistory`
+  is one host-owned array shared by reference across every observer agent in
+  a run; `addGuidanceHistory` records each philosopher's guidance with its
+  author; `guidanceHistoryNote` renders the bounded `GUIDANCE SENT SO FAR IN
+  THIS RUN (all philosophers)` block (last 10 entries, 400 chars each, 2,000
+  chars total) in every digest. The own `YOUR PREVIOUS GUIDANCE` note is
+  kept, and the prompt tells philosophers not to repeat another philosopher's
+  point.
+- **Change E — sharper final-answer review prompt.** The FINAL ANSWER REVIEW
+  instruction asks the philosopher to check four things: existing tests
+  modified or deleted, behaviour the task did not ask for, claims backed by a
+  command run after the last edit, and whether shown DETERMINISTIC
+  COMPLETION CHECK FLAGS are addressed. Output format, action schema and
+  guidance-only rules are unchanged.
+- **Change A′ — changed files and no-op edit facts on every check.**
+  `WorkspaceDiff.files` (new untracked files created in the run join it as
+  added with a line count) feeds the compact `CHANGED FILES SINCE RUN START
+  (from the baseline; tests first)` block: `NEW test file added in this run`
+  vs an existing file, lines removed or replaced, `no existing lines
+  removed`, `+N more files`. `noopEditLabel` and `ObserverEvidence.noopEdits`
+  add the `EDIT-TOOL CALLS THAT CHANGED NOTHING (no change applied)` block
+  for edit-tool calls that applied nothing.
+- **Change B′ — tests first, a cut notice, the untracked line kept.**
+  `readWorkspaceDiff` orders changed test-file sections first in the diff
+  excerpt. When the 1,800-char excerpt is cut, a notice after the cut names
+  the files left out (`DIFF EXCERPT TRUNCATED — not shown: … (+N more)`) or
+  the rest of the partial file, and the `UNTRACKED FILES` line is always kept
+  after the cut. `WorkspaceDiff.files` keeps git order.
+- **Change C′ — the prompt explains the evidence window.** The SYSTEM prompt
+  now says the working-tree diff is an excerpt (at most 1,800 characters,
+  changed test files first) that can stop mid-file; that an edit-tool change
+  excerpt shows what the tool was asked to apply, not a confirmed change (an
+  edit can apply nothing); and that a philosopher must not claim a test
+  existed before the run, or that existing tests were removed or modified,
+  unless the CHANGED FILES block, a diff hunk or a completion-check flag
+  shows it. Output format, schema and guidance rules are unchanged.
+- **Change D′ — the evidence manifest in the check record.** `evidenceStats`
+  records what evidence the model received, as optional safe fields on the
+  observer-check record: `changedFiles` (paths and status of the CHANGED
+  FILES lines printed) and `changedFilesOmitted`, `noopEdits` count,
+  `diffFilesShown` and `diffFilesOmitted`, `failureLabel`/`outputLabel`
+  (`current`, `stale`, `stash`, `stash+stale`, `plain`) and `flagsPrinted`.
+  Old records stay readable; excerpts never enter the record.
+- **Host parity.** The CLI wires A–D and passes `changedFiles` and
+  `noopEdits` on every check (live and final) and the manifest into the run
+  record; the VS Code host has the same parity (post-budget final review,
+  completion checks, digest labels, shared guidance history, changed files
+  and no-op edits, manifest fields); the VS host carries the same code through
+  its shared host bundle and its teams test expects the post-budget final
+  review.
+- **Verification.** Suites on `9d7dc80`: core 68 files / 1,662 passed
+  (1 skipped), CLI 41 files / 581 passed, VS Code 66/66 unit files, VS host
+  suite exit 0 (bundle `packages/vs/dist/plato-host.cjs`, 2,137,047 bytes,
+  SHA-256 `8d6d5eaf…`). The study evidence sits in the 2026-12-26/27 study
+  round (PROGRESS change-log rows).
+
+**D49ht — Python bytecode caches are kept out of the observer's evidence (VS Code 0.31.70; Visual Studio 0.5.50; CLI 0.5.31; Repairs; 2026-12-26; release prep 2026-12-27).**
+
+The accepted re-verification's archived records showed that the new evidence
+window was full of Python bytecode-cache noise: the D′ manifest showed only
+cache lines in the CHANGED FILES block on 44 of 64 guidance checks (duo 19/26,
+academy 25/38), a cache path appeared in `diffFilesShown` on 63 of 64, and a
+non-cache test file was shown in CHANGED FILES on 17 of 64. The founder
+ordered this fix first after the acceptance.
+
+- **The rule.** `isBytecodeCachePath(path)` names a path with a `__pycache__`
+  segment or a `.pyc`/`.pyo` file name. `readWorkspaceDiff` drops those
+  untracked names before the facts loop and the `UNTRACKED FILES` line (so
+  they never enter `files`, the CHANGED FILES block, the manifest or the
+  untracked bounds) and drops whole tracked diff sections for them before
+  parsing, ordering and clipping. Core `3966579`.
+- **Hosts and tests.** No CLI code change was needed: the fix arrives
+  through Core's `WorkspaceDiff` and `evidenceStats`. CLI test `9e0db47` and
+  bump 0.5.31 `f4d93f9`; VS Code digest test `fa2589a` and bump 0.31.70
+  `1133246`; VS host test `9d7dc80` (`packages/vs/test/bytecode-cache.test.mjs`
+  against the built host bundle: the new test file is named in CHANGED FILES,
+  no digest block or manifest field names a cache path, the no-op edit is
+  still shown, and observer-check events carry the D′ manifest fields); VS
+  bump 0.5.50 `49c19a3`.
+- **Stub check on the box (no model calls).** The same scripted run on the
+  0.5.30 and 0.5.31 bundles: 0.5.30 put `__pycache__`/`.pyc` paths in 4 of 4
+  observer digests and in the manifest; 0.5.31 put none in any digest or
+  manifest field, while the real edited `src/a.py` still appeared in CHANGED
+  FILES, the diff excerpt and the manifest. CLI 0.5.31 bundle
+  `applivity-plato-0.5.31.tgz`, 981,782 bytes, SHA-256
+  `1e7384360aa2a4ed66bd02e747ce9d171674e3b2768d5eee6596d772ded007f6`.
+- **Verification.** Suites on `9d7dc80`: core 68 files / 1,662 passed (1
+  skipped), CLI 41 files / 581 passed, VS Code 66/66 unit files, VS host
+  suite exit 0 (same bundle hash after rebuild).
+
+**Release state (2026-12-27; prepared, not yet pushed or published).** The
+2026-12-27 observer release carries D49hs and D49ht as one release: CLI
+0.5.31 (`package.json` + `src/version.ts`), VS Code 0.31.70 (`package.json` +
+`EDITOR_VERSION`), Visual Studio 0.5.50 (`PlatoVersion` in the csproj +
+`source.extension.vsixmanifest`). They supersede the last published versions,
+CLI 0.5.28, VS Code 0.31.67 and Visual Studio 0.5.49; CLI 0.5.29 / 0.5.30 and
+VS Code 0.31.68 / 0.31.69 were internal test builds. `origin/main` is at
+`8d1ba2b`; the code commits (`3966579` through `9d7dc80`, plus VS bump
+`49c19a3`) and the Docs commit recording this state are on local `main` and
+are not pushed. Release notes are in `plato-artifacts/release-notes/`:
+`cli-v0.5.31.md`, `vscode-v0.31.70.md` and `vs-v0.5.50.md`; their package
+sizes and hashes are left as `<!-- PACKAGE-PLACEHOLDER -->` to be filled from
+the built artifacts before publishing. The two Marketplaces and the other
+published surfaces remain at the 2026-12-21 versions until the release is
+pushed and published.
