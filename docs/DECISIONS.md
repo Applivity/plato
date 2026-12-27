@@ -12914,7 +12914,7 @@ ordered this fix first after the acceptance.
   skipped), CLI 41 files / 581 passed, VS Code 66/66 unit files, VS host
   suite exit 0 (same bundle hash after rebuild).
 
-**Release state (2026-12-27; live on npm, Open VSX and GitHub; the two Marketplaces pending the founder's uploads).**
+**Release state (2026-12-27; live on all five surfaces: npm, Open VSX, GitHub and both Marketplaces).**
 The 2026-12-27 observer release carries D49hs and D49ht as one release:
 CLI 0.5.31 (`package.json` + `src/version.ts`), VS Code 0.31.70 (`package.json`
 + `EDITOR_VERSION`), Visual Studio 0.5.50 (`PlatoVersion` in the csproj +
@@ -12946,9 +12946,11 @@ VS Code 0.31.68 / 0.31.69 were internal test builds. Published 2026-12-27 at
     `afa450b9eaba0ebd8a91a96ed22659d658a5bb64f8f0eb387c9c173596d521d5`);
     prior releases `cli-v0.5.28`, `vscode-v0.31.67` and `vs-v0.5.49` are
     marked superseded by them, and `vs-v0.5.50` is Latest;
-  - VS Code Marketplace and Visual Studio Marketplace: both uploads are
-    outstanding (the founder's); the galleries still serve VS Code 0.31.67
-    and Visual Studio 0.5.49. The uploads are staged in
+  - Both Marketplaces are live, uploaded by the founder (gallery readback
+    2026-12-27T20:09Z): VS Code Marketplace `applivity.plato` 0.31.70 (latest
+    0.31.70, `lastUpdated` 2026-12-27T20:03:15Z); Visual Studio Marketplace
+    `applivity.plato-vs` 0.5.50 (latest 0.5.50, `lastUpdated`
+    2026-12-27T20:01:35Z). The uploads were staged in
     `plato-artifacts/marketplace-2026-12-27/` (`README.txt` `4f4e16fe…`).
   Local artifacts: `plato-artifacts/applivity-plato-0.5.31.tgz` (981,841
   bytes, SHA-256
@@ -12964,6 +12966,7 @@ VS Code 0.31.68 / 0.31.69 were internal test builds. Published 2026-12-27 at
   `c39d93ede64e095d5d25c70d6a9410cedc90e2ea516a7caa04dfd70a004dce2b`,
   `vs-v0.5.50.md`
   `301f4e757ed00e19ed8e4a79f029851d29fd06aa2094c3cac59cfc1dcc3f0aed`. The
-  Docs commit recording this live state is on top of `98c9948a` and is pushed
-  next. The 2026-12-21 live state (VS Code 0.31.67, Visual Studio 0.5.49, CLI
-  0.5.28 on five surfaces) remains recorded in D49hr above.
+  Docs commit recording that live state (`b798e04c`) is pushed on top of
+  `98c9948a`; the closing record of both Marketplaces live follows it. The
+  2026-12-21 live state (VS Code 0.31.67, Visual Studio 0.5.49, CLI 0.5.28
+  on five surfaces) remains recorded in D49hr above.
