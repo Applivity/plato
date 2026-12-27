@@ -372,8 +372,10 @@ A philosopher reads the run and can do one of four things: leave it alone, send
 a short correction, pause the run and hand it back to you, or stop it. It never
 approves a tool call. Permissions are per watcher, so you can allow a pause and
 refuse a stop. Each philosopher has its own budget of five interventions per
-run, and only its own budget stops it; the others keep watching. A new message
-starts a fresh budget, and a pause and resume does not reset it. A watcher that
+run, and only its own budget stops it; the others keep watching. A spent
+budget stops live checks only: the final-answer review always runs, and can
+send at most one more guidance message beyond the cap. A new message starts a
+fresh budget, and a pause and resume does not reset it. A watcher that
 errors or answers with nonsense is counted and ignored — it cannot hang the
 run.
 
