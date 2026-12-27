@@ -12914,18 +12914,56 @@ ordered this fix first after the acceptance.
   skipped), CLI 41 files / 581 passed, VS Code 66/66 unit files, VS host
   suite exit 0 (same bundle hash after rebuild).
 
-**Release state (2026-12-27; prepared, not yet pushed or published).** The
-2026-12-27 observer release carries D49hs and D49ht as one release: CLI
-0.5.31 (`package.json` + `src/version.ts`), VS Code 0.31.70 (`package.json` +
-`EDITOR_VERSION`), Visual Studio 0.5.50 (`PlatoVersion` in the csproj +
+**Release state (2026-12-27; live on npm, Open VSX and GitHub; the two Marketplaces pending the founder's uploads).**
+The 2026-12-27 observer release carries D49hs and D49ht as one release:
+CLI 0.5.31 (`package.json` + `src/version.ts`), VS Code 0.31.70 (`package.json`
++ `EDITOR_VERSION`), Visual Studio 0.5.50 (`PlatoVersion` in the csproj +
 `source.extension.vsixmanifest`). They supersede the last published versions,
 CLI 0.5.28, VS Code 0.31.67 and Visual Studio 0.5.49; CLI 0.5.29 / 0.5.30 and
-VS Code 0.31.68 / 0.31.69 were internal test builds. `origin/main` is at
-`8d1ba2b`; the code commits (`3966579` through `9d7dc80`, plus VS bump
-`49c19a3`) and the Docs commit recording this state are on local `main` and
-are not pushed. Release notes are in `plato-artifacts/release-notes/`:
-`cli-v0.5.31.md`, `vscode-v0.31.70.md` and `vs-v0.5.50.md`; their package
-sizes and hashes are left as `<!-- PACKAGE-PLACEHOLDER -->` to be filled from
-the built artifacts before publishing. The two Marketplaces and the other
-published surfaces remain at the 2026-12-21 versions until the release is
-pushed and published.
+VS Code 0.31.68 / 0.31.69 were internal test builds. Published 2026-12-27 at
+`98c9948a` (`origin/main`, pushed `8d1ba2b..98c9948`):
+  - npm `@applivity/plato` 0.5.31 is `latest` and readable (published
+    2026-12-27T18:13:10Z; tarball `applivity-plato-0.5.31.tgz`, 981,841 bytes,
+    SHA-256
+    `09f6ff071fb248477630aa7c1a8d4e6d89ad277f5ef814b5f7cc424edd8ea297`,
+    shasum `65ab85742a16938c67d3de473a07657aa853d8e5`, integrity
+    `sha512-tIqUrljd5ujLh9pSE6yozYgY7evy/rMP9AX+xPRJfxQM6uCptZLwiH7ZIOg3P1LjIqWSNrU7JutEX6VD5hj5Gg==`,
+    both matching the local tarball; the served tarball was downloaded and
+    hashed identical). The tarball was rebuilt after the CLI README fix
+    (commit `98c9948`; `dist/cli.js` unchanged `55e4036b…`); the earlier
+    0.5.31 bundle `1e738436…` (981,782 bytes) is superseded;
+  - Open VSX `applivity.plato` 0.31.70 is live and latest (published
+    2026-12-27T18:13:38Z; served VSIX downloaded, SHA-256
+    `06d074f250ab2784e88fe63b174f6662e2332e24ad3c6651c3d0161c7d75fcd3`, equal
+    to the local artifact `plato-0.31.70.vsix`, 833,229 bytes);
+  - GitHub releases `cli-v0.5.31` (18:15:14Z), `vscode-v0.31.70`
+    (18:15:28Z) and `vs-v0.5.50` (18:15:54Z) are live at `98c9948a`, each
+    asset downloaded back identical (`cli-v0.5.31`, 981,841 bytes, SHA-256
+    `09f6ff071fb248477630aa7c1a8d4e6d89ad277f5ef814b5f7cc424edd8ea297`;
+    `vscode-v0.31.70`, 833,229 bytes, SHA-256
+    `06d074f250ab2784e88fe63b174f6662e2332e24ad3c6651c3d0161c7d75fcd3`;
+    `vs-v0.5.50`, 34,160,316 bytes, SHA-256
+    `afa450b9eaba0ebd8a91a96ed22659d658a5bb64f8f0eb387c9c173596d521d5`);
+    prior releases `cli-v0.5.28`, `vscode-v0.31.67` and `vs-v0.5.49` are
+    marked superseded by them, and `vs-v0.5.50` is Latest;
+  - VS Code Marketplace and Visual Studio Marketplace: both uploads are
+    outstanding (the founder's); the galleries still serve VS Code 0.31.67
+    and Visual Studio 0.5.49. The uploads are staged in
+    `plato-artifacts/marketplace-2026-12-27/` (`README.txt` `4f4e16fe…`).
+  Local artifacts: `plato-artifacts/applivity-plato-0.5.31.tgz` (981,841
+  bytes, SHA-256
+  `09f6ff071fb248477630aa7c1a8d4e6d89ad277f5ef814b5f7cc424edd8ea297`),
+  `plato-artifacts/plato-0.31.70.vsix` (833,229 bytes, SHA-256
+  `06d074f250ab2784e88fe63b174f6662e2332e24ad3c6651c3d0161c7d75fcd3`),
+  `plato-artifacts/Plato.Vs.0.5.50.vsix` (34,160,316 bytes, SHA-256
+  `afa450b9eaba0ebd8a91a96ed22659d658a5bb64f8f0eb387c9c173596d521d5`). Release
+  notes final with package lines filled (no placeholder left) in
+  `plato-artifacts/release-notes/`: `cli-v0.5.31.md` sha256
+  `751d0710afc869e8a69cfe9265d6295bdb99fcd0b6c36160bf692d5fb132a2c0`,
+  `vscode-v0.31.70.md`
+  `c39d93ede64e095d5d25c70d6a9410cedc90e2ea516a7caa04dfd70a004dce2b`,
+  `vs-v0.5.50.md`
+  `301f4e757ed00e19ed8e4a79f029851d29fd06aa2094c3cac59cfc1dcc3f0aed`. The
+  Docs commit recording this live state is on top of `98c9948a` and is pushed
+  next. The 2026-12-21 live state (VS Code 0.31.67, Visual Studio 0.5.49, CLI
+  0.5.28 on five surfaces) remains recorded in D49hr above.
