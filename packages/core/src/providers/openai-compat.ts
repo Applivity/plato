@@ -77,8 +77,15 @@ interface ChatCompletionsResponse {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
-    /** D49g: OpenAI reports the implicitly-cached subset here. */
-    prompt_tokens_details?: { cached_tokens?: number };
+    /**
+     * D49g: OpenAI and OpenRouter report the cached subset here.
+     * D49hu: OpenRouter also reports cache writes here (`cache_write_tokens`);
+     * OpenAI has no write premium and omits it.
+     */
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+      cache_write_tokens?: number;
+    };
   };
 }
 
@@ -277,18 +284,56 @@ function mapResponse(json: ChatCompletionsResponse): TurnResponse {
   // OpenAI caches implicitly — there is no `cache` request flag and no write
   // premium. Report the cached subset so the saving is visible; the total is
   // already correct, which is why this is the one adapter that needs no
-  // arithmetic.
-  const cached = json.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  // arithmetic. D49hu: OpenRouter's explicit cache writes arrive next to the
+  // reads (`cache_write_tokens`) and are reported the same way; an endpoint
+  // that omits the field still reports 0.
+  const details = json.usage?.prompt_tokens_details;
+  const cached = details?.cached_tokens ?? 0;
   return {
     content,
     usage: {
       inputTokens: json.usage?.prompt_tokens ?? 0,
       outputTokens: json.usage?.completion_tokens ?? 0,
       cacheReadTokens: cached,
-      cacheWriteTokens: 0,
+      cacheWriteTokens: details?.cache_write_tokens ?? 0,
     },
     stopReason: stopReasonFrom(json.choices?.[0]?.finish_reason),
   };
+}
+
+/** D49hu: true for OpenRouter and its subdomains; false for anything else. */
+function isOpenRouterEndpoint(baseUrl: string | undefined): boolean {
+  if (baseUrl === undefined || baseUrl.length === 0) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * D49hu: the prompt-cache marker this route and model accept on the
+ * chat-completions wire, or undefined when none applies.
+ *
+ * OpenRouter documents a request-root `cache_control: {type: 'ephemeral'}` for
+ * Anthropic models on its OpenAI-compatible endpoint: it puts the breakpoint
+ * on the last cacheable block and moves it forward as the conversation grows,
+ * so the system prompt, the tool schemas and the growing history are read from
+ * cache after the first turn. Other providers on the same wire cache
+ * automatically (DeepSeek, OpenAI, Gemini) or do not accept the field at all,
+ * so this is gated on the endpoint AND the Anthropic model family — never on a
+ * single model id — and every other request stays byte-identical.
+ */
+export function requestCacheControl(
+  baseUrl: string | undefined,
+  bareModel: string,
+): { type: 'ephemeral' } | undefined {
+  if (!isOpenRouterEndpoint(baseUrl)) return undefined;
+  // OpenRouter's `~` shorthand pins a vendor's latest alias.
+  const bare = bareModel.startsWith('~') ? bareModel.slice(1) : bareModel;
+  if (!bare.startsWith('anthropic/')) return undefined;
+  return { type: 'ephemeral' };
 }
 
 export class OpenAICompatProvider implements ChatProvider {
@@ -398,11 +443,22 @@ export class OpenAICompatProvider implements ChatProvider {
       }
     }
 
+    const model = this.strip(req.model);
     const body: Record<string, unknown> = {
-      model: this.strip(req.model),
+      model,
       max_tokens: req.maxTokens,
       messages,
     };
+    // D49hu: OpenRouter takes a request-root cache_control marker for the
+    // Anthropic family; every other route caches automatically or rejects the
+    // field, so it is added only where the caller asked and the route supports
+    // it. See `requestCacheControl`.
+    const cacheControl = req.cache
+      ? requestCacheControl(this.baseUrl, model)
+      : undefined;
+    if (cacheControl !== undefined) {
+      body.cache_control = cacheControl;
+    }
     // D40b: an empty tools array is a 400 on OpenAI-compatible
     // endpoints (minItems: 1). Omit the key entirely for tool-less
     // turns (e.g. the D40 conversation-title call).
