@@ -13052,7 +13052,7 @@ in `diff.test.ts`, `execute.test.ts` and `loop.test.ts`.
   skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS host suite exit 0
   (32 of 32 test files).
 
-**Release state (2026-12-28; live on npm, Open VSX and GitHub; the two Marketplaces awaited from the founder's uploads).**
+**Release state (2026-12-28; live on all five surfaces: npm, Open VSX, GitHub and both Marketplaces).**
 The 2026-12-28 release carries D49hu, D49hv and D49hw as one release: CLI
 0.5.33 (`package.json` + `src/version.ts`), VS Code 0.31.72 (`package.json` +
 `EDITOR_VERSION`), Visual Studio 0.5.52 (`PlatoVersion` in the csproj +
@@ -13085,9 +13085,11 @@ round-record Docs commit):
     `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`);
     prior releases `cli-v0.5.31`, `vscode-v0.31.70` and `vs-v0.5.50` are
     marked superseded by them, and `vs-v0.5.52` is Latest;
-  - The two Marketplaces are not yet uploaded: both galleries still show the
-    2026-12-27 versions (VS Code 0.31.70, Visual Studio 0.5.50) until the
-    founder uploads. The uploads were staged in
+  - Both Marketplaces are live, uploaded by the founder (gallery readback by
+    Bossman 2026-12-28): VS Code Marketplace `applivity.plato` 0.31.72 (latest
+    0.31.72, `lastUpdated` 2026-12-28T17:21:39.167Z); Visual Studio
+    Marketplace `applivity.plato-vs` 0.5.52 (latest 0.5.52, `lastUpdated`
+    2026-12-28T17:21:08.807Z). The uploads were staged in
     `plato-artifacts/marketplace-2026-12-28/` (`README.txt` `3def74d5…`):
     `plato-0.31.72.vsix` (833,884 bytes, SHA-256
     `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`) and
@@ -13111,9 +13113,11 @@ round-record Docs commit):
   `fbb4b573d32f2bd0411646c4111fc089004d51206191c3dec22fce2960e27b78`,
   `vs-v0.5.52.md`
   `1a00369e04edc02d37b75a56faa8165c556774e3ef2d879e70bc2045c1b9abc6`. The
-  round-record Docs commit `e0695217` is pushed with the release; the Docs
-  commit recording this live state follows it. The 2026-12-27 live state
-  remains recorded in the previous release-state entry above.
+  round-record Docs commit `e0695217` is pushed with the release; the
+  live-state Docs commit (`abede130`) is pushed on top of it, and the closing
+  record of both Marketplaces live follows. The 2026-12-27 live state (VS
+  Code 0.31.70, Visual Studio 0.5.50, CLI 0.5.31 on five surfaces) remains
+  recorded in the previous release-state entry above.
 
 **Cross-agent study round record (2026-12-28; outside the repo).** 4 agents ×
 36 SWE-bench Verified tasks × 2 pinned models via OpenRouter, sandboxed clean
