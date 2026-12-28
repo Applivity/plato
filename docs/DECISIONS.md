@@ -13052,41 +13052,68 @@ in `diff.test.ts`, `execute.test.ts` and `loop.test.ts`.
   skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS host suite exit 0
   (32 of 32 test files).
 
-**Release state (2026-12-28; prepared, not yet pushed or published).** The
-2026-12-28 release carries D49hu, D49hv and D49hw as one release: CLI 0.5.33
-(`package.json` + `src/version.ts`), VS Code 0.31.72 (`package.json` +
+**Release state (2026-12-28; live on npm, Open VSX and GitHub; the two Marketplaces awaited from the founder's uploads).**
+The 2026-12-28 release carries D49hu, D49hv and D49hw as one release: CLI
+0.5.33 (`package.json` + `src/version.ts`), VS Code 0.31.72 (`package.json` +
 `EDITOR_VERSION`), Visual Studio 0.5.52 (`PlatoVersion` in the csproj +
 `source.extension.vsixmanifest`). They supersede the last published versions,
 CLI 0.5.31, VS Code 0.31.70 and Visual Studio 0.5.50 (published 2026-12-27);
 the first-cut bumps CLI 0.5.32, VS Code 0.31.71 and Visual Studio 0.5.51 were
-internal builds never published. `origin/main` is at `ba74043`; the nine code
-commits `b9ba317` `3998530` `742698e` `de34556` `01803a7` `df9124a` `4586dd7`
-`1797e62` `7ad9660` and this Docs commit are on local `main` and are not
-pushed. All artifacts are built from `7ad9660`:
-  - CLI tarball `plato-artifacts/applivity-plato-0.5.33.tgz`, 982,388 bytes,
-    SHA-256
-    `f786b38d26519a860031483a5e2cce614cfefabe9af44b1898e2209ff9f639d0`;
-  - VS Code VSIX `plato-artifacts/plato-0.31.72.vsix`, 833,884 bytes, SHA-256
-    `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`;
-  - Visual Studio VSIX `plato-artifacts/Plato.Vs.0.5.52.vsix`, 34,161,267
+internal builds never published. Published 2026-12-28 at `e0695217`
+(`origin/main`, pushed `ba74043..e069521`, 10 commits: `b9ba317` `3998530`
+`742698e` `de34556` `01803a7` `df9124a` `4586dd7` `1797e62` `7ad9660` and the
+round-record Docs commit):
+  - npm `@applivity/plato` 0.5.33 is `latest` and readable (published
+    2026-12-28T17:10:27.615Z; tarball `applivity-plato-0.5.33.tgz`, 982,388
     bytes, SHA-256
-    `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`
-    (manifest 0.5.52; sidecar `plato-host.cjs` `326a5b76…` equals the Mac
-    bundle; `node.exe` `fdddbf45…` unchanged).
-  Suites at `7ad9660`: core 68 files / 1,696 passed (1 skipped), CLI 41 files
-  / 581 passed, VS Code 66 passed, VS host suite exit 0 (32 of 32 test files).
-  Release notes are final with package lines filled (no placeholder left) in
-  `plato-artifacts/release-notes/`: `cli-v0.5.33.md` sha256
+    `f786b38d26519a860031483a5e2cce614cfefabe9af44b1898e2209ff9f639d0`,
+    shasum `470dcfa819218a4e1a0faffa126a355fc529d01b`, integrity
+    `sha512-k8YxT0mUDtuZzaRtJaaitwCiA7HHriBbLpT+bA8Ko3nqFFOkqJMLcuT8IuR5zOT/uuiaCTrN0odIbeWmV90WSA==`,
+    matching the local tarball; the served tarball was re-downloaded and
+    hashed identical);
+  - Open VSX `applivity.plato` 0.31.72 is live (timestamp
+    2026-12-28T17:10:45.694078Z; served VSIX 833,884 bytes, SHA-256
+    `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`, equal
+    to the local artifact `plato-0.31.72.vsix`);
+  - GitHub releases `cli-v0.5.33` (published 17:12:45Z), `vscode-v0.31.72`
+    (17:13:02Z) and `vs-v0.5.52` (17:13:30Z) are live at `e0695217`, each
+    asset downloaded back identical (`cli-v0.5.33`, 982,388 bytes, SHA-256
+    `f786b38d26519a860031483a5e2cce614cfefabe9af44b1898e2209ff9f639d0`;
+    `vscode-v0.31.72`, 833,884 bytes, SHA-256
+    `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`;
+    `vs-v0.5.52`, 34,161,267 bytes, SHA-256
+    `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`);
+    prior releases `cli-v0.5.31`, `vscode-v0.31.70` and `vs-v0.5.50` are
+    marked superseded by them, and `vs-v0.5.52` is Latest;
+  - The two Marketplaces are not yet uploaded: both galleries still show the
+    2026-12-27 versions (VS Code 0.31.70, Visual Studio 0.5.50) until the
+    founder uploads. The uploads were staged in
+    `plato-artifacts/marketplace-2026-12-28/` (`README.txt` `3def74d5…`):
+    `plato-0.31.72.vsix` (833,884 bytes, SHA-256
+    `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`) and
+    `Plato.Vs.0.5.52.vsix` (34,161,267 bytes, SHA-256
+    `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`).
+  Local artifacts: `plato-artifacts/applivity-plato-0.5.33.tgz` (982,388
+  bytes, SHA-256
+  `f786b38d26519a860031483a5e2cce614cfefabe9af44b1898e2209ff9f639d0`),
+  `plato-artifacts/plato-0.31.72.vsix` (833,884 bytes, SHA-256
+  `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`),
+  `plato-artifacts/Plato.Vs.0.5.52.vsix` (34,161,267 bytes, SHA-256
+  `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`; manifest
+  0.5.52; sidecar `plato-host.cjs` `326a5b76…` equals the Mac bundle;
+  `node.exe` `fdddbf45…` unchanged). Suites at `7ad9660`: core 68 files /
+  1,696 passed (1 skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS
+  host suite exit 0 (32 of 32 test files). Release notes final with package
+  lines filled (no placeholder left) in `plato-artifacts/release-notes/`:
+  `cli-v0.5.33.md` sha256
   `a6e669d8924d268cda5b273d23c980783be3e4aff9d40a6416c3d7bdcaa89744`,
   `vscode-v0.31.72.md`
   `fbb4b573d32f2bd0411646c4111fc089004d51206191c3dec22fce2960e27b78`,
   `vs-v0.5.52.md`
-  `1a00369e04edc02d37b75a56faa8165c556774e3ef2d879e70bc2045c1b9abc6`.
-  Marketplace uploads are staged in `plato-artifacts/marketplace-2026-12-28/`
-  (`plato-0.31.72.vsix`, `Plato.Vs.0.5.52.vsix`, `README.txt` `3def74d5…`).
-  The release waits on the founder's release go after Bossman's review; the
-  published surfaces remain at the 2026-12-27 versions (CLI 0.5.31, VS Code
-  0.31.70, Visual Studio 0.5.50) until it is pushed and published.
+  `1a00369e04edc02d37b75a56faa8165c556774e3ef2d879e70bc2045c1b9abc6`. The
+  round-record Docs commit `e0695217` is pushed with the release; the Docs
+  commit recording this live state follows it. The 2026-12-27 live state
+  remains recorded in the previous release-state entry above.
 
 **Cross-agent study round record (2026-12-28; outside the repo).** 4 agents ×
 36 SWE-bench Verified tasks × 2 pinned models via OpenRouter, sandboxed clean
