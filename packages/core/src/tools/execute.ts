@@ -75,8 +75,9 @@ export interface ToolContext {
   /** Background shells. Absent, the background tools refuse rather than lie. */
   shells?: ShellManager;
   /**
-   * The foreground shell timeout in milliseconds. A test seam only: the host
-   * never sets it, and 120,000 is the product's value.
+   * The DEFAULT foreground shell timeout in milliseconds. A test seam only: the
+   * host never sets it, and 120,000 is the product's default. The model may
+   * ask for a larger limit per call with `timeout_ms` (D49hv).
    */
   shellTimeoutMs?: number;
   /** D49i/D49m: lets a waiting `bash_output` stop at once when the run cancels. */
@@ -813,6 +814,24 @@ async function applyPatchTool(
   };
 }
 
+/** D49hv: the foreground shell limit when the model does not ask for another. */
+const SHELL_DEFAULT_TIMEOUT_MS = 120_000;
+/** D49hv: the most the model may ask for with `timeout_ms` (10 minutes). */
+const SHELL_MAX_TIMEOUT_MS = 600_000;
+
+/**
+ * D49hv: the foreground shell limit for one call. The model may pass
+ * `timeout_ms`; a number above the cap is clamped to it, and a non-number, a
+ * non-finite number or a value of zero or less falls back to `fallback` (the
+ * test seam, or the 120 s default) — the same treatment the other numeric
+ * arguments get.
+ */
+export function resolveShellTimeoutMs(requested: unknown, fallback: number): number {
+  const ms = readInt(requested);
+  if (ms === null || ms <= 0) return fallback;
+  return Math.min(SHELL_MAX_TIMEOUT_MS, ms);
+}
+
 async function shellTool(
   root: string,
   args: ToolArgs,
@@ -847,13 +866,19 @@ async function shellTool(
   }
 
   const invocation = shellInvocation(cmd);
+  // D49hv: `timeout_ms` applies to a foreground command only; a background
+  // shell is bounded by its own lifetime (run end or kill_shell).
+  const timeoutMs = resolveShellTimeoutMs(
+    args['timeout_ms'],
+    ctx.shellTimeoutMs ?? SHELL_DEFAULT_TIMEOUT_MS,
+  );
   return new Promise((resolve) => {
     execFile(
       invocation.file,
       invocation.args,
       {
         cwd: root,
-        timeout: ctx.shellTimeoutMs ?? 120_000,
+        timeout: timeoutMs,
         maxBuffer: 1_000_000,
         // Stop interrupts a running command instead of waiting for it to exit.
         ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),

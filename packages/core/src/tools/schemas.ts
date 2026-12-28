@@ -271,11 +271,16 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     {
       name: 'shell',
       description:
-        'Run a shell command inside the workspace root. Blocks for up to 120s, then the command is killed. For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output.',
+        'Run a shell command inside the workspace root. Blocks for up to 120s by default, then the command is killed; pass timeout_ms for a slow command, up to 600000 (10 minutes). For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string' },
+          timeout_ms: {
+            type: 'number',
+            description:
+              'How long a foreground command may run before it is killed, in milliseconds. Defaults to 120000 (120s). Pass a larger value for a slow command such as a full test suite; the maximum is 600000 (10 minutes). Not used with run_in_background.',
+          },
           run_in_background: {
             type: 'boolean',
             description:

@@ -1,8 +1,9 @@
 /**
  * Background shells (D49m).
  *
- * `shell` blocks for up to 120 s and then dies, so a dev server, a build or a
- * watch mode was unusable: the tool either returned nothing useful or timed out.
+ * `shell` blocks for up to 120 s by default (up to 600 s when the model passes
+ * `timeout_ms`, D49hv) and then dies, so a dev server, a build or a watch mode
+ * was unusable: the tool either returned nothing useful or timed out.
  * A background shell is started detached, and read by polling.
  *
  * Detached is deliberate — `npm run dev` spawns its own children, and killing

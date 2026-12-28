@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { executeTool } from '../src/tools/execute.js';
+import { executeTool, resolveShellTimeoutMs } from '../src/tools/execute.js';
+import { toolDeclarations } from '../src/tools/schemas.js';
 import { imagePixelSize } from '../src/runtime/imageNormalise.js';
 import { ShellManager } from '../src/tools/background.js';
 import { LONG_RUNNING, nodeCommand } from './portable.js';
@@ -1024,5 +1025,137 @@ describe('the shell timeout flag (D49gd)', () => {
     const root = tempRoot();
     const r = await executeTool(root, 'shell', { command: nodeCommand('process.exit(1)') });
     expect(r).toEqual({ ok: false, output: 'command failed' });
+  });
+});
+
+describe('the model-chosen shell timeout (D49hv)', () => {
+  it('the shell schema declares timeout_ms and states the default and the cap', () => {
+    const shell = toolDeclarations().find((d) => d.name === 'shell');
+    expect(shell).toBeDefined();
+    const params = shell!.parameters as {
+      properties: Record<string, { type?: string; description?: string }>;
+    };
+    const timeout = params.properties['timeout_ms'];
+    expect(timeout).toBeDefined();
+    expect(timeout?.type).toBe('number');
+    expect(timeout?.description ?? '').toContain('120000');
+    expect(timeout?.description ?? '').toContain('600000');
+    expect(shell!.description).toContain('timeout_ms');
+    expect(shell!.description).toContain('600000');
+    // The background option is still offered, with its guidance.
+    expect(params.properties['run_in_background']).toBeDefined();
+    expect(shell!.description).toContain('run_in_background');
+  });
+
+  it('resolves a requested value, clamps it to 10 minutes, and falls back otherwise', () => {
+    expect(resolveShellTimeoutMs(300_000, 120_000)).toBe(300_000);
+    expect(resolveShellTimeoutMs(1500.9, 120_000)).toBe(1500);
+    expect(resolveShellTimeoutMs(600_000, 120_000)).toBe(600_000);
+    expect(resolveShellTimeoutMs(900_000, 120_000)).toBe(600_000);
+    expect(resolveShellTimeoutMs(undefined, 120_000)).toBe(120_000);
+    expect(resolveShellTimeoutMs(0, 120_000)).toBe(120_000);
+    expect(resolveShellTimeoutMs(-5, 120_000)).toBe(120_000);
+    expect(resolveShellTimeoutMs('slow', 120_000)).toBe(120_000);
+    expect(resolveShellTimeoutMs(Number.NaN, 120_000)).toBe(120_000);
+    expect(resolveShellTimeoutMs(Number.POSITIVE_INFINITY, 120_000)).toBe(120_000);
+    // The fallback is what the caller passed — the seam or the 120 s default.
+    expect(resolveShellTimeoutMs(undefined, 40)).toBe(40);
+    expect(resolveShellTimeoutMs(0, 40)).toBe(40);
+  });
+
+  it('no timeout_ms keeps the default limit (the seam stands in for 120 s)', async () => {
+    const root = tempRoot();
+    const t0 = Date.now();
+    const r = await executeTool(root, 'shell', { command: LONG_RUNNING }, { shellTimeoutMs: 50 });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(r).toEqual({ ok: false, output: 'command failed', timeout: true });
+  });
+
+  it('an explicit timeout_ms is honoured — a smaller limit kills the command sooner', async () => {
+    const root = tempRoot();
+    const t0 = Date.now();
+    const r = await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING, timeout_ms: 150 },
+      { shellTimeoutMs: 60_000 },
+    );
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeGreaterThanOrEqual(100);
+    expect(elapsed).toBeLessThan(5_000);
+    expect(r).toEqual({ ok: false, output: 'command failed', timeout: true });
+  });
+
+  it('an explicit timeout_ms is honoured — a larger limit lets a slow command finish', async () => {
+    const root = tempRoot();
+    const r = await executeTool(
+      root,
+      'shell',
+      { command: nodeCommand("setTimeout(()=>console.log('slow done'),200)"), timeout_ms: 5_000 },
+      // Without the model's limit the default seam would kill it at 10 ms.
+      { shellTimeoutMs: 10 },
+    );
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('slow done');
+    expect(r.timeout).toBeUndefined();
+  });
+
+  it('a non-number or non-positive timeout_ms falls back to the default, not a refusal', async () => {
+    const root = tempRoot();
+    for (const bad of ['soon', 0, -100, null]) {
+      const r = await executeTool(
+        root,
+        'shell',
+        { command: LONG_RUNNING, timeout_ms: bad },
+        { shellTimeoutMs: 150 },
+      );
+      expect(r.timeout).toBe(true);
+    }
+    const t0 = Date.now();
+    const r = await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING, timeout_ms: 0 },
+      { shellTimeoutMs: 150 },
+    );
+    // The fallback (150 ms) fired, not a zero-millisecond kill.
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(100);
+    expect(r.timeout).toBe(true);
+  });
+
+  it('the run cancel signal still stops a long-limit command at once', async () => {
+    const root = tempRoot();
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 100);
+    const t0 = Date.now();
+    const r = await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING, timeout_ms: 600_000 },
+      { signal: ctrl.signal },
+    );
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(r.ok).toBe(false);
+    // A user stop must not be reported as the command timing out.
+    expect(r.timeout).toBeUndefined();
+  });
+
+  it('timeout_ms does not shorten a background shell', async () => {
+    const m = new ShellManager();
+    const ctx = { shells: m };
+    const root = tempRoot();
+    const started = await executeTool(
+      root,
+      'shell',
+      { command: LONG_RUNNING, run_in_background: true, timeout_ms: 50 },
+      ctx,
+    );
+    expect(started.ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 250));
+    const out = await executeTool(root, 'bash_output', { id: 1, wait_ms: 0 }, ctx);
+    expect(out.ok).toBe(true);
+    expect(out.output).toContain('running');
+    expect(out.output).not.toContain('killed');
+    await m.killAll();
   });
 });
