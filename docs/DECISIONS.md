@@ -12970,3 +12970,128 @@ VS Code 0.31.68 / 0.31.69 were internal test builds. Published 2026-12-27 at
   `98c9948a`; the closing record of both Marketplaces live follows it. The
   2026-12-21 live state (VS Code 0.31.67, Visual Studio 0.5.49, CLI 0.5.28
   on five surfaces) remains recorded in D49hr above.
+
+
+**D49hu — prompt caching on OpenRouter for Anthropic models (VS Code 0.31.72; Visual Studio 0.5.52; CLI 0.5.33; Capability; 2026-12-28).**
+
+When Plato talks to OpenRouter with an Anthropic (Claude) model, it now sends
+OpenRouter's request-root prompt-cache marker (`cache_control: {type:
+"ephemeral"}`), so the repeated part of the prompt — system prompt, tool
+definitions and earlier turns — is read from the cache at the reduced cache
+price. The marker is added only when `req.cache` is true, the endpoint is
+`openrouter.ai` (or a subdomain), and the routed model is in the `anthropic/`
+family (the `~` vendor-latest alias is accepted); every other request —
+DeepSeek, OpenAI, Gemini and Qwen on OpenRouter, and non-OpenRouter endpoints
+— is byte-identical and keeps that provider's automatic caching.
+`mapResponse` also reports `prompt_tokens_details.cache_write_tokens` as
+`cacheWriteTokens` next to `cached_tokens`; `inputTokens` stays gross
+`prompt_tokens`. Core `b9ba317`, with tests in
+`packages/core/test/cache.test.ts`.
+
+- **Why.** It came from the cross-agent study (4 agents × 36 SWE-bench
+  Verified tasks × 2 pinned models via OpenRouter; primary comparisons were
+  not significant after Holm correction): on the 36 tasks with Claude Haiku
+  5.5 over OpenRouter, Plato's list-price cost was $1.83; with the marker it
+  was $0.51, 93.3% of prompt tokens came from cache, about $0.027 per solved
+  task. The detailed study draft stays outside the repo in
+  `plato-artifacts/crossagent-analysis-20261228/`.
+- **Versions and commits.** Internal bumps CLI 0.5.32 (`3998530`), VS Code
+  0.31.71 (`742698e`), Visual Studio 0.5.51 (`de34556`); release versions CLI
+  0.5.33, VS Code 0.31.72 and Visual Studio 0.5.52.
+- **Verification.** Suites at `7ad9660`: core 68 files / 1,696 passed (1
+  skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS host suite exit 0
+  (32 of 32 test files). `cache.test.ts` covers the OpenRouter + Anthropic
+  gate, the `~` alias, automatic-caching models untouched, other endpoints
+  untouched, cache off, streaming and cache-write reporting.
+
+**D49hv — the model may request a longer foreground shell timeout (VS Code 0.31.72; Visual Studio 0.5.52; CLI 0.5.33; Capability; 2026-12-28).**
+
+The foreground shell tool killed every command at a fixed 120 seconds. The
+model can now pass an optional `timeout_ms` per call for a slow command such
+as a full test suite. The limit is clamped to 600,000 ms (10 minutes), the
+default stays 120,000 ms, and the `shellTimeoutMs` test seam still sets the
+default. A non-number, a non-finite value, zero or a negative value falls
+back to the default, the same treatment the other numeric arguments get.
+`timeout_ms` applies to foreground commands only: background shells,
+`bash_output` and `kill_shell` are unchanged, and the run cancel signal still
+stops a long-limit command at once. The `shell` tool schema declares
+`timeout_ms` and states the default and the cap. Core `01803a7`.
+
+- **Why.** It came from the cross-agent study: on slow test suites the
+  120-second shell limit made the model re-run test commands in pieces.
+- **Versions and commits.** Release bumps CLI 0.5.33 (`df9124a`), VS Code
+  0.31.72 (`4586dd7`), Visual Studio 0.5.52 (`1797e62`).
+- **Verification.** Suites at `7ad9660`: core 68 files / 1,696 passed (1
+  skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS host suite exit 0
+  (32 of 32 test files). `execute.test.ts` covers the schema, the resolve and
+  clamp rule, the default fallback, a smaller limit killing sooner, a larger
+  limit letting a slow command finish, and invalid values falling back to the
+  default.
+
+**D49hw — SEARCH/REPLACE edits match the file's line endings (VS Code 0.31.72; Visual Studio 0.5.52; CLI 0.5.33; Repairs; 2026-12-28).**
+
+On a file saved with Windows (CRLF) line endings, an edit whose search block
+used Unix (LF) line endings failed with `SEARCH not found` although the text
+looked identical. `applyBlocks` in `core/src/tools/diff.ts` now tries the
+exact search first, exactly as before; only when it is not found does it
+convert the block's line breaks to the file's own convention (majority of
+CRLF against LF; a tie goes to the first break; a file with no break has no
+fallback) and try again, with `REPLACE` converted too so a CRLF file does not
+become mixed. A converted search that matches more than one place is refused
+as before (`SEARCH matches more than one location`); a miss the conversion
+cannot explain says `SEARCH not found (the file uses CRLF line endings; the
+search block uses LF)` (or the reverse, or a mixed-block label). `apply_diff`
+and `apply_patch` both use the one function, and the approval preview calls
+the same `applyBlocks`, so the card shows the converted edit that is written.
+The tool descriptions state the behaviour. Core `7ad9660`, with 17 new tests
+in `diff.test.ts`, `execute.test.ts` and `loop.test.ts`.
+
+- **Why.** It came from a live-run failure report: a Windows file edit was
+  refused with a bare `SEARCH not found`.
+- **Verification.** Suites at `7ad9660`: core 68 files / 1,696 passed (1
+  skipped), CLI 41 files / 581 passed, VS Code 66 passed, VS host suite exit 0
+  (32 of 32 test files).
+
+**Release state (2026-12-28; prepared, not yet pushed or published).** The
+2026-12-28 release carries D49hu, D49hv and D49hw as one release: CLI 0.5.33
+(`package.json` + `src/version.ts`), VS Code 0.31.72 (`package.json` +
+`EDITOR_VERSION`), Visual Studio 0.5.52 (`PlatoVersion` in the csproj +
+`source.extension.vsixmanifest`). They supersede the last published versions,
+CLI 0.5.31, VS Code 0.31.70 and Visual Studio 0.5.50 (published 2026-12-27);
+the first-cut bumps CLI 0.5.32, VS Code 0.31.71 and Visual Studio 0.5.51 were
+internal builds never published. `origin/main` is at `ba74043`; the nine code
+commits `b9ba317` `3998530` `742698e` `de34556` `01803a7` `df9124a` `4586dd7`
+`1797e62` `7ad9660` and this Docs commit are on local `main` and are not
+pushed. All artifacts are built from `7ad9660`:
+  - CLI tarball `plato-artifacts/applivity-plato-0.5.33.tgz`, 982,388 bytes,
+    SHA-256
+    `f786b38d26519a860031483a5e2cce614cfefabe9af44b1898e2209ff9f639d0`;
+  - VS Code VSIX `plato-artifacts/plato-0.31.72.vsix`, 833,884 bytes, SHA-256
+    `4186fafac78d7758ad0ce29e2431d77f53f28219bd3fce8694c00d8846bc3e5b`;
+  - Visual Studio VSIX `plato-artifacts/Plato.Vs.0.5.52.vsix`, 34,161,267
+    bytes, SHA-256
+    `ff32944661132c16bbc8bcf2d599315802fd8337327f4aa4d646754ab372ad2f`
+    (manifest 0.5.52; sidecar `plato-host.cjs` `326a5b76…` equals the Mac
+    bundle; `node.exe` `fdddbf45…` unchanged).
+  Suites at `7ad9660`: core 68 files / 1,696 passed (1 skipped), CLI 41 files
+  / 581 passed, VS Code 66 passed, VS host suite exit 0 (32 of 32 test files).
+  Release notes are final with package lines filled (no placeholder left) in
+  `plato-artifacts/release-notes/`: `cli-v0.5.33.md` sha256
+  `a6e669d8924d268cda5b273d23c980783be3e4aff9d40a6416c3d7bdcaa89744`,
+  `vscode-v0.31.72.md`
+  `fbb4b573d32f2bd0411646c4111fc089004d51206191c3dec22fce2960e27b78`,
+  `vs-v0.5.52.md`
+  `1a00369e04edc02d37b75a56faa8165c556774e3ef2d879e70bc2045c1b9abc6`.
+  Marketplace uploads are staged in `plato-artifacts/marketplace-2026-12-28/`
+  (`plato-0.31.72.vsix`, `Plato.Vs.0.5.52.vsix`, `README.txt` `3def74d5…`).
+  The release waits on the founder's release go after Bossman's review; the
+  published surfaces remain at the 2026-12-27 versions (CLI 0.5.31, VS Code
+  0.31.70, Visual Studio 0.5.50) until it is pushed and published.
+
+**Cross-agent study round record (2026-12-28; outside the repo).** 4 agents ×
+36 SWE-bench Verified tasks × 2 pinned models via OpenRouter, sandboxed clean
+waves; primary comparisons were not significant after Holm correction; no
+public claim is made. Study spend $11.70 of the $22 ceiling; OpenRouter credit
+left $16.94 (this release uses no credit). The detailed draft and analysis
+stay in `plato-artifacts/crossagent-analysis-20261228/`; handoff
+`plato-artifacts/HANDOFF-crossagent-20261228.md`.
