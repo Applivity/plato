@@ -209,7 +209,7 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     {
       name: 'apply_diff',
       description:
-        'Edit one file with exact SEARCH/REPLACE blocks. Each SEARCH must match exactly once — unless replace_all is set on that block, which replaces every occurrence. Re-applying an identical change succeeds as a no-op. For edits spanning several files use apply_patch instead, so they land together or not at all.',
+        'Edit one file with exact SEARCH/REPLACE blocks. Each SEARCH must match exactly once — unless replace_all is set on that block, which replaces every occurrence. Re-applying an identical change succeeds as a no-op. Line endings in search and replace are matched to the file\'s own convention (LF or CRLF). For edits spanning several files use apply_patch instead, so they land together or not at all.',
       parameters: {
         type: 'object',
         properties: {
@@ -237,7 +237,7 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     {
       name: 'apply_patch',
       description:
-        'Apply SEARCH/REPLACE edits to SEVERAL files in one call, all-or-nothing: if any block fails, NO file is changed. Use this instead of several apply_diff calls when a change must land as a whole. The user approves it once.',
+        'Apply SEARCH/REPLACE edits to SEVERAL files in one call, all-or-nothing: if any block fails, NO file is changed. Use this instead of several apply_diff calls when a change must land as a whole. The user approves it once. Line endings in search and replace are matched to each file\'s own convention (LF or CRLF).',
       parameters: {
         type: 'object',
         properties: {

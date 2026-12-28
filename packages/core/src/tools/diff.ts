@@ -55,10 +55,57 @@ export function parseDiffBlocks(raw: unknown): DiffBlock[] {
   return blocks;
 }
 
+type LineEnding = '\n' | '\r\n';
+
+/**
+ * D49hw: the line-ending convention of a text. Only CRLF and LF are counted;
+ * in a mixed text the majority wins, and a tie goes to the first break. Null
+ * when the text has no line break to match.
+ */
+function contentLineEnding(text: string): LineEnding | null {
+  let crlf = 0;
+  let lf = 0;
+  let first: LineEnding | null = null;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== 10) continue;
+    const eol: LineEnding = i > 0 && text.charCodeAt(i - 1) === 13 ? '\r\n' : '\n';
+    if (eol === '\r\n') crlf += 1;
+    else lf += 1;
+    if (first === null) first = eol;
+  }
+  if (first === null) return null;
+  if (crlf === lf) return first;
+  return crlf > lf ? '\r\n' : '\n';
+}
+
+/** Converts every CRLF or LF break in `text` to `eol`. */
+function withLineEnding(text: string, eol: LineEnding): string {
+  return text.replace(/\r?\n/g, eol);
+}
+
+function lineEndingLabel(eol: LineEnding): string {
+  return eol === '\r\n' ? 'CRLF' : 'LF';
+}
+
+/** Names the breaks the search block itself uses, for the miss hint. */
+function searchLineEndingLabel(search: string): string {
+  const crlf = search.includes('\r\n');
+  const lf = search.replace(/\r\n/g, '').includes('\n');
+  if (crlf && lf) return 'mixed CRLF and LF';
+  return crlf ? 'CRLF' : 'LF';
+}
+
 /**
  * Applies blocks in order. Each SEARCH must occur exactly once; if it is
  * absent but REPLACE is already present, the block counts as a no-op
  * (idempotence). Anything ambiguous throws with a plain reason.
+ *
+ * D49hw: an exact SEARCH is tried first and behaves as it always has. Only
+ * when it is not found is the block converted to the file's own line-ending
+ * convention and tried again — a model builds a multi-line block with LF from
+ * what read_file showed of a CRLF file (and the reverse). The REPLACE is
+ * converted too, so inserted lines carry the file's endings instead of mixing
+ * two conventions.
  */
 export function applyBlocks(
   content: string,
@@ -79,29 +126,59 @@ export function applyBlocks(
       continue;
     }
     const first = next.indexOf(b.search);
-    if (first === -1) {
-      if (next.includes(b.replace)) {
-        noop += 1;
+    if (first !== -1) {
+      if (b.replaceAll) {
+        // split/join, NOT String.replace: in a replacement string `$&`, `$1` and
+        // `$$` are substitution patterns, so `.replace()` would silently mangle
+        // any replacement that legitimately contains them — a real hazard for
+        // code that touches shell variables or regexes.
+        next = next.split(b.search).join(b.replace);
+
+        applied += 1;
         continue;
       }
-      throw new Error('SEARCH not found');
-    }
-    if (b.replaceAll) {
-      // split/join, NOT String.replace: in a replacement string `$&`, `$1` and
-      // `$$` are substitution patterns, so `.replace()` would silently mangle
-      // any replacement that legitimately contains them — a real hazard for
-      // code that touches shell variables or regexes.
-      next = next.split(b.search).join(b.replace);
-
+      const second = next.indexOf(b.search, first + b.search.length);
+      if (second !== -1) {
+        throw new Error('SEARCH matches more than one location');
+      }
+      next = next.slice(0, first) + b.replace + next.slice(first + b.search.length);
       applied += 1;
       continue;
     }
-    const second = next.indexOf(b.search, first + b.search.length);
-    if (second !== -1) {
-      throw new Error('SEARCH matches more than one location');
+    if (next.includes(b.replace)) {
+      noop += 1;
+      continue;
     }
-    next = next.slice(0, first) + b.replace + next.slice(first + b.search.length);
-    applied += 1;
+    const fileEol = contentLineEnding(next);
+    if (fileEol !== null) {
+      const search = withLineEnding(b.search, fileEol);
+      if (search !== b.search) {
+        const replace = withLineEnding(b.replace, fileEol);
+        const at = next.indexOf(search);
+        if (at !== -1) {
+          if (b.replaceAll) {
+            // split/join for the same reason as the exact path above.
+            next = next.split(search).join(replace);
+            applied += 1;
+            continue;
+          }
+          if (next.indexOf(search, at + search.length) !== -1) {
+            throw new Error('SEARCH matches more than one location');
+          }
+          next = next.slice(0, at) + replace + next.slice(at + search.length);
+          applied += 1;
+          continue;
+        }
+        if (next.includes(replace)) {
+          noop += 1;
+          continue;
+        }
+        throw new Error(
+          `SEARCH not found (the file uses ${lineEndingLabel(fileEol)} line endings; the search block uses ${searchLineEndingLabel(b.search)})`,
+        );
+      }
+    }
+    throw new Error('SEARCH not found');
   }
   return { content: next, applied, noop, unchanged };
 }

@@ -73,6 +73,116 @@ describe('applyBlocks', () => {
   });
 });
 
+describe('line-ending aware matching (D49hw)', () => {
+  const hasBareLf = (s: string): boolean => s.replace(/\r\n/g, '').includes('\n');
+
+  it('applies an LF block to a CRLF file and leaves no bare LF in the result', () => {
+    const out = applyBlocks('a\r\nb\r\nc\r\n', [
+      { search: 'b\nc', replace: 'B\nC' },
+    ]);
+    expect(out.applied).toBe(1);
+    expect(out.noop).toBe(0);
+    expect(out.content).toBe('a\r\nB\r\nC\r\n');
+    expect(hasBareLf(out.content)).toBe(false);
+  });
+
+  it('applies a CRLF block to an LF file and leaves no CRLF in the result', () => {
+    const out = applyBlocks('a\nb\nc\n', [
+      { search: 'b\r\nc', replace: 'B\r\nC' },
+    ]);
+    expect(out.applied).toBe(1);
+    expect(out.content).toBe('a\nB\nC\n');
+    expect(out.content).not.toContain('\r');
+  });
+
+  it('an exact match still wins, unchanged — its replace is not converted', () => {
+    // The LF search occurs exactly once even though the file also has CRLF.
+    const out = applyBlocks('x\ny\r\nz', [{ search: 'x\ny', replace: 'R\nS' }]);
+    expect(out.applied).toBe(1);
+    expect(out.content).toBe('R\nS\r\nz');
+  });
+
+  it('throws the ambiguity error when the converted search matches twice', () => {
+    expect(() =>
+      applyBlocks('a\r\nb\r\nmid\r\na\r\nb\r\n', [
+        { search: 'a\nb', replace: 'c' },
+      ]),
+    ).toThrow('SEARCH matches more than one location');
+  });
+
+  it('replace_all replaces every converted match', () => {
+    const out = applyBlocks('a\r\nb\r\nx\r\na\r\nb\r\n', [
+      { search: 'a\nb', replace: 'a\nB', replaceAll: true },
+    ]);
+    expect(out.applied).toBe(1);
+    expect(out.content).toBe('a\r\nB\r\nx\r\na\r\nB\r\n');
+  });
+
+  it('re-applying the same LF block to the CRLF file is a no-op', () => {
+    const blocks = [{ search: 'b\nc', replace: 'B\nC' }];
+    const once = applyBlocks('a\r\nb\r\nc\r\n', blocks);
+    expect(once.applied).toBe(1);
+    const twice = applyBlocks(once.content, blocks);
+    expect(twice.applied).toBe(0);
+    expect(twice.noop).toBe(1);
+    expect(twice.content).toBe(once.content);
+  });
+
+  it('a genuine miss in a CRLF file names the CRLF/LF mismatch', () => {
+    expect(() =>
+      applyBlocks('a\r\nb\r\nc\r\n', [{ search: 'zz\nqq', replace: 'r\ns' }]),
+    ).toThrow('SEARCH not found (the file uses CRLF line endings; the search block uses LF)');
+  });
+
+  it('a genuine miss in an LF file names the LF/CRLF mismatch', () => {
+    expect(() =>
+      applyBlocks('a\nb\nc\n', [{ search: 'zz\r\nqq', replace: 'r\r\ns' }]),
+    ).toThrow('SEARCH not found (the file uses LF line endings; the search block uses CRLF)');
+  });
+
+  it('a mixed search block is named as mixed in the hint', () => {
+    expect(() =>
+      applyBlocks('a\r\nb\r\n', [{ search: 'zz\nqq\r\nww', replace: 'r' }]),
+    ).toThrow('SEARCH not found (the file uses CRLF line endings; the search block uses mixed CRLF and LF)');
+  });
+
+  it('single-line search is unaffected', () => {
+    const out = applyBlocks('a\r\nb\r\n', [{ search: 'b', replace: 'B' }]);
+    expect(out.content).toBe('a\r\nB\r\n');
+    let message = '';
+    try {
+      applyBlocks('a\r\nb\r\n', [{ search: 'zz', replace: 'yy' }]);
+    } catch (e) {
+      message = e instanceof Error ? e.message : '';
+    }
+    expect(message).toBe('SEARCH not found');
+  });
+
+  it('content with no line break has no fallback', () => {
+    let message = '';
+    try {
+      applyBlocks('abc', [{ search: 'a\r\nb', replace: 'x' }]);
+    } catch (e) {
+      message = e instanceof Error ? e.message : '';
+    }
+    expect(message).toBe('SEARCH not found');
+  });
+
+  it('a mixed file uses the majority convention', () => {
+    const out = applyBlocks('a\r\nb\r\nc\nd\r\ne\r\n', [
+      { search: 'a\nb', replace: 'A\nB' },
+    ]);
+    expect(out.applied).toBe(1);
+    expect(out.content).toBe('A\r\nB\r\nc\nd\r\ne\r\n');
+  });
+
+  it('a tied mixed file goes to the first line break in the file', () => {
+    const out = applyBlocks('a\r\nb\nc', [{ search: 'a\nb', replace: 'A\nB' }]);
+    expect(out.applied).toBe(1);
+    expect(out.content).toBe('A\r\nB\nc');
+  });
+});
+
 describe('previewDiff', () => {
   it('marks changed lines and keeps context', () => {
     const d = previewDiff('a\nb\nc', 'a\nB\nc');

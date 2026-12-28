@@ -1159,3 +1159,51 @@ describe('the model-chosen shell timeout (D49hv)', () => {
     await m.killAll();
   });
 });
+
+describe('line-ending aware edits through the tools (D49hw)', () => {
+  const CRLF_FILE = 'a\r\nb\r\nc\r\n';
+
+  it('apply_diff applies an LF block to a CRLF file and keeps CRLF endings', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'crlf.ts'), CRLF_FILE);
+    const r = await executeTool(root, 'apply_diff', {
+      path: 'crlf.ts',
+      diffs: [{ search: 'b\nc', replace: 'B\nC' }],
+    });
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('applied 1 block(s)');
+    const after = readFileSync(join(root, 'crlf.ts'), 'utf8');
+    expect(after).toBe('a\r\nB\r\nC\r\n');
+    expect(after.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
+  it('apply_patch applies an LF block to a CRLF file the same way', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'crlf.ts'), CRLF_FILE);
+    const r = await executeTool(root, 'apply_patch', {
+      patches: [
+        {
+          path: 'crlf.ts',
+          diffs: [{ search: 'a\nb', replace: 'A\nB' }],
+        },
+      ],
+    });
+    expect(r.ok).toBe(true);
+    expect(r.output).toContain('patched 1 file(s)');
+    expect(readFileSync(join(root, 'crlf.ts'), 'utf8')).toBe('A\r\nB\r\nc\r\n');
+  });
+
+  it('a genuine miss on a CRLF file reports the CRLF/LF hint to the model', async () => {
+    const root = tempRoot();
+    writeFileSync(join(root, 'crlf.ts'), CRLF_FILE);
+    const r = await executeTool(root, 'apply_diff', {
+      path: 'crlf.ts',
+      diffs: [{ search: 'zz\nqq', replace: 'r\ns' }],
+    });
+    expect(r.ok).toBe(false);
+    expect(r.output).toContain(
+      'SEARCH not found (the file uses CRLF line endings; the search block uses LF)',
+    );
+    expect(readFileSync(join(root, 'crlf.ts'), 'utf8')).toBe(CRLF_FILE);
+  });
+});

@@ -2462,6 +2462,40 @@ describe('a protected file is readable, with its values masked (D49bb)', () => {
     expect(preview).toContain('sk-live-abc123456789');
   });
 
+  it("previews an LF block against a CRLF file in the file's own line endings (D49hw)", async () => {
+    const root = ws();
+    writeFileSync(join(root, 'crlf.ts'), 'a\r\nb\r\nc\r\n');
+    let preview = '';
+    const { p } = capturing([
+      callTurn('apply_diff', {
+        path: 'crlf.ts',
+        diffs: [{ search: 'b\nc', replace: 'B\nC' }],
+      }),
+      done,
+    ]);
+
+    await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      approve: (req) => {
+        preview = req.preview ?? '';
+        return Promise.resolve(true);
+      },
+    });
+
+    // The card goes through the same applyBlocks as the write, so it shows the
+    // converted edit: the CRLF lines replaced with CRLF lines.
+    expect(preview).not.toContain('preview unavailable');
+    expect(preview).toContain('- b\r');
+    expect(preview).toContain('+ B\r');
+    expect(preview).toContain('+ C\r');
+    // And what was applied is the same content, with no bare LF.
+    const after = readFileSync(join(root, 'crlf.ts'), 'utf8');
+    expect(after).toBe('a\r\nB\r\nC\r\n');
+    expect(after.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
   it('scrubs a value that arrived by another route before the model sees it', async () => {
     const root = ws();
     writeFileSync(join(root, '.env'), ENV);
