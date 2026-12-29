@@ -13004,6 +13004,14 @@ DeepSeek, OpenAI, Gemini and Qwen on OpenRouter, and non-OpenRouter endpoints
   gate, the `~` alias, automatic-caching models untouched, other endpoints
   untouched, cache off, streaming and cache-write reporting.
 
+**Dated correction (2026-12-29) to D49hu.** The D49hu entry above says Qwen on
+OpenRouter "keeps that provider's automatic caching". OpenRouter's current
+documentation says Qwen needs explicit content-block cache markers, and Plato
+does not send them. Qwen on OpenRouter therefore does not get prompt caching
+from Plato. The gap is recorded as open, together with Anthropic and Gemini
+behind LiteLLM, observer caching and direct-provider price display, and is not
+fixed in the 2026-12-29 release.
+
 **D49hv — the model may request a longer foreground shell timeout (VS Code 0.31.72; Visual Studio 0.5.52; CLI 0.5.33; Capability; 2026-12-28).**
 
 The foreground shell tool killed every command at a fixed 120 seconds. The
@@ -13126,3 +13134,62 @@ public claim is made. Study spend $11.70 of the $22 ceiling; OpenRouter credit
 left $16.94 (this release uses no credit). The detailed draft and analysis
 stay in `plato-artifacts/crossagent-analysis-20261228/`; handoff
 `plato-artifacts/HANDOFF-crossagent-20261228.md`.
+
+**D49hx — cached-token counts read under the names providers actually send (VS Code 0.31.73; Visual Studio 0.5.53; CLI 0.5.34; Repairs; 2026-12-29).**
+
+OpenAI-compatible endpoints do not all report cached prompt tokens in
+`prompt_tokens_details`. In `mapResponse`
+(`packages/core/src/providers/openai-compat.ts`), the standard
+`prompt_tokens_details.cached_tokens` and `cache_write_tokens` are read first;
+only when the standard field is absent does Plato fall back to direct
+DeepSeek's root `prompt_cache_hit_tokens`, a root `cached_tokens` (some
+Together models), and LiteLLM's Anthropic-style root `cache_read_input_tokens`
+and `cache_creation_input_tokens`. `inputTokens` stays gross `prompt_tokens`
+in every shape. Core `3cd7389`.
+
+- **Why.** A prompt-caching coverage audit across all shipped providers found
+  that cache usage from these routes was recorded as zero.
+
+**D49hy — o4-mini cached input priced at a quarter of the input rate (VS Code 0.31.73; Visual Studio 0.5.53; CLI 0.5.34; Repairs; 2026-12-29).**
+
+The shared OpenAI cache formula bills cached input at half the input price,
+which is right for gpt-4o and gpt-4o-mini. o4-mini's published cached input
+price is $0.275/M against $1.10/M input, a quarter. The o4-mini row in
+`PRICE_PER_MTOK` (`packages/core/src/runtime/cost.ts`) now carries its own
+`cacheRead: 0.25`, so the displayed cost matches the bill. Display only;
+requests are unchanged. Core `b7617b0`.
+
+- **Why.** Same audit: the displayed cost of o4-mini runs that read cached
+  input was double the bill.
+
+**D49hz — Mistral prompt caching switched on (VS Code 0.31.73; Visual Studio 0.5.53; CLI 0.5.34; Capability; 2026-12-29).**
+
+Mistral's chat completions endpoint caches only when requests that share a
+prefix carry the same top-level `prompt_cache_key`; it has no automatic
+caching. `TurnRequest` gains an optional `cacheKey`; the loop passes the run id
+while `cache` is on (one id for every turn of a run); the OpenAI-compatible
+adapter adds `prompt_cache_key` only on `mistral.ai` hosts (or subdomains) and
+only when caching is on and a key is supplied. Every other endpoint and a
+request without cache stays byte-identical; streaming and blocking share the
+same body. Core `7677f22`.
+
+- **Why.** Same audit: Mistral caching never switched on because the key was
+  never sent.
+- **Versions.** Prepared for the provider-caching patch release: CLI 0.5.34
+  (`66deeef`), VS Code 0.31.73 (`2b3c928`), Visual Studio 0.5.53 (`d3c9a74`).
+  Not yet published.
+
+**Follow-up studies of 2026-12-29 (outside the repo).** Two studies ran on
+2026-12-29; neither showed an improvement, and the shipped Haiku 5.5
+philosopher stays the default. (1) DeepSeek solo re-benchmark on CLI 0.5.33
+(the 10-minute shell timeout): 12/36 solved against 12/36 stored on 0.5.31,
+25 runs at the 15-minute cap in both, exact paired p = 1.0, RD 0.0 pp (95% CI
+−8.3 to +8.3); no detected effect. (2) Stronger-philosopher study (worker
+Haiku 5.5, shipped Aristotle role): shipped Haiku 5.5 philosopher 15/32
+against Sonnet 5.5 philosopher 14/32 solved, exact paired p = 1.0, RD
+−3.125 pp (95% CI −15.625 to +9.375), listed $0.7862 against $0.0561 per
+solved task (14.0×), false claims among failing runs 16/18 against 12/17; no
+gain. Round real spend $14.0150 (DeepSeek $1.8057, Sonnet study $12.2093);
+credit left $14.423622. Report
+`plato-artifacts/FINAL-REPORT-20261229-deepseek-rerun-and-sonnet-philosopher.md`;
+no public claim.
