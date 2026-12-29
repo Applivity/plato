@@ -57,7 +57,9 @@ const PRICE_PER_MTOK: Record<string, Price> = {
   'claude-3-5-haiku-latest': { input: 0.8, output: 4, ...ANTHROPIC_CACHE },
   'gpt-4o': { input: 2.5, output: 10, ...OPENAI_CACHE },
   'gpt-4o-mini': { input: 0.15, output: 0.6, ...OPENAI_CACHE },
-  'o4-mini': { input: 1.1, output: 4.4, ...OPENAI_CACHE },
+  // D49hy: o4-mini bills cached input at a QUARTER of input ($0.275 vs $1.10),
+  // not the half-price OpenAI formula the other rows use.
+  'o4-mini': { input: 1.1, output: 4.4, cacheWrite: 1, cacheRead: 0.25 },
 };
 
 /**

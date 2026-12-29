@@ -75,6 +75,16 @@ describe('estimateCost', () => {
       expect(q.usd).toBeCloseTo(0.3, 6); // 1M x $3 x 0.1
     });
 
+    // D49hy: o4-mini cached input is $0.275/M against $1.10/M input.
+    it('bills o4-mini cache reads at a quarter of the input rate', () => {
+      const q = estimateCost('openai:o4-mini', {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 1_000_000,
+      });
+      expect(q.usd).toBeCloseTo(0.275, 6); // 1M x $1.10 x 0.25
+    });
+
     it('bills a cache write above the input rate', () => {
       const q = estimateCost('anthropic:claude-sonnet-4-5', {
         inputTokens: 1_000_000,
