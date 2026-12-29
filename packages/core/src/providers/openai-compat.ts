@@ -86,6 +86,17 @@ interface ChatCompletionsResponse {
       cached_tokens?: number;
       cache_write_tokens?: number;
     };
+    /**
+     * D49hx: the same cache counts under other compatible endpoints' names.
+     * DeepSeek's cache guide reports `prompt_cache_hit_tokens`; some Together
+     * models report top-level `cached_tokens`; LiteLLM reports Anthropic-style
+     * `cache_read_input_tokens` / `cache_creation_input_tokens`. Read only as
+     * fallbacks when `prompt_tokens_details` lacks the field.
+     */
+    prompt_cache_hit_tokens?: number;
+    cached_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
   };
 }
 
@@ -286,16 +297,27 @@ function mapResponse(json: ChatCompletionsResponse): TurnResponse {
   // already correct, which is why this is the one adapter that needs no
   // arithmetic. D49hu: OpenRouter's explicit cache writes arrive next to the
   // reads (`cache_write_tokens`) and are reported the same way; an endpoint
-  // that omits the field still reports 0.
+  // that omits the field still reports 0. D49hx: where the standard field is
+  // absent, the provider's own spelling is read instead (see the usage
+  // interface); `prompt_tokens` is gross in every one of those shapes.
   const details = json.usage?.prompt_tokens_details;
-  const cached = details?.cached_tokens ?? 0;
+  const cached =
+    details?.cached_tokens ??
+    json.usage?.prompt_cache_hit_tokens ??
+    json.usage?.cached_tokens ??
+    json.usage?.cache_read_input_tokens ??
+    0;
+  const cacheWritten =
+    details?.cache_write_tokens ??
+    json.usage?.cache_creation_input_tokens ??
+    0;
   return {
     content,
     usage: {
       inputTokens: json.usage?.prompt_tokens ?? 0,
       outputTokens: json.usage?.completion_tokens ?? 0,
       cacheReadTokens: cached,
-      cacheWriteTokens: details?.cache_write_tokens ?? 0,
+      cacheWriteTokens: cacheWritten,
     },
     stopReason: stopReasonFrom(json.choices?.[0]?.finish_reason),
   };

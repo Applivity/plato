@@ -167,6 +167,64 @@ describe('OpenAI-compatible cache reporting (D49g)', () => {
     expect(res.usage.inputTokens).toBe(1000);
     expect(res.usage.cacheReadTokens).toBe(0);
   });
+
+  // D49hx: compatible endpoints that omit `prompt_tokens_details` report the
+  // same counts under their own names. Each is read only as a fallback.
+  it('reads DeepSeek\'s top-level prompt_cache_hit_tokens', async () => {
+    const res = await ask(
+      mockFetch(
+        REPLY_JSON({
+          prompt_tokens: 1000,
+          completion_tokens: 20,
+          prompt_cache_hit_tokens: 600,
+          prompt_cache_miss_tokens: 400,
+        }),
+      ),
+    );
+    expect(res.usage.inputTokens).toBe(1000);
+    expect(res.usage.cacheReadTokens).toBe(600);
+    expect(res.usage.cacheWriteTokens).toBe(0);
+  });
+
+  it('reads Together\'s top-level cached_tokens', async () => {
+    const res = await ask(
+      mockFetch(
+        REPLY_JSON({ prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 450 }),
+      ),
+    );
+    expect(res.usage.cacheReadTokens).toBe(450);
+  });
+
+  it('reads LiteLLM\'s Anthropic-style cache reads and writes at the top level', async () => {
+    const res = await ask(
+      mockFetch(
+        REPLY_JSON({
+          prompt_tokens: 1000,
+          completion_tokens: 20,
+          cache_read_input_tokens: 700,
+          cache_creation_input_tokens: 150,
+        }),
+      ),
+    );
+    expect(res.usage.cacheReadTokens).toBe(700);
+    expect(res.usage.cacheWriteTokens).toBe(150);
+  });
+
+  it('prefers the standard prompt_tokens_details when both shapes are present', async () => {
+    const res = await ask(
+      mockFetch(
+        REPLY_JSON({
+          prompt_tokens: 1000,
+          completion_tokens: 20,
+          prompt_tokens_details: { cached_tokens: 800, cache_write_tokens: 100 },
+          prompt_cache_hit_tokens: 999,
+          cache_creation_input_tokens: 200,
+        }),
+      ),
+    );
+    expect(res.usage.cacheReadTokens).toBe(800);
+    expect(res.usage.cacheWriteTokens).toBe(100);
+  });
 });
 
 /**
