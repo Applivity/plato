@@ -13195,7 +13195,7 @@ credit left $14.423622. Report
 no public claim.
 
 
-**Release state (2026-12-29; live on npm, Open VSX and GitHub; the two Marketplaces await the founder's uploads).**
+**Release state (2026-12-29; live on all five surfaces: npm, Open VSX, GitHub and both Marketplaces).**
 
 - **Published 2026-12-29 at `da90a60`** (`origin/main`, pushed
   `446807c..da90a60`): CLI 0.5.34, VS Code 0.31.73 and Visual Studio 0.5.53
@@ -13213,12 +13213,15 @@ no public claim.
   and `vs-v0.5.53` (17:04:06Z, Latest), all targeting `da90a60`; assets
   downloaded back identical; the previous releases (`cli-v0.5.33`,
   `vscode-v0.31.72`, `vs-v0.5.52`) are marked superseded.
-- The two **Marketplaces await the founder's uploads**. The uploads are
-  staged in `plato-artifacts/marketplace-2026-12-29/`:
-  `plato-0.31.73.vsix` (833,961 bytes, SHA-256 `96a7e2f4…`),
-  `Plato.Vs.0.5.53.vsix` (34,161,535 bytes, SHA-256
-  `f7d48dfc966533ffe29866c8e655b611a3f44b06a4615d233924a9c6d7b4d0ad`) and
-  `README.txt` (`bfee87bb…`).
+- Both Marketplaces are live, uploaded by the founder (gallery readback by
+  Bossman 2026-12-29): VS Code Marketplace `applivity.plato` 0.31.73 (latest
+  0.31.73, `lastUpdated` 2026-12-29T17:16:18.510Z); Visual Studio
+  Marketplace `applivity.plato-vs` 0.5.53 (latest 0.5.53, `lastUpdated`
+  2026-12-29T17:16:03.920Z). The uploads were staged in
+  `plato-artifacts/marketplace-2026-12-29/`: `plato-0.31.73.vsix` (833,961
+  bytes, SHA-256 `96a7e2f4…`), `Plato.Vs.0.5.53.vsix` (34,161,535 bytes,
+  SHA-256 `f7d48dfc966533ffe29866c8e655b611a3f44b06a4615d233924a9c6d7b4d0ad`)
+  and `README.txt` (`bfee87bb…`).
 - Local artifacts: `plato-artifacts/applivity-plato-0.5.34.tgz` (982,424
   bytes, SHA-256
   `52f813360ecb995d8f36995a4a5cb8c9c1b1c715b2ca8dc5581d17aefdf6075e`),
