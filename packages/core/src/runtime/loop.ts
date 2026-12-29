@@ -2181,6 +2181,9 @@ async function runLoop(
               maxTokens,
               reasoning: opts.reasoning,
               cache: opts.cache,
+              // D49hz: one id for the turns of this run, the unit whose prefix
+              // Mistral's prompt_cache_key asks requests to share.
+              ...(opts.cache ? { cacheKey: runId } : {}),
               signal: ctrl.signal,
               ...(client.midTurnTools === true
                 ? { invokeTool: invokeToolForAttempt(attempt) }

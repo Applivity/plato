@@ -3901,3 +3901,52 @@ describe('skill hooks in the run (Box 3)', () => {
     expect(seenMessages[1]).toContain('hello');
   });
 });
+
+describe('the worker request carries the cache hint (D49hz)', () => {
+  it('passes cache and a stable run-scoped cacheKey when cache is on', async () => {
+    const seen: TurnRequest[] = [];
+    const bus = new AgentBus();
+    let runId = '';
+    bus.on((event) => {
+      if ('runId' in event) runId = event.runId;
+    });
+    const p: ChatProvider = {
+      id: 'openai',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seen.push({ ...req });
+        const first = seen.length === 1;
+        return {
+          content: [{ type: 'text', text: first ? 'partial' : 'done' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: first ? 'max_tokens' : 'stop',
+        };
+      },
+    };
+    const r = await runAgentLoop({ ...BASE, provider: p, bus, cache: true });
+    expect(r.reason).toBe('complete');
+    expect(seen.length).toBe(2);
+    expect(runId.length).toBeGreaterThan(0);
+    expect(seen[0]!.cache).toBe(true);
+    expect(seen[0]!.cacheKey).toBe(runId);
+    expect(seen[1]!.cacheKey).toBe(runId);
+  });
+
+  it('passes no cacheKey when cache is not requested', async () => {
+    const seen: TurnRequest[] = [];
+    const p: ChatProvider = {
+      id: 'openai',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        seen.push({ ...req });
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    await runAgentLoop({ ...BASE, provider: p });
+    expect(seen.length).toBe(1);
+    expect(seen[0]!.cache).toBeUndefined();
+    expect(seen[0]!.cacheKey).toBeUndefined();
+  });
+});

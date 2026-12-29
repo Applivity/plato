@@ -474,3 +474,79 @@ describe('OpenRouter request-root prompt caching (D49hu)', () => {
     expect(requestCacheControl(undefined, 'anthropic/claude-haiku-5.5')).toBeUndefined();
   });
 });
+
+describe('Mistral prompt_cache_key (D49hz)', () => {
+  type Req = Record<string, unknown>;
+  const MISTRAL = 'https://api.mistral.ai/v1';
+
+  const recorder = () => {
+    const bodies: Req[] = [];
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)) as Req);
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: 'hi' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    return { bodies, fetchImpl: fetchMock as unknown as typeof fetch };
+  };
+
+  const send = async (opts: {
+    baseUrl?: string;
+    cache?: boolean;
+    cacheKey?: string;
+    streaming?: boolean;
+  }): Promise<Req> => {
+    const { bodies, fetchImpl } = recorder();
+    const p = createProvider('openai', {
+      apiKey: 'sk-test',
+      baseUrl: opts.baseUrl ?? MISTRAL,
+      fetchImpl,
+    });
+    await p.completeTurn({
+      model: 'mistral:mistral-large-latest',
+      system: 'SYS',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }],
+      tools: [tool('a')],
+      maxTokens: 100,
+      ...(opts.cache === undefined ? {} : { cache: opts.cache }),
+      ...(opts.cacheKey === undefined ? {} : { cacheKey: opts.cacheKey }),
+      ...(opts.streaming ? { onDelta: () => {} } : {}),
+    });
+    expect(bodies).toHaveLength(1);
+    return bodies[0]!;
+  };
+
+  it('sends prompt_cache_key on Mistral when cache is on and a key is given', async () => {
+    const body = await send({ cache: true, cacheKey: 'run-abc' });
+    expect(body['prompt_cache_key']).toBe('run-abc');
+    // No Anthropic-style marker is added to Mistral.
+    expect(body).not.toHaveProperty('cache_control');
+  });
+
+  it('omits prompt_cache_key when cache is off, no key is given, or the endpoint is not Mistral', async () => {
+    expect(await send({ cache: false, cacheKey: 'run-abc' })).not.toHaveProperty(
+      'prompt_cache_key',
+    );
+    expect(await send({ cacheKey: 'run-abc' })).not.toHaveProperty('prompt_cache_key');
+    expect(await send({ cache: true })).not.toHaveProperty('prompt_cache_key');
+    for (const baseUrl of [
+      'https://router.example/v1',
+      'https://mistral.ai.example.com/v1',
+      'https://api.mistral.ai.example.com/v1',
+    ]) {
+      expect(
+        await send({ baseUrl, cache: true, cacheKey: 'run-abc' }),
+      ).not.toHaveProperty('prompt_cache_key');
+    }
+  });
+
+  it('carries prompt_cache_key on the streaming request too', async () => {
+    const body = await send({ cache: true, cacheKey: 'run-abc', streaming: true });
+    expect(body['stream']).toBe(true);
+    expect(body['prompt_cache_key']).toBe('run-abc');
+  });
+});

@@ -146,6 +146,13 @@ export interface TurnRequest {
    */
   cache?: boolean;
   /**
+   * D49hz: a stable key for the run or conversation, used only by providers
+   * that need one to turn prompt caching on (Mistral's `prompt_cache_key`).
+   * The loop passes the run id while `cache` is on; every other adapter
+   * ignores it.
+   */
+  cacheKey?: string;
+  /**
    * D49i: aborts the in-flight request. Without it a cancel could only be
    * honoured at a safe point, so a hung provider call hung the whole run.
    * Adapters pass it to their HTTP layer.

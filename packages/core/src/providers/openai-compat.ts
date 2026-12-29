@@ -323,6 +323,17 @@ function mapResponse(json: ChatCompletionsResponse): TurnResponse {
   };
 }
 
+/** D49hz: true for Mistral's API host and its subdomains; false otherwise. */
+function isMistralEndpoint(baseUrl: string | undefined): boolean {
+  if (baseUrl === undefined || baseUrl.length === 0) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === 'mistral.ai' || host.endsWith('.mistral.ai');
+  } catch {
+    return false;
+  }
+}
+
 /** D49hu: true for OpenRouter and its subdomains; false for anything else. */
 function isOpenRouterEndpoint(baseUrl: string | undefined): boolean {
   if (baseUrl === undefined || baseUrl.length === 0) return false;
@@ -480,6 +491,13 @@ export class OpenAICompatProvider implements ChatProvider {
       : undefined;
     if (cacheControl !== undefined) {
       body.cache_control = cacheControl;
+    }
+    // D49hz: Mistral caches only when requests that share a prefix carry the
+    // same top-level `prompt_cache_key`. Added only on Mistral's host, only
+    // when the caller asked for caching and supplied a key; other routes
+    // cache automatically or ignore the field.
+    if (req.cache && req.cacheKey !== undefined && isMistralEndpoint(this.baseUrl)) {
+      body.prompt_cache_key = req.cacheKey;
     }
     // D40b: an empty tools array is a 400 on OpenAI-compatible
     // endpoints (minItems: 1). Omit the key entirely for tool-less
