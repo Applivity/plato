@@ -13175,9 +13175,9 @@ same body. Core `7677f22`.
 
 - **Why.** Same audit: Mistral caching never switched on because the key was
   never sent.
-- **Versions.** Prepared for the provider-caching patch release: CLI 0.5.34
-  (`66deeef`), VS Code 0.31.73 (`2b3c928`), Visual Studio 0.5.53 (`d3c9a74`).
-  Not yet published.
+- **Versions.** Released 2026-12-29 in the provider-caching patch release:
+  CLI 0.5.34 (`66deeef`), VS Code 0.31.73 (`2b3c928`), Visual Studio 0.5.53
+  (`d3c9a74`); see the release-state entry below.
 
 **Follow-up studies of 2026-12-29 (outside the repo).** Two studies ran on
 2026-12-29; neither showed an improvement, and the shipped Haiku 5.5
@@ -13193,3 +13193,52 @@ gain. Round real spend $14.0150 (DeepSeek $1.8057, Sonnet study $12.2093);
 credit left $14.423622. Report
 `plato-artifacts/FINAL-REPORT-20261229-deepseek-rerun-and-sonnet-philosopher.md`;
 no public claim.
+
+
+**Release state (2026-12-29; live on npm, Open VSX and GitHub; the two Marketplaces await the founder's uploads).**
+
+- **Published 2026-12-29 at `da90a60`** (`origin/main`, pushed
+  `446807c..da90a60`): CLI 0.5.34, VS Code 0.31.73 and Visual Studio 0.5.53
+  carry D49hx (`3cd7389`), D49hy (`b7617b0`) and D49hz (`7677f22`); version
+  bumps `66deeef`, `2b3c928`, `d3c9a74`; round-record Docs commit `da90a60`.
+- npm: `@applivity/plato@0.5.34` live and latest; registry shasum
+  `52a8efdbca23b0d60a4903df91b5dad2876ade0e`, integrity
+  `sha512-cgXkeEZgFDu2ATrbtThDjUFzzEP+b+utBprrlJVHckCN3BVh/nHvdMLXyKlBL8RjEnCQpbzg4ouHhHbjnGRraA==`,
+  equal to the local tarball; published by applivity.
+- Open VSX: `applivity.plato` 0.31.73 live and latest; served VSIX
+  downloaded back with SHA-256
+  `96a7e2f4cd5c8ecaae14dff4486a8e2644f59072a98439bf24865e821bec3dad`, equal
+  to the local artifact.
+- GitHub releases `cli-v0.5.34` (17:03:15Z), `vscode-v0.31.73` (17:03:32Z)
+  and `vs-v0.5.53` (17:04:06Z, Latest), all targeting `da90a60`; assets
+  downloaded back identical; the previous releases (`cli-v0.5.33`,
+  `vscode-v0.31.72`, `vs-v0.5.52`) are marked superseded.
+- The two **Marketplaces await the founder's uploads**. The uploads are
+  staged in `plato-artifacts/marketplace-2026-12-29/`:
+  `plato-0.31.73.vsix` (833,961 bytes, SHA-256 `96a7e2f4…`),
+  `Plato.Vs.0.5.53.vsix` (34,161,535 bytes, SHA-256
+  `f7d48dfc966533ffe29866c8e655b611a3f44b06a4615d233924a9c6d7b4d0ad`) and
+  `README.txt` (`bfee87bb…`).
+- Local artifacts: `plato-artifacts/applivity-plato-0.5.34.tgz` (982,424
+  bytes, SHA-256
+  `52f813360ecb995d8f36995a4a5cb8c9c1b1c715b2ca8dc5581d17aefdf6075e`),
+  `plato-artifacts/plato-0.31.73.vsix` (833,961 bytes, SHA-256
+  `96a7e2f4cd5c8ecaae14dff4486a8e2644f59072a98439bf24865e821bec3dad`),
+  `plato-artifacts/Plato.Vs.0.5.53.vsix` (34,161,535 bytes, SHA-256
+  `f7d48dfc966533ffe29866c8e655b611a3f44b06a4615d233924a9c6d7b4d0ad`;
+  manifest 0.5.53; sidecar `plato-host.cjs` `041c1006…` equals the Mac
+  bundle; `node.exe` `fdddbf45…` unchanged).
+- Suites at `da90a60` (code identical to `66deeef`): core 68 files / 1,706
+  passed (1 skipped; 10 new cases), CLI 41 files / 581 passed, VS Code 66
+  passed; VS host suite passes (exit 0; 32 of 32 test files, 0 failures — on
+  Windows 11 and macOS).
+- Release notes final with no placeholder left in
+  `plato-artifacts/release-notes/`: `cli-v0.5.34.md` sha256
+  `56336c3d19f8dd32bc6f1f497f78ac3b5c2ff5628b79f95872c60732dc5e3331`,
+  `vscode-v0.31.73.md`
+  `35b170767ecb4589dc20c8ba2ea4b076e28d4baeffa1c5a54cf0f66baf253dda`,
+  `vs-v0.5.53.md`
+  `acbcb5c1ad60b838e9a98a618f9ab10637417da75fe34e5e9f73d05ea85df0c1`. The
+  2026-12-28 live state (CLI 0.5.33, VS Code 0.31.72, Visual Studio 0.5.52
+  on five surfaces) remains recorded in the previous release-state entry
+  above.
