@@ -4292,7 +4292,9 @@ describe('a user PLATO.md that is a copy of a built-in prompt is skipped and rep
       const bus = new AgentBus();
       const notices: string[] = [];
       const systems: string[] = [];
+      const types: string[] = [];
       bus.on((e) => {
+        types.push(e.type);
         if (e.type === 'notice') notices.push(e.text);
       });
       const p: ChatProvider = {
@@ -4312,6 +4314,12 @@ describe('a user PLATO.md that is a copy of a built-in prompt is skipped and rep
         formerDefaultNotice({ source: 'disk', path: 'PLATO.md', sha256: '' }),
       );
       expect(notices.filter((n) => n.includes('copy of a built-in Plato prompt')).length).toBe(1);
+      // D49jk: emitted after run-started, so the run record (opened by that
+      // event) keeps the notice.
+      expect(types.indexOf('run-completed')).toBeGreaterThan(types.indexOf('run-started'));
+      const firstNotice = types.indexOf('notice');
+      expect(firstNotice).toBeGreaterThan(types.indexOf('run-started'));
+      expect(firstNotice).toBeLessThan(types.indexOf('turn-started'));
       expect(systems[0]).toContain(CORE_FIXED_PROMPT);
       expect(systems[0]!.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
     } finally {

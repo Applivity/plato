@@ -1231,12 +1231,6 @@ async function runLoop(
     ...(opts.env === undefined ? {} : { env: opts.env }),
     ...(opts.skills === undefined ? {} : { skillsSection: opts.skills.listingSection() }),
   });
-  // D49jj: a user PLATO.md that is byte-identical to a built-in prompt was
-  // skipped, not loaded. The host hears it once on the run's bus so it can
-  // show one notice and offer a reset; core never modifies the file.
-  for (const file of workerRole.formerDefaults) {
-    bus.emit({ type: 'notice', runId, text: formerDefaultNotice(file) });
-  }
   // D37: the system string is mutable across a run because compaction
   // prepends a conversation summary to it. Each turn's `completeTurn`
   // call reads the latest value. The base system stays separate so the fixed
@@ -2020,6 +2014,13 @@ async function runLoop(
     model: opts.model,
     mode: opts.getMode(),
   });
+  // D49jj/D49jk: a user PLATO.md that is byte-identical to a built-in prompt
+  // was skipped, not loaded. The host hears it once on the run's bus so it can
+  // show one notice and offer a reset; core never modifies the file. Emitted
+  // after run-started so the run record (opened by that event) keeps it.
+  for (const file of workerRole.formerDefaults) {
+    bus.emit({ type: 'notice', runId, text: formerDefaultNotice(file) });
+  }
 
   const maxCtx = resolveMaxContext(opts.advertised?.context);
   // Latest tool set offered to the model; kept for the final context event.

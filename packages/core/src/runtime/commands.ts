@@ -38,7 +38,10 @@ const COMMANDS: readonly SlashCommand[] = [
     id: 'system-prompt',
     label: 'System prompt',
     usage: '/system-prompt',
-    blurb: 'Open PLATO.md — create it from the bundled default if you have none',
+    // D49jk: /system-prompt opens the read-only worker prompt view; it no
+    // longer copies the bundled default into PLATO.md (D49jh/D49jj), so the
+    // blurb names the view and the user's own file.
+    blurb: 'See what the worker prompt is built from, and edit PLATO.md',
   },
   {
     // D49ax. No icon and no card on its own: the user asks, and the answer is
