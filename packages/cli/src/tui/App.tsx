@@ -138,7 +138,7 @@ export function App({
   const [editor, setEditor] = useState<EditorState>(draft ?? EMPTY_EDITOR);
   const [entries, setEntries] = useState<HistoryEntry[]>(history);
   const [search, setSearch] = useState<SearchState | null>(null);
-  const [toolOpen, setToolOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [historyAt, setHistoryAt] = useState<number | null>(null);
   const [ctrlC, setCtrlC] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -167,7 +167,7 @@ export function App({
   useEffect(() => {
     if (state.card !== null) {
       setSearch(null);
-      setToolOpen(false);
+      setDetailOpen(false);
     }
   }, [state.card]);
 
@@ -213,12 +213,13 @@ export function App({
       : atAbsolute !== null
         ? absoluteMenu(absolutePaths, atFile)
         : fileMenu(workspacePaths, atFile);
-  // The focused row for Ctrl+O is the latest tool row: the run appends its
-  // rows in order, so the last one is the call the user just watched.
-  const toolRow = useMemo(() => {
+  // The focused row for Ctrl+O is the latest row with more to show: a tool
+  // call or a block of working notes (D49jf). The run appends its rows in
+  // order, so the last one is what the user just watched.
+  const detailRow = useMemo(() => {
     for (let index = state.rows.length - 1; index >= 0; index -= 1) {
       const row = state.rows[index];
-      if (row !== undefined && row.kind === 'tool') {
+      if (row !== undefined && (row.kind === 'tool' || row.kind === 'working')) {
         return row;
       }
     }
@@ -548,7 +549,7 @@ export function App({
       return;
     }
     if (key.ctrl && input === 'r') {
-      setToolOpen(false);
+      setDetailOpen(false);
       setSearch({ query: '', at: 0, saved: editor });
       return;
     }
@@ -558,15 +559,16 @@ export function App({
       }
       return;
     }
-    // Ctrl+O opens the latest tool row's detail; the same key closes it.
+    // Ctrl+O opens the latest tool row's detail or the latest working notes;
+    // the same key closes it.
     if (key.ctrl && input === 'o') {
-      if (toolRow !== undefined) {
-        setToolOpen((open) => !open);
+      if (detailRow !== undefined) {
+        setDetailOpen((open) => !open);
       }
       return;
     }
-    if (toolOpen && key.escape) {
-      setToolOpen(false);
+    if (detailOpen && key.escape) {
+      setDetailOpen(false);
       return;
     }
 
@@ -867,8 +869,12 @@ export function App({
             now={now}
             columns={columns}
           />
-          {toolOpen && toolRow !== undefined ? (
-            <ToolDetailPanel row={toolRow} columns={columns} now={now} />
+          {detailOpen && detailRow !== undefined ? (
+            detailRow.kind === 'working' ? (
+              <WorkingNotesPanel row={detailRow} columns={columns} />
+            ) : (
+              <ToolDetailPanel row={detailRow} columns={columns} now={now} />
+            )
           ) : null}
           {search === null && nameOpen ? (
             <CommandMenu matches={matches} active={active} />
@@ -958,6 +964,17 @@ const OUTCOME_COLOUR: Record<ApprovalOutcome, 'green' | 'yellow' | 'red'> = {
   session: 'green',
 };
 
+/** D49jf: the non-empty lines in a block of working notes. */
+export function workingNoteLines(text: string): number {
+  return text.split('\n').filter((line) => line.trim().length > 0).length;
+}
+
+/** D49jf: the collapsed line a working-notes row draws in the transcript. */
+export function workingNoteSummary(text: string): string {
+  const lines = workingNoteLines(text);
+  return `▸ Working notes · ${lines} ${lines === 1 ? 'line' : 'lines'} · Ctrl+O to read`;
+}
+
 export function RowView({ row, columns }: { row: Row; columns: number }): ReactElement {
   switch (row.kind) {
     case 'user':
@@ -992,6 +1009,10 @@ export function RowView({ row, columns }: { row: Row; columns: number }): ReactE
       );
     case 'tool':
       return <Text dimColor>{row.text}</Text>;
+    case 'working':
+      // D49jf: the model's narration while it works is muted and collapsed to
+      // one line; Ctrl+O shows the notes themselves.
+      return <Text dimColor>{workingNoteSummary(row.text)}</Text>;
     case 'notice': {
       // D49fs: an answered approval records its outcome as data, and only the
       // word carries the colour — the same scheme as the chat panel: allowed
@@ -1281,6 +1302,36 @@ function ToolDetailPanel({
       </Text>
       {detail.fromLog ? (
         <Text dimColor>The saved transcript kept no timing and no output for this row.</Text>
+      ) : null}
+    </Box>
+  );
+}
+
+/** D49jf: how many lines of working notes the Ctrl+O panel shows at most. */
+export const WORKING_PANEL_LINES = 12;
+
+/**
+ * D49jf: Ctrl+O on a working-notes row shows the narration it holds. The
+ * panel stays bounded so a long block cannot push the composer off screen.
+ */
+export function WorkingNotesPanel({ row, columns }: { row: Row; columns: number }): ReactElement {
+  const wrapped = stripTerminalEscapes(row.text)
+    .split('\n')
+    .flatMap((line) => wrapToWidth(line, Math.max(20, columns - 2), '  '));
+  const shown = wrapped.slice(0, WORKING_PANEL_LINES);
+  const rest = wrapped.length - shown.length;
+  return (
+    <Box marginTop={1} flexDirection="column">
+      <Text dimColor>Working notes · Ctrl+O closes</Text>
+      {shown.map((line, index) => (
+        <Text key={index} dimColor>
+          {line}
+        </Text>
+      ))}
+      {rest > 0 ? (
+        <Text dimColor>
+          … {rest} more {rest === 1 ? 'line' : 'lines'}
+        </Text>
       ) : null}
     </Box>
   );

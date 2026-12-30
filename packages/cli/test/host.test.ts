@@ -53,6 +53,8 @@ function scripted(steps: ScriptStep[], onTurn?: (request: TurnRequest) => void):
       if (next.tool !== undefined) {
         return {
           content: [
+            // D49jf: a narration block beside the call, when the step names one.
+            ...(next.text === undefined ? [] : [{ type: 'text' as const, text: next.text }]),
             {
               type: 'tool_use',
               id: `call-${step}`,
@@ -1465,6 +1467,47 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
       'msg',
       'msg',
     ]);
+  });
+
+  it('saves working text as a work row and only the answer as the bot row (D49jf)', async () => {
+    const root = tempDir('plato-cli-host-working-root-');
+    const env = environment();
+    writeFileSync(join(root, 'a.txt'), 'alpha');
+    const session = createSession('stub:test-model', 'auto', 'solo');
+    const first = capture();
+    const code = await runTask({
+      root,
+      task: 'read a',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: config(),
+      env,
+      io: first.io,
+      provider: scripted([
+        {
+          tool: { name: 'read_file', input: { path: 'a.txt' } },
+          text: 'Let me read the file.',
+        },
+        { text: 'The file says alpha.' },
+      ]),
+      fetchImpl: offline,
+      session,
+    });
+    expect(code).toBe(0);
+    expect(session.log?.filter((row) => row.cls === 'work').map((row) => row.text)).toEqual([
+      'Let me read the file.',
+    ]);
+    expect(session.log?.filter((row) => row.cls === 'bot').map((row) => row.text)).toEqual([
+      'The file says alpha.',
+    ]);
+    expect(session.history).toEqual([
+      { role: 'user', text: 'read a' },
+      { role: 'assistant', text: 'The file says alpha.' },
+    ]);
+    // Short notes planned from the saved log never carry the narration.
+    const planned = requestHistory(session.log ?? [], 128_000, config().compactionThreshold);
+    expect(JSON.stringify(planned.turns)).not.toContain('Let me read the file.');
+    expect(JSON.stringify(planned.turns)).toContain('The file says alpha.');
   });
 
   it('reports observer totals in the JSON result', async () => {

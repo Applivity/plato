@@ -1,7 +1,7 @@
 import { renderToString } from 'ink';
 import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
-import { CardView, RowView } from '../src/tui/App.js';
+import { CardView, RowView, WORKING_PANEL_LINES, WorkingNotesPanel } from '../src/tui/App.js';
 import type { Row } from '../src/session.js';
 
 const COLUMNS = 60;
@@ -144,5 +144,54 @@ describe('a turn in the transcript', () => {
     expect(list).toContain('↑↓ scroll · Esc back to the card');
     // The window scrolled to the end: the first line is not drawn.
     expect(list).not.toContain('exit 0');
+  });
+});
+
+describe('working notes (D49jf)', () => {
+  it('collapses a block of narration to one muted line that hides its text', () => {
+    const lines = draw({
+      kind: 'working',
+      text: 'Let me read the file.\nLet me read the file.\nLet me read the file.',
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe('▸ Working notes · 3 lines · Ctrl+O to read');
+    expect(lines[0]).not.toContain('Let me read');
+  });
+
+  it('says "1 line" for a single note', () => {
+    const lines = draw({ kind: 'working', text: 'Let me check.' });
+    expect(lines[0]).toContain('Working notes · 1 line ·');
+  });
+
+  it('Ctrl+O shows the notes themselves, dim, and closes with Ctrl+O', () => {
+    const out = renderToString(
+      createElement(WorkingNotesPanel, {
+        row: {
+          id: 1,
+          kind: 'working',
+          text: 'Let me read the file.\nLet me check the tests.',
+        },
+        columns: COLUMNS,
+      }),
+      { columns: COLUMNS },
+    );
+    expect(out).toContain('Working notes · Ctrl+O closes');
+    expect(out).toContain('Let me read the file.');
+    expect(out).toContain('Let me check the tests.');
+  });
+
+  it('bounds a very long block in the Ctrl+O panel and says how much it hid', () => {
+    const many = Array.from({ length: 30 }, (_, index) => `Let me read ${index}.`);
+    const out = renderToString(
+      createElement(WorkingNotesPanel, {
+        row: { id: 1, kind: 'working', text: many.join('\n') },
+        columns: COLUMNS,
+      }),
+      { columns: COLUMNS },
+    );
+    expect(out).toContain('Let me read 0.');
+    expect(out).toContain(`Let me read ${WORKING_PANEL_LINES - 1}.`);
+    expect(out).not.toContain(`Let me read ${WORKING_PANEL_LINES}.`);
+    expect(out).toContain(`… ${30 - WORKING_PANEL_LINES} more lines`);
   });
 });

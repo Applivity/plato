@@ -29,7 +29,14 @@ import {
   autocompactNotice,
   parseAutocompact,
 } from './autocompact.js';
-import { createStreamSink, executeTask, summary, undoDir, type RunSink } from './host.js';
+import {
+  createStreamSink,
+  executeTask,
+  joinAnswerText,
+  summary,
+  undoDir,
+  type RunSink,
+} from './host.js';
 import { replayAttachments } from './attachments.js';
 import { platoHome, projectKey } from './paths.js';
 import { SESSION_HELP, type SessionOptions } from './session.js';
@@ -106,6 +113,20 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   // D49ix: the protected-files notice shows once per conversation.
   let protectedAnnounced = false;
   let openingRow: number | undefined;
+  // D49jf: working text is kept in the log as `work` rows — the same shape
+  // the Ink session writes — so memory never reads it and the saved answer
+  // is the answer alone. The plain output itself is unchanged.
+  let workingBuffer: string[] = [];
+  // D49jf: the answer row is built from the blocks committed without the
+  // working flag — narration and a degenerate reply never join it.
+  let answerBuffer: string[] = [];
+  const flushWorking = (): void => {
+    if (workingBuffer.length === 0) return;
+    const text = workingBuffer.join('\n');
+    workingBuffer = [];
+    if (text.trim().length === 0) return;
+    log.push({ k: 'msg', cls: 'work', text });
+  };
   const applyPendingCompaction = (): void => {
     if (pendingCompaction === undefined) return;
     log = withCompactionRow(log, pendingCompaction, openingRow);
@@ -128,6 +149,15 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       if (currentRow !== undefined) currentRow.attachments = attachments;
     },
     ...baseSink,
+    textCommitted: (text, working) => {
+      if (working === true) {
+        if (text.length > 0) workingBuffer.push(text);
+      } else {
+        flushWorking();
+        if (text.length > 0) answerBuffer.push(text);
+      }
+      baseSink.textCommitted(text, working);
+    },
     notice: (text) => {
       if (isMemoryOverflowNotice(text)) {
         if (overflowNoticedThisRun) return;
@@ -144,6 +174,8 @@ export async function runPlain(options: PlainOptions): Promise<number> {
       compactedThisRun = true;
     },
     tool: (event) => {
+      // D49jf: the notes of the turn that called this tool land before it.
+      flushWorking();
       if (
         event.phase === 'done' ||
         event.phase === 'refused' ||
@@ -420,15 +452,23 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         rawMessages = nextRawHistory(result.summary, result.conversation);
       }
       applyPendingCompaction();
-      log.push({ k: 'msg', cls: 'bot', text: result.finalText });
+      flushWorking();
+      const answer = joinAnswerText(answerBuffer);
+      answerBuffer = [];
+      if (answer.length > 0) {
+        log.push({ k: 'msg', cls: 'bot', text: answer });
+      }
       process.stderr.write(`${summary(result)}\n`);
     } catch (error) {
       applyPendingCompaction();
+      flushWorking();
       process.stderr.write(`plato: ${(error as Error).message}\n`);
     } finally {
       process.off('SIGINT', onSigint);
       controller = null;
       currentRow = undefined;
+      workingBuffer = [];
+      answerBuffer = [];
     }
     if (!compactedThisRun) {
       try {
@@ -626,6 +666,8 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           rawMessages = undefined;
           memoryMode = config.memoryMode === 'full' ? 'full' : 'short';
           protectedAnnounced = false;
+          workingBuffer = [];
+          answerBuffer = [];
           process.stdout.write('New conversation.\n');
           break;
         default:

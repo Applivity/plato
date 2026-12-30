@@ -89,6 +89,51 @@ const offline = (async () => {
   throw new Error('offline');
 }) as unknown as typeof fetch;
 
+/** The text the model was sent, with JSON's escaped quotes put back. */
+function sentText(request: TurnRequest | undefined): string {
+  return request === undefined ? '' : JSON.stringify(request.messages).replaceAll('\\"', '"');
+}
+
+/**
+ * D49jf: a model that narrates while it works — text blocks in a turn that
+ * also calls a tool, then a final answer with no tool. `only` sends the text
+ * with no tool call, as a dead-end reply does.
+ */
+function narrating(
+  steps: {
+    texts: string[];
+    tool?: { name: string; input: Record<string, unknown> };
+    /** Answer with the text only, never a tool, even when `tool` is set. */
+    only?: boolean;
+  }[],
+  onTurn?: (request: TurnRequest) => void,
+): ChatProvider {
+  let step = 0;
+  return {
+    id: 'openai',
+    async completeTurn(request: TurnRequest): Promise<TurnResponse> {
+      onTurn?.(request);
+      const next = steps[step] ?? { texts: ['Done.'] };
+      step += 1;
+      const content: TurnResponse['content'] = next.texts.map((text) => ({ type: 'text', text }));
+      const tool = next.only === true ? undefined : next.tool;
+      if (tool !== undefined) {
+        content.push({
+          type: 'tool_use',
+          id: `call-${step}`,
+          name: tool.name,
+          input: tool.input,
+        });
+      }
+      return {
+        content,
+        usage: { inputTokens: 10, outputTokens: 5 },
+        stopReason: tool === undefined ? 'stop' : 'tool_use',
+      };
+    },
+  };
+}
+
 function session(
   root: string,
   env: Record<string, string>,
@@ -1411,6 +1456,252 @@ describe('sessions', () => {
       'Hello.',
     ]);
     expect(resumed.history).toEqual(stored?.history);
+  });
+
+  it('brings working notes back collapsed, grouped, and out of memory (D49jf)', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const env = environment();
+    // The shape a run writes: a work row per working-notes block, tool rows
+    // between blocks, and the final answer as a bot row. Consecutive work rows
+    // are one block, as they were on screen.
+    const stored: StoredSession = {
+      id: 'working-1',
+      title: '',
+      createdAt: '',
+      updatedAt: '',
+      model: 'stub:test-model',
+      mode: 'auto',
+      team: 'solo',
+      history: [{ role: 'user', text: 'fix it' }, { role: 'assistant', text: 'Fixed.' }],
+      log: [
+        { k: 'msg', cls: 'you', text: 'fix it' },
+        { k: 'msg', cls: 'work', text: 'Let me read the file.' },
+        { k: 'msg', cls: 'work', text: 'Let me read the file.' },
+        { k: 'tool', tool: 'read_file', phase: 'done', ok: true, digest: 'read a.ts' },
+        { k: 'msg', cls: 'work', text: 'Let me check the tests.' },
+        { k: 'msg', cls: 'bot', text: 'Fixed.' },
+      ],
+    };
+    const resumed = new Session({
+      root,
+      config: config('auto'),
+      env,
+      provider: scripted([]),
+      fetchImpl: offline,
+      stored,
+    });
+    const rows = resumed.getSnapshot().rows;
+    expect(rows.map((row) => row.kind)).toEqual([
+      'user',
+      'working',
+      'tool',
+      'working',
+      'assistant',
+    ]);
+    expect(rows[1]?.text).toBe('Let me read the file.\nLet me read the file.');
+    expect(rows[3]?.text).toBe('Let me check the tests.');
+    expect(rows[4]?.text).toBe('Fixed.');
+    // Memory reads only the bot row: working notes never reach the model.
+    expect(resumed.history).toEqual(stored.history);
+
+    // The next request carries no working text.
+    const requests: TurnRequest[] = [];
+    const active = new Session({
+      root,
+      config: config('auto'),
+      env,
+      provider: scripted([{ text: 'Next.' }], (request) => requests.push(request)),
+      fetchImpl: offline,
+      stored,
+    });
+    await active.submit('and now');
+    const sent = JSON.stringify(requests.at(-1));
+    expect(sent).toContain('Fixed.');
+    expect(sent).not.toContain('Let me read the file.');
+    expect(sent).not.toContain('Let me check the tests.');
+  });
+
+  it('renders an old log without working notes exactly as before (D49jf)', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const env = environment();
+    const stored: StoredSession = {
+      id: 'old-1',
+      title: '',
+      createdAt: '',
+      updatedAt: '',
+      model: 'stub:test-model',
+      mode: 'auto',
+      team: 'solo',
+      history: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'Hello.' }],
+      log: [
+        { k: 'msg', cls: 'you', text: 'hi' },
+        { k: 'msg', cls: 'bot', text: 'Hello.' },
+      ],
+    };
+    const resumed = new Session({
+      root,
+      config: config('auto'),
+      env,
+      provider: scripted([]),
+      fetchImpl: offline,
+      stored,
+    });
+    expect(resumed.getSnapshot().rows.map((row) => [row.kind, row.text])).toEqual([
+      ['user', 'hi'],
+      ['assistant', 'Hello.'],
+    ]);
+    expect(resumed.history).toEqual(stored.history);
+  });
+
+  it('shows narration from tool turns as collapsed notes rows, never the answer (D49jf)', async () => {
+    const root = tempDir('plato-cli-working-root-');
+    const env = environment();
+    writeFileSync(join(root, 'a.txt'), 'alpha');
+    const read = (): { name: string; input: Record<string, unknown> } => ({
+      name: 'read_file',
+      input: { path: 'a.txt' },
+    });
+    const active = session(
+      root,
+      env,
+      narrating([
+        { texts: ['Let me read the file.'], tool: read() },
+        { texts: ['Let me check the tests.'], tool: read() },
+        { texts: ['The file says alpha.'] },
+      ]),
+      'auto',
+    );
+    await active.submit('read a.txt');
+
+    const rows = active.getSnapshot().rows;
+    const working = rows.filter((row) => row.kind === 'working');
+    expect(working.map((row) => row.text)).toEqual([
+      'Let me read the file.',
+      'Let me check the tests.',
+    ]);
+    // The answer is the only assistant row; no narration is part of it.
+    const answers = rows.filter((row) => row.kind === 'assistant');
+    expect(answers.map((row) => row.text)).toEqual(['The file says alpha.']);
+    const answerAt = rows.indexOf(answers[0]!);
+    // Each working-notes row sits ahead of the tool rows of its turn.
+    const firstToolAt = rows.findIndex((row) => row.kind === 'tool');
+    expect(rows.indexOf(working[0]!)).toBeLessThan(firstToolAt);
+    expect(rows.indexOf(working[1]!)).toBeGreaterThan(firstToolAt);
+    expect(rows.indexOf(working[1]!)).toBeLessThan(answerAt);
+
+    // The saved log keeps the notes as work rows, and replay shows them
+    // collapsed again — before the answer.
+    const stored = latestSession(root, env);
+    expect(stored?.log?.filter((row) => row.cls === 'work').map((row) => row.text)).toEqual([
+      'Let me read the file.',
+      'Let me check the tests.',
+    ]);
+    // The saved answer and Short-notes history carry the answer alone.
+    expect(stored?.log?.filter((row) => row.cls === 'bot').map((row) => row.text)).toEqual([
+      'The file says alpha.',
+    ]);
+    expect(stored?.history).toEqual([
+      { role: 'user', text: 'read a.txt' },
+      { role: 'assistant', text: 'The file says alpha.' },
+    ]);
+    const resumed = new Session({
+      root,
+      config: config('auto'),
+      env,
+      provider: scripted([]),
+      fetchImpl: offline,
+      stored: stored as StoredSession,
+    });
+    const back = resumed.getSnapshot().rows;
+    expect(back.filter((row) => row.kind === 'working').map((row) => row.text)).toEqual([
+      'Let me read the file.',
+      'Let me check the tests.',
+    ]);
+    expect(back.filter((row) => row.kind === 'assistant').map((row) => row.text)).toEqual([
+      'The file says alpha.',
+    ]);
+  });
+
+  it('joins consecutive working text into one notes row (D49jf)', async () => {
+    const root = tempDir('plato-cli-working-root-');
+    const env = environment();
+    writeFileSync(join(root, 'a.txt'), 'alpha');
+    const active = session(
+      root,
+      env,
+      narrating([
+        {
+          texts: ['Let me read the file.', 'Then I will check the tests.'],
+          tool: { name: 'read_file', input: { path: 'a.txt' } },
+        },
+        { texts: ['Finished.'] },
+      ]),
+      'auto',
+    );
+    await active.submit('read a.txt');
+    const rows = active.getSnapshot().rows;
+    const working = rows.filter((row) => row.kind === 'working');
+    expect(working).toHaveLength(1);
+    expect(working[0]?.text).toBe('Let me read the file.\nThen I will check the tests.');
+    expect(rows.filter((row) => row.kind === 'assistant').map((row) => row.text)).toEqual([
+      'Finished.',
+    ]);
+    // One work row in the log for the one block.
+    expect(latestSession(root, env)?.log?.filter((row) => row.cls === 'work')).toHaveLength(1);
+  });
+
+  it('stops on a repeated text-only reply: collapsed note, no answer row, stuck note shown (D49jf)', async () => {
+    const root = tempDir('plato-cli-dead-root-');
+    const env = environment();
+    const dead = Array.from({ length: 10 }, () => 'Let me read the file.').join('\n');
+    const requests: TurnRequest[] = [];
+    const active = session(
+      root,
+      env,
+      narrating(
+        [
+          { texts: [dead], only: true },
+          { texts: [dead], only: true },
+        ],
+        (request) => requests.push(request),
+      ),
+      'auto',
+    );
+    await active.submit('read the file');
+
+    const rows = active.getSnapshot().rows;
+    // The repeated reply is not shown as an answer: no assistant row holds it.
+    const answers = rows.filter((row) => row.kind === 'assistant');
+    expect(answers).toHaveLength(0);
+    expect(rows.filter((row) => row.kind === 'working')).toHaveLength(1);
+    expect(rows.find((row) => row.kind === 'working')?.text).toContain('Let me read the file.');
+    // The existing stuck end path runs and shows the note it carries.
+    const notices = rows.filter((row) => row.kind === 'notice').map((row) => row.text);
+    expect(notices).toContain('Run ended: stopped because it looked stuck.');
+    const note = notices.find((text) => text.startsWith('Stopped — the reply repeated itself'));
+    expect(note).toBeDefined();
+    expect(note).toContain('made no tool call');
+    // The run made two turns: the first dead reply, then one nudge to the model.
+    expect(requests).toHaveLength(2);
+    expect(sentText(requests[1])).toContain('repeated itself and did not call a tool');
+
+    // Nothing of the repeated text is saved as the answer or kept in memory.
+    const stored = latestSession(root, env);
+    expect(stored?.log?.filter((row) => row.cls === 'bot')).toHaveLength(0);
+    expect(stored?.log?.filter((row) => row.cls === 'work')).toHaveLength(1);
+    expect(stored?.history).toEqual([{ role: 'user', text: 'read the file' }]);
+
+    // Replay shows the collapsed note and no answer row, as the live run did.
+    const resumed = new Session({
+      root,
+      config: config('auto'),
+      env,
+      provider: scripted([]),
+      fetchImpl: offline,
+      stored: stored as StoredSession,
+    });
+    const back = resumed.getSnapshot().rows;
+    expect(back.map((row) => row.kind)).toEqual(['user', 'working']);
   });
 
   it('puts back a write from the last run', async () => {

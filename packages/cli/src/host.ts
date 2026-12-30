@@ -127,7 +127,13 @@ export type ApprovalVia = 'shown' | 'session-memory' | 'session-approval';
 
 export interface RunSink {
   textDelta(textSoFar: string): void;
-  textCommitted(text: string): void;
+  /**
+   * D49jb/D49jf: one text block is final. `working` is true for text from a
+   * turn that also calls tools — the model's narration while it works — and
+   * for a reply the loop treats as degenerate rather than an answer. The
+   * final answer arrives without the flag.
+   */
+  textCommitted(text: string, working?: boolean): void;
   /**
    * Provider usage for one turn of the run, so a host can show a live token
    * rate. A sink without it shows the rate once the run ends.
@@ -360,6 +366,25 @@ export function reasonText(reason: RunEndReason): string {
     case 'stuck':
       return 'stopped because it looked stuck';
   }
+}
+
+/**
+ * D49jf: the answer text a host saves as the `bot` row, built from the text
+ * blocks committed WITHOUT the working flag. Working narration — and a
+ * degenerate reply the loop stopped — is kept out of the saved answer. Blocks
+ * meet the way core joins turns: a new line when one does not already end in
+ * one.
+ */
+export function joinAnswerText(parts: readonly string[]): string {
+  let text = '';
+  for (const part of parts) {
+    if (part.length === 0) continue;
+    if (text.length > 0 && !text.endsWith('\n') && !part.startsWith('\n')) {
+      text += '\n';
+    }
+    text += part;
+  }
+  return text;
 }
 
 /**
@@ -787,7 +812,7 @@ export async function executeTask(
         const flags = await completionChecksAt(answer);
         if (handles.length > 0) await watchers.reviewFinal(answer, flags);
       },
-      onText: (text) => sink.textCommitted(text),
+      onText: (text: string, working?: boolean) => sink.textCommitted(text, working),
       onTextDelta: (textSoFar) => sink.textDelta(textSoFar),
       onToolEvent: (event) => sink.tool(event),
       askUser: (request) => sink.askUser(request),
@@ -1201,8 +1226,35 @@ export async function runTask(options: TaskOptions): Promise<number> {
     openingRow = log.length - 1;
   }
   let pendingCompaction: PendingCompaction | undefined;
+  // D49jf: a one-shot run that keeps a session log writes working text as
+  // `work` rows (one block per run of consecutive working commits) and the
+  // saved answer from the non-working commits alone — the same shape the Ink
+  // session writes, so resuming there reads the transcript the same way.
+  let workingBuffer: string[] = [];
+  const answerBuffer: string[] = [];
+  const flushWorkingLog = (): void => {
+    if (workingBuffer.length === 0) return;
+    const text = workingBuffer.join('\n');
+    workingBuffer = [];
+    if (text.trim().length === 0) return;
+    if (log !== undefined) {
+      log.push({ k: 'msg', cls: 'work', text });
+      if (session !== undefined) session.log = log;
+    }
+  };
+  const baseTextCommitted = sink.textCommitted.bind(sink);
+  sink.textCommitted = (text, working) => {
+    if (working === true) {
+      if (text.length > 0) workingBuffer.push(text);
+    } else {
+      flushWorkingLog();
+      if (text.length > 0) answerBuffer.push(text);
+    }
+    baseTextCommitted(text, working);
+  };
   const baseTool = sink.tool.bind(sink);
   sink.tool = (event) => {
+    flushWorkingLog();
     if (
       log !== undefined &&
       (event.phase === 'done' ||
@@ -1271,6 +1323,7 @@ export async function runTask(options: TaskOptions): Promise<number> {
   } catch (error) {
     // A failed run that compacted before it failed still keeps its summary.
     applyPendingCompaction();
+    flushWorkingLog();
     // A failed full-mode run keeps the previously saved raw turns; nothing
     // partial is persisted.
     const message = error instanceof Error ? error.message : String(error);
@@ -1286,13 +1339,17 @@ export async function runTask(options: TaskOptions): Promise<number> {
   // The summary row lands before the final answer row, then the answer joins
   // the same log so the next continuation replays the receipts in order.
   applyPendingCompaction();
+  flushWorkingLog();
+  const answer = joinAnswerText(answerBuffer);
   if (options.session !== undefined) {
-    options.session.history.push(
-      { role: 'user', text: options.task },
-      { role: 'assistant', text: result.finalText },
-    );
+    options.session.history.push({ role: 'user', text: options.task });
+    if (answer.length > 0) {
+      options.session.history.push({ role: 'assistant', text: answer });
+    }
     if (log !== undefined) {
-      log.push({ k: 'msg', cls: 'bot', text: result.finalText });
+      if (answer.length > 0) {
+        log.push({ k: 'msg', cls: 'bot', text: answer });
+      }
       options.session.log = log;
     }
     if (fullMode) {

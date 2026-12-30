@@ -156,6 +156,7 @@ import type {
 } from '@applivity/plato-core';
 import {
   executeTask,
+  joinAnswerText,
   undoDir,
   reasonText,
   summary,
@@ -232,6 +233,8 @@ export type RowKind =
   | 'user'
   | 'assistant'
   | 'tool'
+  /** D49jf: the model's narration while it works; drawn muted and collapsed. */
+  | 'working'
   | 'notice'
   | 'error'
   | 'inbound'
@@ -686,6 +689,17 @@ function rowsFromLog(log: readonly ChatRow[]): Row[] {
       rows.push({ id: rows.length + 1, kind: 'user', text: entry.text ?? '' });
     } else if (entry.k === 'msg' && entry.cls === 'bot') {
       rows.push({ id: rows.length + 1, kind: 'assistant', text: entry.text ?? '' });
+    } else if (entry.k === 'msg' && entry.cls === 'work') {
+      // D49jf: working notes come back collapsed, like they were on screen.
+      // Consecutive notes are one block, as they were when the run wrote them.
+      const text = entry.text ?? '';
+      if (text.length === 0) continue;
+      const last = rows[rows.length - 1];
+      if (last !== undefined && last.kind === 'working') {
+        last.text = `${last.text}\n${text}`;
+      } else {
+        rows.push({ id: rows.length + 1, kind: 'working', text });
+      }
     } else if (entry.k === 'msg' && entry.cls === 'in') {
       rows.push({ id: rows.length + 1, kind: 'inbound', text: entry.text ?? '' });
     } else if (entry.k === 'msg' && entry.cls === 'out') {
@@ -844,6 +858,18 @@ export class Session {
   private approvalStopped = false;
   /** The approval was closed on the user's behalf (Ctrl+C): cancelled, not denied. */
   private approvalCancelled = false;
+  /**
+   * D49jf: working text commits that have not yet become a working-notes row.
+   * Held until the block ends (a tool call, the final answer, or the run end)
+   * so consecutive working text becomes one row.
+   */
+  private workingBuffer: string[] = [];
+  /**
+   * D49jf: the run's final answer blocks (committed without the working
+   * flag). The saved `bot` row is built from these alone — narration never
+   * becomes the saved answer or goes back to the model as one.
+   */
+  private answerBuffer: string[] = [];
   /**
    * The user row of the run in flight, so the attachments the host resolves
    * can be recorded beside it in the saved conversation.
@@ -1616,7 +1642,29 @@ export class Session {
     this.nextRow += 1;
   }
 
+  /**
+   * D49jf: closes the working-notes block in progress. The notes join the log
+   * as one `work` row — which memory never reads — and the transcript as one
+   * collapsed `working` row. Called before any other row is added, so the
+   * notes stay in the order the run wrote them.
+   */
+  private flushWorkingNotes(): void {
+    if (this.workingBuffer.length === 0) {
+      return;
+    }
+    const text = this.workingBuffer.join('\n');
+    this.workingBuffer = [];
+    if (text.trim().length === 0) {
+      return;
+    }
+    this.log.push({ k: 'msg', cls: 'work', text });
+    this.append('working', text);
+  }
+
   private append(kind: RowKind, text: string, detail?: ToolDetail): void {
+    if (kind !== 'working') {
+      this.flushWorkingNotes();
+    }
     if (text.length === 0) {
       return;
     }
@@ -2082,6 +2130,10 @@ export class Session {
     try {
       const result = await executeTask(options, this.sink(), controller);
       this.protectedAnnounced = true;
+      // D49jf: working text still held (a reply that ended the run as stuck,
+      // with no tool call after it) lands before the run's closing rows and
+      // before any summary row is placed.
+      this.flushWorkingNotes();
       this.overheadTokens = result.overheadTokens;
       this.runContextTokens = undefined;
       if (this.memoryMode === 'full') {
@@ -2098,7 +2150,14 @@ export class Session {
       // `/continue` reads this after the run: a stopped run is over, and saying
       // so is kinder than claiming a pause that no longer exists.
       this.lastRunStopped = result.reason === 'cancelled';
-      this.log.push({ k: 'msg', cls: 'bot', text: result.finalText });
+      // D49jf: the saved answer is what was committed as the answer —
+      // narration and a degenerate reply stay out of it, and a run with no
+      // answer saves none.
+      const answer = joinAnswerText(this.answerBuffer);
+      this.answerBuffer = [];
+      if (answer.length > 0) {
+        this.log.push({ k: 'msg', cls: 'bot', text: answer });
+      }
       this.update({
         status: {
           ...this.statusFor(),
@@ -2150,6 +2209,8 @@ export class Session {
       this.controller = null;
       this.activeSkills = undefined;
       this.attachingTo = undefined;
+      this.workingBuffer = [];
+      this.answerBuffer = [];
       // The pause is live process state only; when the run is over there is
       // nothing left to park or resume. A line still waiting for a park that
       // never came is dropped: the run ended, so no pause happened.
@@ -2833,6 +2894,8 @@ export class Session {
     this.openTool = null;
     this.outsideAllowed = false;
     this.protectedAnnounced = false;
+    this.workingBuffer = [];
+    this.answerBuffer = [];
     this.modeRequestsThisRun = 0;
     const overhead = overheadFor(this.log, stored.overheadTokens, knownWindow);
     const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
@@ -3036,6 +3099,8 @@ export class Session {
         this.outsideAllowed = false;
         // D49ix: and announces its protected files again on the next run.
         this.protectedAnnounced = false;
+        this.workingBuffer = [];
+        this.answerBuffer = [];
         // Box 2: grants belong to the conversation they were given in.
         this.skillGrants = createSkillGrantStore();
         // Box 3: so does hook consent.
@@ -3330,9 +3395,21 @@ export class Session {
           status: this.statusFor(),
         });
       },
-      textCommitted: (text) => {
+      textCommitted: (text, working) => {
         this.heldStreaming = null;
-        this.append('assistant', text);
+        if (working === true) {
+          // D49jf: working text is held until its block ends, so consecutive
+          // notes become one collapsed row instead of an answer.
+          if (text.length > 0) {
+            this.workingBuffer.push(text);
+          }
+        } else {
+          this.flushWorkingNotes();
+          if (text.length > 0) {
+            this.answerBuffer.push(text);
+          }
+          this.append('assistant', text);
+        }
         this.update({
           streaming: '',
           status: this.statusFor(),
@@ -3360,6 +3437,9 @@ export class Session {
         this.update({ status: this.statusFor() });
       },
       tool: (event) => {
+        // D49jf: a tool call ends the working-notes block that came before it,
+        // so the notes reach the log ahead of the call's own rows.
+        this.flushWorkingNotes();
         // A pause that was held for a possible approval card lands here: the
         // loop has already passed the gate for this call, so the card (if any)
         // opens first and the pause parks at the next boundary.

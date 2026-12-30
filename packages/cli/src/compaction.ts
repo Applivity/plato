@@ -100,8 +100,14 @@ export type ChatRow = LogRow & {
    * `in` is a message received from another session; `out` is one this session
    * sent. Neither becomes the conversation's name, and neither is replayed to
    * the model as the user's own words.
+   *
+   * `work` (D49jf) is the model's working notes: text from a turn that also
+   * called tools, or a reply the loop stopped as degenerate. It is kept for
+   * the transcript only — memory never reads it (core's `isMessageRow` and
+   * `historyFromRows` both ignore it), so narration is never sent back to the
+   * model as an answer.
    */
-  cls?: 'you' | 'bot' | 'in' | 'out';
+  cls?: 'you' | 'bot' | 'in' | 'out' | 'work';
   /**
    * The peer a sent row reached, as its registry id. It never prints — the row
    * names the session by its title — but a reading can still tell two
