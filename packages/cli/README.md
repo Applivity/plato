@@ -252,7 +252,7 @@ applies after the current reply (`Applies after this reply.`) and the current
 run keeps its mode. Turning Full results on starts saving from the next
 message; earlier messages stay short notes and cannot be recovered. Turning it
 off asks first when saved full results exist, because confirming deletes them
-from this chat. Your code and changes are not affected.
+from this chat.
 
 The default for new chats is set in the config:
 

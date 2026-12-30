@@ -14,7 +14,7 @@ export const MEMORY_INVALID = 'Use /memory, /memory short or /memory full.';
 export const MEMORY_PENDING = 'Applies after this reply.';
 export const MEMORY_CONFIRM_BODY =
   'Switch this chat to short notes? Plato will delete the full results saved here. ' +
-  'New messages will keep short notes only. Your code and changes are not affected.';
+  'New messages will keep short notes only.';
 export const MEMORY_CONFIRM_OPTIONS = ['Cancel', 'Switch to short notes'] as const;
 
 /**

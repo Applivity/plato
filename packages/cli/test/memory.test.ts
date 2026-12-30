@@ -173,6 +173,14 @@ const BODY =
   'HEAD-' + 'a'.repeat(1200) + 'RAW_FULL_MARKER' + 'b'.repeat(1200) + '-TAIL';
 
 describe('Plato Memory settings and per-chat mode', () => {
+  it('asks before deleting full results, without the dropped reassurance sentence', () => {
+    expect(MEMORY_CONFIRM_BODY).toBe(
+      'Switch this chat to short notes? Plato will delete the full results saved here. ' +
+        'New messages will keep short notes only.',
+    );
+    expect(MEMORY_CONFIRM_BODY).not.toContain('not affected');
+  });
+
   it('seeds a new chat from the config default, while a saved chat keeps its own mode', async () => {
     const root = tempDir('plato-cli-memory-root-');
     const env = environment();

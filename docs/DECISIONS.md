@@ -13666,3 +13666,25 @@ wording, and the two places said different things. Files:
   they are. No VS test asserted the old text.
 - **Verification.** VS host suite on macOS: 34 files, 0 failed (the strings are
   C# only; the sidecar bundle is unchanged).
+
+**D49ip — the Plato Memory short-notes question drops its reassurance sentence (not yet released; CLI; Repairs; 2026-12-30).**
+
+Copy audit item 13 (founder decision): the sentence "Your code and changes are
+not affected." is removed from the confirmation shown when a chat switches from
+Full results to Short notes. The message now reads:
+
+"Switch this chat to short notes? Plato will delete the full results saved
+here. New messages will keep short notes only."
+
+The question already names what is deleted. The sentence was printed from
+`MEMORY_CONFIRM_BODY` in `packages/cli/src/memory.ts`, used by the interactive
+session card and the plain renderer's confirmation; it also appeared in the CLI
+README, where it is removed from the Plato Memory section. No other CLI text
+carried it. Item 6 (the compactionIdle description in `configCommand.ts`) is
+held for a founder decision.
+
+- **Why.** Copy audit of 2026-12-30, item 13: reassurance tails repeat what the
+  question already says.
+- **Verification.** `tsc -b` clean; `memory.test.ts` 18 passed (a new case pins
+  the full message and checks the sentence is absent, with no trailing space);
+  CLI suite 42 files / 593 passed.
