@@ -1501,7 +1501,8 @@ namespace Plato.Vs
                 QueuePostToPage(JsonConvert.SerializeObject(new
                 {
                     type = "error",
-                    text = "Plato's agent process stopped. Use a Plato command to restart it.",
+                    // D49iq: the copy audit's one sentence for a stopped sidecar.
+                    text = "Plato stopped. Run a Plato command to start it again.",
                 }));
             });
         }

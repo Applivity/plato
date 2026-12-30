@@ -13646,3 +13646,23 @@ D49ie's @ menu closed on the Escape keydown and then reopened on the keyup that 
 
 - **Why.** Founder-requested thorough check of D49ie: Escape must close the @ menu.
 - **Verification.** `at-completion.test.mjs` gained three page assertions (the record, the stay-closed branch, the Escape record); VS Code suite 71 passed; the real-window check shows the menu stays closed.
+
+**D49iq — the stopped-agent notice says what happened and what to do (not yet released; Visual Studio; Repairs; 2026-12-30).**
+
+Both stopped-sidecar wordings in the C# shell now read the same sentence,
+"Plato stopped. Run a Plato command to start it again.": the error line the
+page is given when the sidecar exits (`PlatoWebViewControl.OnSidecarExited`)
+and the message pending requests fail with on the same exit
+(`SidecarHost.OnProcessExited` → `FailPending`). "Agent process" was internal
+wording, and the two places said different things. Files:
+`packages/vs/src/Plato.Vs/PlatoWebViewControl.xaml.cs`,
+`packages/vs/src/Plato.Vs/Bridge/SidecarHost.cs`.
+
+- **Why.** Founder-approved copy audit (2026-12-30), item 19.
+- **Scope.** The other `agent process` strings in `SidecarHost.cs` are internal
+  transport errors ("is not running", "is not accepting input", "is busy",
+  "did not accept a write"); the first is also matched by name in
+  `PlatoPackage.RunGuardedAsync` for the cold-start retry, so they are left as
+  they are. No VS test asserted the old text.
+- **Verification.** VS host suite on macOS: 34 files, 0 failed (the strings are
+  C# only; the sidecar bundle is unchanged).

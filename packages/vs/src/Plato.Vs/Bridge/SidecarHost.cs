@@ -920,7 +920,8 @@ namespace Plato.Vs.Bridge
         private void OnProcessExited(Process process)
         {
             Log("sidecar exited with " + SafeExitCode(process));
-            FailPending("The Plato agent process stopped.");
+            // D49iq: the same sentence the page shows for a stopped sidecar.
+            FailPending("Plato stopped. Run a Plato command to start it again.");
 
             if (!_disposed)
             {
