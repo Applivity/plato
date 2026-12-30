@@ -369,6 +369,99 @@ export function requestCacheControl(
   return { type: 'ephemeral' };
 }
 
+/**
+ * D49ia: the Qwen models OpenRouter's prompt-caching guide lists as supporting
+ * explicit content-block `cache_control` markers (read 2026-12-30 from
+ * https://openrouter.ai/docs/guides/features/prompt-caching). Only these
+ * exact ids are documented; the guide says snapshot endpoints (for example
+ * `qwen/qwen3.5-plus-02-15`) do not support explicit caching and says nothing
+ * about the rest of the `qwen/` family, so those stay plain. Refresh this list
+ * when the guide changes. (`deepseek/deepseek-v3.2` is on the same list but
+ * caches automatically and is out of scope.)
+ */
+const QWEN_EXPLICIT_CACHE_MODELS: ReadonlySet<string> = new Set([
+  'qwen/qwen3-max',
+  'qwen/qwen-plus',
+  'qwen/qwen3.6-plus',
+  'qwen/qwen3-coder-plus',
+  'qwen/qwen3-coder-flash',
+]);
+
+/** D49ia: how the request carries explicit cache markers, or undefined. */
+export type BlockCachePlacement = 'last-message' | 'system-and-tools';
+
+/** D49ia: true for Claude model ids, bare or provider-prefixed. */
+function isClaudeModel(model: string): boolean {
+  const last = model.slice(model.lastIndexOf('/') + 1).toLowerCase();
+  return last.startsWith('claude') || last.startsWith('anthropic.claude');
+}
+
+/**
+ * D49ia: where this route and model take explicit cache markers on the
+ * OpenAI-compatible chat-completions wire, or undefined when none apply.
+ *
+ * - OpenRouter + a documented Qwen model: `cache_control` on the text block of
+ *   the last user or tool message, which caches the growing conversation
+ *   prefix. OpenRouter's guide (2026-12-30) documents only per-content-block
+ *   markers for Qwen, states no breakpoint limit, and documents no
+ *   tool-definition marker. Gated on the host AND the exact id list.
+ * - A LiteLLM proxy (gated on the preset's connection id `litellm` in the
+ *   model ref, NOT a hostname — LiteLLM is self-hosted) + a Claude model: the
+ *   system message as a text-block array with the marker, and the marker
+ *   nested in the last tool's `function` object. LiteLLM accepts these in the
+ *   OpenAI wire shape and translates them to Anthropic's native caching (min
+ *   1,024 tokens for Anthropic in the guide read 2026-12-30; below that it is
+ *   silently skipped). Gemini behind LiteLLM is deliberately excluded: Gemini
+ *   2.5+ caches implicitly for free, and explicit markers move the prefix into
+ *   billed `cachedContents` storage.
+ * Every other route and model stays byte-identical.
+ */
+export function blockCachePlacement(
+  baseUrl: string | undefined,
+  modelRef: string,
+): BlockCachePlacement | undefined {
+  const colon = modelRef.indexOf(':');
+  const connectionId = colon > 0 ? modelRef.slice(0, colon) : undefined;
+  const model = colon >= 0 ? modelRef.slice(colon + 1) : modelRef;
+  if (isOpenRouterEndpoint(baseUrl) && QWEN_EXPLICIT_CACHE_MODELS.has(model)) {
+    return 'last-message';
+  }
+  if (connectionId === 'litellm' && isClaudeModel(model)) {
+    return 'system-and-tools';
+  }
+  return undefined;
+}
+
+/**
+ * D49ia: marks the last text block of the last user or tool message as
+ * cacheable, turning string content into the content-part array form. A
+ * message that carries only images or documents is skipped in favour of the
+ * text before it; when nothing is markable the request stays as built.
+ */
+function markLastMessageBlock(messages: Record<string, unknown>[]): void {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== 'user' && message.role !== 'tool') continue;
+    const content = message.content;
+    if (typeof content === 'string') {
+      if (content.length === 0) continue;
+      message.content = [
+        { type: 'text', text: content, cache_control: { type: 'ephemeral' } },
+      ];
+      return;
+    }
+    if (Array.isArray(content)) {
+      for (let j = content.length - 1; j >= 0; j--) {
+        const part = content[j] as Record<string, unknown>;
+        if (part.type === 'text' && typeof part.text === 'string') {
+          content[j] = { ...part, cache_control: { type: 'ephemeral' } };
+          return;
+        }
+      }
+    }
+  }
+}
+
 export class OpenAICompatProvider implements ChatProvider {
   readonly id = 'openai' as const;
   constructor(
@@ -389,8 +482,25 @@ export class OpenAICompatProvider implements ChatProvider {
     const carriedDocuments = req.messages.some((m) =>
       m.content.some((b) => b.type === 'document'),
     );
+    // D49ia: explicit block-level cache markers, only where the route and
+    // model family take them (see `blockCachePlacement`). Every other request
+    // keeps the plain string content built below.
+    const blockCache = req.cache
+      ? blockCachePlacement(this.baseUrl, req.model)
+      : undefined;
     const messages: Record<string, unknown>[] = [
-      { role: 'system', content: req.system },
+      blockCache === 'system-and-tools'
+        ? {
+            role: 'system',
+            content: [
+              {
+                type: 'text',
+                text: req.system,
+                cache_control: { type: 'ephemeral' },
+              },
+            ],
+          }
+        : { role: 'system', content: req.system },
     ];
     for (const m of req.messages) {
       if (m.role === 'assistant') {
@@ -476,6 +586,10 @@ export class OpenAICompatProvider implements ChatProvider {
       }
     }
 
+    if (blockCache === 'last-message') {
+      markLastMessageBlock(messages);
+    }
+
     const model = this.strip(req.model);
     const body: Record<string, unknown> = {
       model,
@@ -503,12 +617,17 @@ export class OpenAICompatProvider implements ChatProvider {
     // endpoints (minItems: 1). Omit the key entirely for tool-less
     // turns (e.g. the D40 conversation-title call).
     if (req.tools.length > 0) {
-      body.tools = req.tools.map((t) => ({
+      body.tools = req.tools.map((t, i) => ({
         type: 'function',
         function: {
           name: t.name,
           description: t.description,
           parameters: t.parameters,
+          // D49ia: LiteLLM documents the marker nested in the final tool's
+          // `function` object; a breakpoint there caches the whole array.
+          ...(blockCache === 'system-and-tools' && i === req.tools.length - 1
+            ? { cache_control: { type: 'ephemeral' } }
+            : {}),
         },
       }));
     }
