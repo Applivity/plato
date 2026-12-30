@@ -3417,7 +3417,8 @@ export function chatHtml(
           r.inputTokens != null
             ? kfmt(Number(r.inputTokens) + Number(r.outputTokens || 0)) + ' tok'
             : '',
-          r.costUsd > 0 ? '\u2248$' + Number(r.costUsd).toFixed(4) : '',
+          // D49ii: no price in the product UI. The record keeps its cost for
+          // the run file; the row reads tokens and turns only.
         ].filter(Boolean).join(' \u00b7 ');
         item.appendChild(el('div', 'rm', meta));
         // The same in-row question the Chats tab uses; only the word Delete
@@ -3544,20 +3545,20 @@ export function chatHtml(
           break;
         }
         case 'usage':
+          // D49ii: tokens only; the record's costUsd is not shown.
           meta.push('turn ' + e.turn + ': '
             + kfmt(Number(e.inputTokens) + Number(e.outputTokens))
-            + ' tok'
-            + (e.costUsd > 0 ? ' \u00b7 \u2248$' + Number(e.costUsd).toFixed(4) : ''));
+            + ' tok');
           break;
         case 'approval-decided':
           line('you', '[' + (e.allowed ? 'allowed' : 'denied') + ' '
             + String(e.tool) + ']');
           break;
         case 'run-completed': {
+          // D49ii: tokens only; the record's costUsd is not shown.
           const total = Number(e.inputTokens) + Number(e.outputTokens);
           line('fin', '\u2713 ' + String(e.reason) + ' \u00b7 '
-            + e.turns + ' turns \u00b7 ' + kfmt(total) + ' tok'
-            + (e.costUsd > 0 ? ' \u00b7 \u2248$' + Number(e.costUsd).toFixed(4) : ''));
+            + e.turns + ' turns \u00b7 ' + kfmt(total) + ' tok');
           break;
         }
         case 'run-failed':
@@ -7890,7 +7891,6 @@ export function chatHtml(
         const line = '\u2713 done in ' + (i.secs ?? '?') + 's \u00b7 '
           + (i.tools === 1 ? '1 tool call' : (i.tools ?? 0) + ' tool calls')
           + (i.tok ? ' \u00b7 ' + i.tok : '')
-          + (i.cost ? ' \u00b7 ' + i.cost : '')
           + (i.obs ? ' \u00b7 ' + i.obs : '')
           + (i.note ? ' \u2014 ' + i.note : '');
         addMsg('fin', null, line);

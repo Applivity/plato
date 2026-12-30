@@ -7826,8 +7826,6 @@ class ChatHost {
       0,
     );
     const degraded = observers.reduce((s, o) => s + o.agent.degraded, 0);
-    // Philosopher cost metering (D33+): priced via the model catalog.
-    const cost = observers.reduce((s, o) => s + o.agent.costUsd, 0);
     if (unanswered > 0) {
       parts.push(`${unanswered} unanswered`);
     }
@@ -7841,9 +7839,8 @@ class ChatHost {
     if (tokens > 0) {
       parts.push(`${tokens.toLocaleString('en-US')} tok`);
     }
-    if (cost > 0) {
-      parts.push(`\u2248$${cost.toFixed(4)} watching`);
-    }
+    // D49ii: no price in the product UI. Observer cost still reaches the run
+    // record; the line reads tokens only.
     return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
   }
 
@@ -9463,18 +9460,15 @@ class ChatHost {
           task: String(header['task'] ?? ''),
           startedAt: String(header['startedAt'] ?? ''),
         };
-        let copilot = false;
         for (const l of lines.slice(1)) {
           const e = JSON.parse(l) as Record<string, unknown>;
-          if (e['type'] === 'run-started') {
-            copilot = isCopilotRunModel(e['model']);
-          } else if (e['type'] === 'run-completed') {
+          if (e['type'] === 'run-completed') {
             sum['reason'] = e['reason'];
             sum['turns'] = e['turns'];
             sum['inputTokens'] = e['inputTokens'];
             sum['outputTokens'] = e['outputTokens'];
-            // D49gy: Copilot's price is never shown.
-            sum['costUsd'] = copilot ? 0 : e['costUsd'];
+            // D49ii: no price in the product UI. costUsd stays in the run
+            // record only and is not sent to the page.
           } else if (e['type'] === 'run-failed') {
             sum['reason'] = 'failed';
           }
@@ -10144,7 +10138,7 @@ class ChatHost {
       this.pendingCancel = false;
       this.pendingPause = false;
       this.send('notice', 'Stopped before it started.');
-      this.send('done', { note: 'stopped before it started', secs: 0, tools: 0, tok: '', cost: '', obs: '' });
+      this.send('done', { note: 'stopped before it started', secs: 0, tools: 0, tok: '', obs: '' });
       return;
     }
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -11671,13 +11665,8 @@ class ChatHost {
         tok:
           (conn.kind === 'copilot' ? '~' : '') +
           fmtTokens(result.inputTokens + result.outputTokens),
-        // D49gy: Copilot's price is Copilot's, not ours; never shown.
-        cost:
-          conn.kind === 'copilot'
-            ? ''
-            : result.costUsd > 0
-              ? `\u2248$${result.costUsd.toFixed(4)}`
-              : '',
+        // D49ii: no price in the product UI. result.costUsd still goes into
+        // the run record; the done row reads tokens only.
         obs:
           observers.length > 0
             ? `observer ${observers.reduce(

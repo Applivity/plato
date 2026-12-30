@@ -13535,3 +13535,24 @@ owns the flash/toast. Files: `packages/vscode/src/extension.ts`,
   and button and the click reveals the tab; the next card notifies again; a
   question card notifies; a blurred window counts as unfocused; a plain notice
   never notifies. VS Code suite 71 passed.
+
+**D49ii — the editor UI no longer shows prices (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+Every dollar figure is gone from the editor UI: the History run row, the
+per-turn usage line, the run-completed line and the done line read turns and
+tokens only (`cost` is no longer in the done payload; the observer line drops
+its "watching" price); the run summaries sent to History no longer carry
+`costUsd`. Token counts and the separators are unchanged. `costUsd` is still
+computed and written to the run record, internal only. The terminal side is
+D49id (CLI). Files: `packages/vscode/src/webview.ts`,
+`packages/vscode/src/extension.ts`, `test/copilot-host.test.mjs`,
+`test/pricing-ui.test.mjs`. The Memory-mode descriptions still say "API cost"
+in prose with no figure; reviewed and left as written.
+
+- **Why.** Founder, 2026-12-30: drop all pricing-related UI info from the
+  product UI.
+- **Verification.** `pricing-ui.test.mjs`: the page and the host bundle carry
+  no dollar sign and no price formatter, and a finished run's done payload has
+  its token count and no `cost`; `copilot-host.test.mjs` updated to assert the
+  price field is absent for a Copilot run and a keyed run alike; VS Code suite
+  71 passed.

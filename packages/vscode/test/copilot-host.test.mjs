@@ -200,8 +200,10 @@ try {
   );
   const copilotRun = history.runs.find((r) => r.file === copilotFile);
   const keyedRun = history.runs.find((r) => r.file === keyedFile);
-  assert.equal(copilotRun.costUsd, 0, 'a Copilot run shows no price in History');
-  assert.equal(keyedRun.costUsd, 0.002, 'a keyed run keeps its price');
+  // D49ii: no price reaches the product UI at all — neither a Copilot run nor
+  // a keyed one carries a price field in the History payload.
+  assert.equal('costUsd' in copilotRun, false, 'a Copilot run carries no price in History');
+  assert.equal('costUsd' in keyedRun, false, 'a keyed run carries no price in History either');
 
   const detailFrom = posts.length;
   host.receive({ type: 'openRun', file: copilotFile });
@@ -601,9 +603,9 @@ try {
     'the mid-turn callback ran read_file through the loop and returned its text',
   );
   assert.equal(
-    liveDone.text.cost,
-    '',
-    'the done row for the Copilot run carries no price',
+    'cost' in liveDone.text,
+    false,
+    'the done row carries no price field (D49ii: no price in the product UI)',
   );
   assert.ok(
     String(liveDone.text.tok).startsWith('~'),
