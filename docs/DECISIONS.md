@@ -13623,3 +13623,19 @@ Visual Studio window does not flash. Files: `packages/vs/host/shim/vscode.ts`,
   card; a question card notifies; the C# flash, info bar, "Show chat" reveal
   and pane report are present. The flash, info bar and reveal themselves are a
   field check. VS host suite on macOS: 34 files, 0 failed.
+
+**D49il — the @ menu's long match list scrolls and its highlight follows the arrow keys (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+D49ie put the @ menu's rows straight into the popover. The popover caps its
+height at 340 px but only a `.popover-list` child scrolls, so a long list (up
+to 50 rows) squeezed into the frame instead of scrolling. Found preparing the
+real-window check. The rows now live in a `.popover-list` (the model picker's
+shape: 280 px, overflow-y auto), and moving the highlight with the arrow keys
+calls `scrollIntoView({ block: 'nearest' })` so the active row stays in view.
+Files: `packages/vscode/src/webview.ts`, `test/at-completion.test.mjs`.
+
+- **Why.** Founder-requested thorough check of D49ie: a long list must scroll
+  and arrow keys plus Enter must pick from it.
+- **Verification.** `at-completion.test.mjs` gained three page assertions
+  (rows in the list, appended to it, scrollIntoView on the active row); VS Code
+  suite 71 passed; the real-window check shows the scrolled list.

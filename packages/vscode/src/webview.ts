@@ -6481,6 +6481,11 @@ export function chatHtml(
     filePop.textContent = '';
     fileRows = [];
     fileActiveIdx = -1;
+    // D49il: the rows live in a scrolling list (the model picker's shape), so
+    // a long match list is cut at the popover's height and scrolls instead of
+    // squeezing every row into the frame.
+    const list = el('div', 'popover-list');
+    filePop.appendChild(list);
     for (let i = 0; i < fileShown.length; i += 1) {
       const c = fileShown[i];
       const row = el('div', 'popover-row slash-row');
@@ -6490,7 +6495,7 @@ export function chatHtml(
       row.appendChild(el('span', 'pr-name', c.kind === 'dir' ? c.path + '/' : c.path));
       if (c.kind === 'tab') { row.appendChild(el('span', 'pr-meta', 'open tab')); }
       row.addEventListener('click', () => { insertFileChoice(c); });
-      filePop.appendChild(row);
+      list.appendChild(row);
       fileRows.push(row);
     }
     if (fileRows.length === 0) {
@@ -6521,6 +6526,10 @@ export function chatHtml(
     if (fileActiveIdx >= 0) { fileRows[fileActiveIdx].classList.remove('active'); }
     fileActiveIdx = (fileActiveIdx + dir + fileRows.length) % fileRows.length;
     fileRows[fileActiveIdx].classList.add('active');
+    // D49il: the highlight follows the arrow keys inside the scrolling list.
+    if (fileRows[fileActiveIdx].scrollIntoView) {
+      fileRows[fileActiveIdx].scrollIntoView({ block: 'nearest' });
+    }
   }
   function insertFileChoice(c) {
     const tok = fileTokenAt();

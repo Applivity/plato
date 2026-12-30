@@ -38,6 +38,11 @@ need("out.push({ path: t, kind: 'tab' });", 'open tabs come first');
 need("if (!fileAsked) { fileAsked = true; vsapi.postMessage({ type: 'file-list' }); }", 'the list is asked once per open menu');
 need("if (e.key === 'Enter' || e.key === 'Tab') {", 'Enter or Tab inserts the highlighted path');
 need("function syncFilePop()", 'the menu refreshes with the token');
+// D49il: a long match list scrolls inside the popover (the model picker's
+// list shape), and the arrow-key highlight scrolls into view with it.
+need("const list = el('div', 'popover-list');", 'the rows sit in a scrolling list');
+need("list.appendChild(row);", 'rows are appended to that list, not the bare popover');
+need("fileRows[fileActiveIdx].scrollIntoView({ block: 'nearest' });", 'the active row scrolls into view');
 assert.equal(
   /attach|addChip/.test(script.slice(script.indexOf('function insertFileChoice'), script.indexOf('function syncFilePop'))),
   false,
