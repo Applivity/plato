@@ -8705,7 +8705,10 @@ export function chatHtml(
     if (!link) { return; }
     const href = String(link.getAttribute('href') || '');
     if (href.indexOf('http://') !== 0 && href.indexOf('https://') !== 0) { return; }
-    link.title = href + '\\n' + LINK_HINT;
+    // D49ja: a newline written as an escape inside the page template is
+    // double-escaped by the bundle's HTML minifier; fromCharCode survives both
+    // builds and the tooltip shows the hint on its own line.
+    link.title = href + String.fromCharCode(10) + LINK_HINT;
   });
   log.addEventListener('click', (ev) => {
     // D49is: a web link behaves like a Word link — a plain click does nothing;

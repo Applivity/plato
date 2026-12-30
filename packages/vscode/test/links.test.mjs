@@ -73,10 +73,13 @@ assert.match(
   /log\.addEventListener\('mouseover', \(ev\) => \{/,
   'hovering a link sets its title',
 );
+// D49ja: the newline uses String.fromCharCode(10) — an escaped "\\n" in the
+// page template was double-escaped by the bundle's HTML minifier and showed a
+// literal backslash-n in the shipped VSIX.
 assert.match(
   script,
-  /link\.title = href \+ '\\n' \+ LINK_HINT;/,
-  'the hover title is the URL plus the platform hint',
+  /link\.title = href \+ String\.fromCharCode\(10\) \+ LINK_HINT;/,
+  'the hover title is the URL plus the platform hint on a second line',
 );
 
 // D49is: plain click does nothing; the modifier click opens. VS Code's own

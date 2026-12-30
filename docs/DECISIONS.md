@@ -14101,3 +14101,18 @@ notice. Core's policy and copy are D49ix; the CLI's terminal half is D49iy.
   render suite `settingsoutside` PASS (three switches, tips, posted messages,
   absolute @ menu with read on and off, folder pick); full VS Code suite 76
   passed.
+
+**D49ja — the web-link hover tooltip shows its hint on a second line in the shipped bundle (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+Found by the round-2 real-window check with the packaged VSIX: hovering a web
+link showed the literal text `\n` between the URL and the hint, because the
+bundle's HTML minifier (`esbuild.mjs` `minifyBlock`) reads the page script
+from the template source and escaped the `\n` twice (`'\n'` reached the page
+as `'\\n'`). The title is now built with `String.fromCharCode(10)`, which
+the minifier leaves alone. `links.test.mjs` pins the new expression. Files:
+`packages/vscode/src/webview.ts`, `packages/vscode/test/links.test.mjs`.
+
+- **Why.** Founder review item 1; the tooltip must read "URL" then
+  "Cmd+click to open" on its own line.
+- **Verification.** `links.test.mjs` passed; minified `dist/extension.js` and
+  the rebuilt VSIX checked in the real harness window (round-2 run).
