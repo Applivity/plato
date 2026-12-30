@@ -321,7 +321,7 @@ import {
 } from './skills.js';
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import {
   PendingQuote,
   PendingSelection,
@@ -3027,6 +3027,82 @@ class ChatHost {
           const next = this.secretSetting(key);
           if (!next.includes(value)) next.push(value);
           await this.setSecretSetting(key, next);
+          return;
+        }
+        // D49iu: "Add file" in Protected files opens the OS file picker at the
+        // workspace root. Only a file inside the workspace has a path relative
+        // to its root, so a pick outside it is refused with a plain flash.
+        if (m.type === 'secrets-pick-allow') {
+          const root = this.workspaceRoot();
+          if (root === null) {
+            void this.sendSettings(
+              noFolderNotice(
+                this.opts.capabilities.host ?? 'vscode',
+                'add a protected file',
+              ),
+              false,
+              true,
+            );
+            return;
+          }
+          const picker = vscode.window as unknown as {
+            showOpenDialog?: (o: unknown) => Thenable<vscode.Uri[] | undefined>;
+          };
+          if (typeof picker.showOpenDialog !== 'function') {
+            void this.sendSettings(
+              'This editor cannot open a file picker. Type the path in the plato.secrets.allow setting instead.',
+              false,
+              true,
+            );
+            return;
+          }
+          let picks: vscode.Uri[] | undefined;
+          try {
+            picks = await picker.showOpenDialog({
+              canSelectMany: false,
+              canSelectFiles: true,
+              canSelectFolders: false,
+              openLabel: 'Add',
+              defaultUri: vscode.Uri.file(root),
+            });
+          } catch {
+            picks = undefined;
+          }
+          const picked = picks?.[0]?.fsPath;
+          if (picked === undefined) return; // cancelled
+          // Resolve symlinks on both sides (macOS /var vs /private/var) before
+          // asking whether the pick is under the workspace root.
+          let realRoot = root;
+          let realPicked = picked;
+          try {
+            realRoot = await realpath(root);
+            realPicked = await realpath(picked);
+          } catch {
+            // keep the literal paths
+          }
+          const rel = relative(realRoot, realPicked);
+          if (
+            rel.length === 0 ||
+            rel === '..' ||
+            rel.startsWith('..' + sep) ||
+            isAbsolute(rel)
+          ) {
+            void this.sendSettings(
+              'That file is outside the workspace. Files here are listed by their path from the workspace root.',
+              false,
+              true,
+            );
+            return;
+          }
+          const value = rel.split(sep).join('/');
+          const bad = allowPathError(value);
+          if (bad !== null) {
+            void this.sendSettings(bad, false, true);
+            return;
+          }
+          const next = this.secretSetting('secrets.allow');
+          if (!next.includes(value)) next.push(value);
+          await this.setSecretSetting('secrets.allow', next);
           return;
         }
         if (

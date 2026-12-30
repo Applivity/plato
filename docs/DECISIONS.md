@@ -13962,3 +13962,46 @@ and the two checkboxes were the browser's, not Plato's.
   `compaction` PASS (switches, hover tips, posted messages, stored values, no
   label wrap at 300px); `tsc -b` and esbuild clean.
 
+
+**D49iu — Protected files section: themed field, OS file picker for "Add file", plain wording (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+Founder review of the preview window, item 4.
+
+- **Themed text field.** The list controls sit in a `.duo` box, so the name
+  field takes the theme's input colours (`.duo .ctl`); the placeholder gets
+  `--vscode-input-placeholderForeground`; `.secbody .row input.ctl` fills the
+  row beside its button; the field and button share one height.
+- **Add file opens the OS picker.** The allow row is a button that posts the
+  new host message `{ type: 'secrets-pick-allow' }` (no value). The host opens
+  `vscode.window.showOpenDialog` at the workspace root (one file, open label
+  "Add"), resolves symlinks on both sides, and stores the workspace-relative
+  path with forward slashes in `plato.secrets.allow` (validated by core's
+  `allowPathError`, no duplicate). A pick outside the workspace is refused
+  with an error-tone flash: "That file is outside the workspace. Files here
+  are listed by their path from the workspace root." Cancel does nothing. No
+  workspace folder gives the standard no-folder notice. "Add name" stays a
+  typed field posting `secrets-add-name`. For the Visual Studio lane: the
+  shim's `window.showOpenDialog` already exists (D49iu uses the same call as
+  the attachment picker); no new shim API is needed, only the message reaches
+  the shared host.
+- **Wording.** Intro: "Plato hides the values in these files from the model:
+  it replaces each value with a placeholder, so the model sees the keys and
+  the comments, not the values. A command cannot print a value into the chat
+  either." Names: "A name protects every file with that name in any folder. A
+  \"*\" is allowed at the start or the end, as in *.pem." The second list is
+  now "Shown without hiding" — "Plato does not hide the values in these files:
+  the model reads them as they are. Each entry is one exact path from the
+  workspace root. Wildcards are not allowed here." The two lists stay visibly
+  different kinds of thing: a typed name with edge wildcards, or a picked
+  exact file.
+- Files: `packages/vscode/src/webview.ts`,
+  `packages/vscode/src/extension.ts`,
+  `packages/vscode/test/protected-files.test.mjs`,
+  `packages/vscode/test/picker-shim.ts`, `packages/vscode/test/host-harness.mjs`
+  (`startPickerHost`), `scripts/render/secrets.mjs`.
+- **Why.** Founder review of the preview window (2026-12-30).
+- **Verification.** `protected-files.test.mjs` 24 checks (page strings; host
+  picker: root file, nested file, repeat, outside refusal, cancel); render
+  suite `secrets` PASS (theme colours, placeholder, equal heights, narrow
+  width, picker message); full VS Code suite 75 passed (see the round report).
+

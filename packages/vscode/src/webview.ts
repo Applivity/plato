@@ -908,6 +908,9 @@ export function chatHtml(
                         text-transform:uppercase; color:var(--pl-muted);
                         font-family:var(--vscode-font-family, sans-serif); }
   .secbody .plist-row button { flex:0 0 auto; }
+  /* D49iu: the add row's text field fills the row and takes the same control
+     height as the button beside it (.ctl's padding matches .btn's). */
+  .secbody .row input.ctl { flex:1 1 140px; }
   /* Mode picker cards. D47h: auto-fit, not a fixed 3-column grid — at a narrow
      editor column (~290px of content) three fixed columns gave each card ~62px
      of text, so the descriptions crammed and were clipped. auto-fit collapses
@@ -968,6 +971,7 @@ export function chatHtml(
               border-radius:4px; border:1px solid var(--pl-border);
               background:var(--vscode-input-background);
               color:var(--vscode-input-foreground); outline:none; }
+  .duo .ctl::placeholder { color:var(--vscode-input-placeholderForeground, var(--pl-muted)); }
   .duo .fld select.ctl, .duo .fld textarea.ctl,
   .duo .fld input.ctl { width:100%; box-sizing:border-box; }
   .duo textarea.ctl { line-height:1.5; resize:none; overflow-y:auto; }
@@ -5343,11 +5347,15 @@ export function chatHtml(
     secRec.appendChild(recBody);
     wrap.appendChild(secRec);
     recBody.appendChild(el('p', 'shelp',
-      'Plato does not send the values in these files to a model. It shows the file with each value replaced by a placeholder, so a model reads the keys and the comments and none of the values. Plato reads these files when a run starts, so a command cannot print a value into the conversation either. The values stay in memory and are never sent to a model.'));
+      'Plato hides the values in these files from the model: it replaces each value with a placeholder, so the model sees the keys and the comments, not the values. A command cannot print a value into the chat either.'));
 
     // One renderer for both lists, because they differ only in what they hold:
-    // a name matches, a path is exact.
-    const listBlock = (label, help, rows, removeType, placeholder, addLabel, addType) => {
+    // a name matches, a path is exact. D49iu: the list controls sit in a .duo
+    // box so the text field takes the theme's input colours like every other
+    // settings field; a name is typed, a file is picked with the OS dialog.
+    const recBox = el('div', 'duo');
+    recBody.appendChild(recBox);
+    const listBlock = (label, help, rows, removeType, add) => {
       const block = el('div', 'pblock');
       block.appendChild(el('div', 'slabel', label));
       block.appendChild(el('p', 'shelp', help));
@@ -5370,47 +5378,51 @@ export function chatHtml(
       block.appendChild(ul);
       if (rows.length === 0) block.appendChild(el('div', 'note', 'None.'));
       const row = el('div', 'row');
-      const input = el('input');
-      input.type = 'text';
-      input.className = 'ctl';
-      input.placeholder = placeholder;
-      input.setAttribute('aria-label', addLabel);
-      const add = sbtn(addLabel, () => {
-        const v = input.value.trim();
-        if (v.length === 0) { return; }
-        vsapi.postMessage({ type: addType, value: v });
-        input.value = '';
-      }, 'secondary');
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); add.click(); }
-      });
-      row.appendChild(input);
-      row.appendChild(add);
+      if (add.pick) {
+        // D49iu: a file is chosen, not typed — the host opens the OS file
+        // picker at the workspace root and adds the workspace-relative path.
+        row.appendChild(sbtn(add.label, () => {
+          vsapi.postMessage({ type: add.type });
+        }, 'secondary'));
+      } else {
+        const input = el('input');
+        input.type = 'text';
+        input.className = 'ctl';
+        input.placeholder = add.placeholder;
+        input.setAttribute('aria-label', add.label);
+        const addBtn = sbtn(add.label, () => {
+          const v = input.value.trim();
+          if (v.length === 0) { return; }
+          vsapi.postMessage({ type: add.type, value: v });
+          input.value = '';
+        }, 'secondary');
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); }
+        });
+        row.appendChild(input);
+        row.appendChild(addBtn);
+      }
       block.appendChild(row);
       return block;
     };
 
-    recBody.appendChild(listBlock(
+    recBox.appendChild(listBlock(
       'Protected names',
-      'A name matches the last part of a file path anywhere in the project, so it covers files in every folder. A "*" is allowed at the start or the end.',
+      'A name protects every file with that name in any folder. A "*" is allowed at the start or the end, as in *.pem.',
       [
         ...(secrets.builtin || []).map((v) => ({ value: v, locked: true })),
         ...(secrets.extra || []).map((v) => ({ value: v, locked: false })),
       ],
       'secrets-remove-name',
-      'File name, for example *.pem',
-      'Add name',
-      'secrets-add-name',
+      { label: 'Add name', type: 'secrets-add-name', placeholder: 'File name, for example *.pem' },
     ));
 
-    recBody.appendChild(listBlock(
-      'Shown in full',
-      'An exact path from the workspace root. Plato shows this file in full, because it holds no secret in this project. A "*" is not allowed here: a wildcard would unprotect every file that matches it, and nothing on this screen would say so.',
+    recBox.appendChild(listBlock(
+      'Shown without hiding',
+      'Plato does not hide the values in these files: the model reads them as they are. Each entry is one exact path from the workspace root. Wildcards are not allowed here.',
       (secrets.allow || []).map((v) => ({ value: v, locked: false })),
       'secrets-remove-allow',
-      'Path from the workspace root, for example local.properties',
-      'Add file',
-      'secrets-add-allow',
+      { label: 'Add file', type: 'secrets-pick-allow', pick: true },
     ));
 
     // ---- 5. MCP servers (D49bt) ----

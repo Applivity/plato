@@ -39,6 +39,8 @@ const section = (p) => p.evaluate(() => {
         buttons: [...r.querySelectorAll('button')].map((x) => x.textContent),
       })),
       placeholder: (b.querySelector('input') || {}).placeholder,
+      // D49iu: a name is typed, a file is picked — only the name list has a field.
+      hasInput: !!b.querySelector('input'),
       addLabel: [...b.querySelectorAll('button')].map((x) => x.textContent).pop(),
       note: (b.querySelector('.note') || {}).textContent || null,
     })),
@@ -63,12 +65,13 @@ const WITH_LISTS = S({
   // The count is in the header so a collapsed section still answers "how much is
   // protected?" — eight names, built-in plus the user's own.
   check('the header carries the count', /8 protected/.test(s.title), s.title);
+  // D49iu: the founder asked for the long paragraph to be shortened, so it is
+  // two plain sentences: what Plato hides and how, and that a command cannot
+  // print a value either.
   check('it explains what Plato does with these files',
-    /does not send the values/.test(s.help) && /placeholder/.test(s.help), s.help);
-  // The seeding (D49bc) is a fact about the user's secrets, so the section says
-  // it rather than leaving it to a document.
-  check('and it says Plato reads them when a run starts',
-    /when a run starts/.test(s.help) && /stay in memory/.test(s.help), s.help);
+    /hides the values in these files/.test(s.help) && /placeholder/.test(s.help), s.help);
+  check('and it stays short',
+    s.help.length < 260 && !/stay in memory/.test(s.help), s.help);
   checkPageClean(p, 'section');
   await p.close();
 }
@@ -81,15 +84,23 @@ const WITH_LISTS = S({
   const [names, allow] = s.blocks;
   check('there are two lists', s.blocks.length === 2, s.blocks.length);
   check('the first holds names', names.label === 'Protected names', names.label);
-  check('the second holds exact paths', allow.label === 'Shown in full', allow.label);
+  // D49iu: "Shown in full" was not understood. The heading now says what
+  // happens to the values, and the help says the model reads them as they are.
+  check('the second holds exact paths', allow.label === 'Shown without hiding', allow.label);
   check('the names help allows a wildcard at the ends',
     /\*/.test(names.help) && /start or the end/.test(names.help), names.help);
   // The asymmetry, said in the user's own terms: a wildcard exception could not
   // be seen to be one, so it is refused.
   check('the paths help says a wildcard is not allowed here',
-    /not allowed/.test(allow.help), allow.help);
-  check('and says why, so the rule does not read as arbitrary',
-    /unprotect every file/.test(allow.help), allow.help);
+    /Wildcards are not allowed here/.test(allow.help), allow.help);
+  check('and says the values are not hidden',
+    /does not hide the values in these files/.test(allow.help)
+      && /reads them as they are/.test(allow.help), allow.help);
+  // D49iu: the two lists stay visibly different kinds of thing — a name is
+  // typed, a file is picked with the OS dialog, so only the name list has a field.
+  check('a name is typed, a file is picked',
+    names.hasInput === true && allow.hasInput === false,
+    [names.hasInput, allow.hasInput]);
   checkPageClean(p, 'two lists');
   await p.close();
 }
@@ -153,19 +164,18 @@ const WITH_LISTS = S({
     const inName = blocks[0].querySelector('input');
     inName.value = 'id_rsa';
     [...blocks[0].querySelectorAll('button')].pop().click();
-    const inPath = blocks[1].querySelector('input');
-    inPath.value = 'local.properties';
+    // D49iu: "Add file" opens the OS picker through the host; it posts the
+    // picker message and no typed value.
     [...blocks[1].querySelectorAll('button')].pop().click();
-    return { name: inName.value, path: inPath.value };
+    return { name: inName.value };
   });
   await p.waitForTimeout(200);
   const all = await p.evaluate(() => window.__posted);
   check('adding a protected name posts it',
     all.some((m) => m.type === 'secrets-add-name' && m.value === 'id_rsa'), all);
-  check('adding an allowed path posts it',
-    all.some((m) => m.type === 'secrets-add-allow' && m.value === 'local.properties'), all);
-  check('and the field is cleared after sending',
-    cleared.name === '' && cleared.path === '', cleared);
+  check('Add file asks the host to open the file picker',
+    all.some((m) => m.type === 'secrets-pick-allow' && Object.keys(m).length === 1), all);
+  check('and the field is cleared after sending', cleared.name === '', cleared);
   checkPageClean(p, 'add');
   await p.close();
 }
@@ -179,9 +189,10 @@ const WITH_LISTS = S({
   await p.evaluate(() => {
     const sec = [...document.querySelectorAll('#sbody .sec')]
       .find((s) => s.getAttribute('data-sec') === 'secrets');
-    for (const b of [...sec.querySelectorAll('.pblock')]) {
-      [...b.querySelectorAll('button')].pop().click();
-    }
+    // Only the typed list has a field to leave empty; the picker button is
+    // proved in E.
+    const b = [...sec.querySelectorAll('.pblock')][0];
+    [...b.querySelectorAll('button')].pop().click();
   });
   await p.waitForTimeout(200);
   const all = await p.evaluate(() => window.__posted);
@@ -199,9 +210,38 @@ const WITH_LISTS = S({
   check('the add labels say what they add',
     s.blocks[0].addLabel === 'Add name' && s.blocks[1].addLabel === 'Add file',
     [s.blocks[0].addLabel, s.blocks[1].addLabel]);
-  check('the fields say what to type',
-    /\*\.pem/.test(s.blocks[0].placeholder) && /workspace root/.test(s.blocks[1].placeholder),
+  check('the field says what to type',
+    /\*\.pem/.test(s.blocks[0].placeholder) && s.blocks[1].placeholder === undefined,
     [s.blocks[0].placeholder, s.blocks[1].placeholder]);
+  // D49iu: the text field takes the editor theme's input colours, not the
+  // browser's white default. The render page defines no theme variables, so
+  // the suite sets them and reads the resolved colours back.
+  const themed = await p.evaluate(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--vscode-input-background', '#102030');
+    root.style.setProperty('--vscode-input-foreground', '#f0e0d0');
+    root.style.setProperty('--vscode-input-border', '#445566');
+    root.style.setProperty('--vscode-input-placeholderForeground', '#8090a0');
+    const sec = [...document.querySelectorAll('#sbody .sec')]
+      .find((x) => x.getAttribute('data-sec') === 'secrets');
+    const input = sec.querySelector('.pblock input');
+    const cs = getComputedStyle(input);
+    const ph = getComputedStyle(input, '::placeholder');
+    return {
+      bg: cs.backgroundColor,
+      fg: cs.color,
+      border: cs.borderTopColor,
+      placeholder: ph.color,
+      height: Math.round(input.getBoundingClientRect().height),
+      btnHeight: Math.round(sec.querySelector('.pblock .row button').getBoundingClientRect().height),
+    };
+  });
+  check('the text field takes the input background', themed.bg === 'rgb(16, 32, 48)', themed);
+  check('the text field takes the input text colour', themed.fg === 'rgb(240, 224, 208)', themed);
+  check('the text field takes the input border colour', themed.border === 'rgb(68, 85, 102)', themed);
+  check('the placeholder takes the placeholder colour', themed.placeholder === 'rgb(128, 144, 160)', themed);
+  check('the field and its button share one height',
+    Math.abs(themed.height - themed.btnHeight) <= 1, themed);
   const widths = await p.evaluate(() => {
     const sec = [...document.querySelectorAll('#sbody .sec')]
       .find((x) => x.getAttribute('data-sec') === 'secrets');
