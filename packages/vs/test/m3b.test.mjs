@@ -389,7 +389,7 @@ try {
   assert.ok(secondWriteDone, 'the second write finished');
   assert.equal(
     secondWriteDone.approvalNote,
-    'You allowed every edit this session, so Plato did not ask.',
+    'Allowed for this session.',
     'the explanation rides the second call itself',
   );
   assert.equal(

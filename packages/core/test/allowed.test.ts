@@ -402,7 +402,7 @@ describe('the card filter and its copy (Box 2)', () => {
     expect(grantStoreRow('Bash(git:*)', 'demo')).toBe('Bash(git:*) (from demo)');
     expect(grantAskAgainAction('Bash(git:*)')).toBe('Ask again for Bash(git:*)');
     expect(grantRevokedLine(displays)).toBe(
-      'Plato will ask before using Read, Edit, Bash(git:*) again.',
+      'Revoked. Plato asks before using Read, Edit, Bash(git:*) again.',
     );
   });
 });

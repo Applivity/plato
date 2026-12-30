@@ -256,8 +256,7 @@ function describeCommands(commands: readonly string[]): string | null {
       : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
   const tail = more > 0 ? ` (and ${more} more)` : '';
   return (
-    `This request also ran ${list}${tail}. Plato has no record of which files a ` +
-    `command touches, so it cannot undo those. If something still looks wrong, ` +
-    `that is where to look.`
+    `This request also ran ${list}${tail}. Undo does not cover files a command changed; ` +
+    `check them if something still looks wrong.`
   );
 }

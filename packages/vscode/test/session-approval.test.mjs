@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { STATE, posts, setScript, stub, startHost, waitPost } from './host-harness.mjs';
 
 const OLD_NOTICE = 'Plato did not ask — you already allowed this for the session.';
-const ALLOWED_EDITS = 'You allowed every edit this session, so Plato did not ask.';
+const ALLOWED_EDITS = 'Allowed for this session.';
 const ACK = 'Plato will not ask about this again this session.';
 const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
 const write = (path) => ({ tool: 'write_file', args: { path, content: 'x' } });

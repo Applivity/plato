@@ -105,10 +105,11 @@ export function approvalAllowAll(tool: string, host?: string): string {
 
 /**
  * What the card says instead of asking when an earlier session approval already
- * covers this call. It names the permission that was given, never the tool.
+ * covers this call. D49in: the old sentence restated the permission the user
+ * had just granted; the short line says only what happened.
  */
-export function approvalAllowedEarlier(tool: string, host?: string): string {
-  return `You allowed ${allowedAction(tool, host)} this session, so Plato did not ask.`;
+export function approvalAllowedEarlier(_tool: string, _host?: string): string {
+  return 'Allowed for this session.';
 }
 
 /**

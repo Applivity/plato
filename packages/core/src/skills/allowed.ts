@@ -398,7 +398,7 @@ export function grantAskAgainAction(pattern: string): string {
   return `Ask again for ${pattern}`;
 }
 
-/** After a revoke: `Plato will ask before using <patterns> again.` */
+/** After a revoke: `Revoked. Plato asks before using <patterns> again.` */
 export function grantRevokedLine(displays: readonly string[]): string {
-  return `Plato will ask before using ${displays.join(', ')} again.`;
+  return `Revoked. Plato asks before using ${displays.join(', ')} again.`;
 }

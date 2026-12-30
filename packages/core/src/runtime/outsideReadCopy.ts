@@ -134,7 +134,7 @@ export function outsidePathCard(
         ? 'Write a file outside the project?'
         : 'Read a file outside the project?',
     lines,
-    why: `Plato is ${toolWords(tool).doing}. The path it was given is not inside the project.`,
+    why: `Plato is ${toolWords(tool).doing}. This path is outside your project.`,
     answers: [
       { choice: 'once', label: 'Allow once', hint: 'Just this one request.' },
       {
@@ -173,7 +173,7 @@ export function outsideReadCard(
     folder,
     title: 'Read a file outside the project?',
     lines,
-    why: `Plato is ${toolWords(tool).doing}. The path it was given is not inside the project.`,
+    why: `Plato is ${toolWords(tool).doing}. This path is outside your project.`,
     once: 'Allow once',
     folderLabel: 'Allow this folder for this session',
     deny: 'Deny',

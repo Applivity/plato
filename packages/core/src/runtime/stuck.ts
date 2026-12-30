@@ -400,8 +400,7 @@ function lastWorked(req: StuckRequest): string {
  * and he was right.
  */
 export function nudgeNote(req: StuckRequest): string {
-  const next =
-    'It has been told to try something different, and if that does not work it will stop and ask you.';
+  const next = 'Plato will try something else, then stop and ask you.';
   if (req.kind === 'repeat') {
     return `Plato is stuck on the same call — ${req.call}, ${times(req.count)} so far. ${next}`;
   }

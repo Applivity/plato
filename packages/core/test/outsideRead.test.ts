@@ -475,6 +475,7 @@ describe('the outside-path card', () => {
     ]);
     expect(card.lines.join(' ')).not.toContain('Plato saves neither');
     expect(card.why).toContain('reading a file');
+    expect(card.why).toContain('This path is outside your project.');
   });
 
   it('names every path when a call carries several', () => {

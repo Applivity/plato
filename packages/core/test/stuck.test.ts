@@ -306,9 +306,9 @@ describe('the wording — and it always leaves the user a way out', () => {
     const note = nudgeNote(repeat);
     expect(note).toContain('running pnpm build');
     expect(note).toContain('5 times so far');
-    expect(note).toContain('stop and ask you');
+    expect(note).toContain('Plato will try something else, then stop and ask you.');
     // and not the passive wording that was rejected
-    expect(note).not.toContain('It has been asked to try something else');
+    expect(note).not.toContain('It has been told to try something different');
   });
 
   it('says what last worked, in human words, so the user can see how far it got', () => {
@@ -346,7 +346,7 @@ describe('the wording — and it always leaves the user a way out', () => {
   it('the record lines say the wait is happening', () => {
     expect(askNote(repeat)).toContain('waiting for you');
     expect(nudgeNote({ kind: 'no-progress', count: 3, lastSuccess: '' })).toContain(
-      'stop and ask you',
+      'Plato will try something else, then stop and ask you.',
     );
   });
 });

@@ -182,9 +182,10 @@ describe('the copy', () => {
 
   it('explains why an unmaskable file was not shown, and how to allow it', () => {
     const t = unmaskableRefusal('release.jks', 'KEY=value');
-    expect(t).toContain('release.jks');
-    expect(t).toContain('cannot mask it');
-    expect(t).not.toContain('protected file.');
+    expect(t).toBe(
+      'Plato did not show release.jks: it is protected and has no KEY=value lines to hide. ' +
+        'To allow it, add release.jks to plato.secrets.allow.',
+    );
     // D49ba: a refusal that does not say how to permit it is a dead end.
     expect(t).toContain('plato.secrets.allow');
   });
@@ -195,11 +196,15 @@ describe('the copy', () => {
     expect(t).toContain('did not write the file');
   });
 
-  it('says value singular for one, values plural for many', () => {
-    expect(unknownPlaceholderRefusal(placeholder('A'))).toContain('no real value for it');
-    expect(unknownPlaceholderRefusal(`${placeholder('A')}, ${placeholder('B')}`)).toContain(
-      'no real values for them',
+  it('says it has no value to fill in, for one name or many', () => {
+    const one = unknownPlaceholderRefusal(placeholder('A'));
+    expect(one).toBe(
+      'Plato did not write the file: it uses «masked:A», and Plato has no value to fill in. ' +
+        'Read the protected file first.',
     );
+    const two = unknownPlaceholderRefusal(`${placeholder('A')}, ${placeholder('B')}`);
+    expect(two).toContain('it uses «masked:A», «masked:B», and Plato has no value to fill in.');
+    expect(two).not.toContain('values');
   });
 });
 

@@ -53,7 +53,7 @@ describe('reading a protected file', () => {
     const vault = createVault();
     const r = await executeTool(root, 'read_file', { path: 'release.jks' }, { vault });
     expect(r.ok).toBe(false);
-    expect(r.output).toContain('cannot mask it');
+    expect(r.output).toContain('it is protected and has no KEY=value lines to hide');
     expect(r.output).not.toContain('not a config file at all');
   });
 
@@ -130,7 +130,7 @@ describe('writing back what was masked', () => {
       { vault },
     );
     expect(w.ok).toBe(false);
-    expect(w.output).toContain('no real value');
+    expect(w.output).toContain('has no value to fill in');
   });
 });
 

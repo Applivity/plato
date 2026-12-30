@@ -13688,3 +13688,20 @@ held for a founder decision.
 - **Verification.** `tsc -b` clean; `memory.test.ts` 18 passed (a new case pins
   the full message and checks the sentence is absent, with no trailing space);
   CLI suite 42 files / 593 passed.
+
+**D49in — core copy audit: robotic and over-explaining strings replaced (not yet released; Core copy; Repairs; 2026-12-30).**
+
+Founder-approved copy audit of 2026-12-30 (`plato-artifacts/copy-audit-20261230.md`), the Core strings only. Item 6 (idle compaction) was skipped for the founder's decision. Seven replacements, exact text:
+
+- **Item 3** — `skills/allowed.ts` `grantRevokedLine`: "Revoked. Plato asks before using <patterns> again."
+- **Item 9** — `runtime/approvalCopy.ts` `approvalAllowedEarlier`: "Allowed for this session." The function keeps its arguments so call sites stay unchanged; the sentence no longer repeats the permission phrase.
+- **Item 10** — `runtime/secretCopy.ts` `unmaskableRefusal`: "Plato did not show <rel>: it is protected and has no KEY=value lines to hide. To allow it, add <rel> to plato.secrets.allow." (the `names` argument is kept, unused).
+- **Item 11** — `runtime/secretCopy.ts` `unknownPlaceholderRefusal`: "Plato did not write the file: it uses <names>, and Plato has no value to fill in. Read the protected file first." (no singular/plural branch any more).
+- **Item 12** — `runtime/undoCopy.ts` `describeCommands`: "This request also ran <list>. Undo does not cover files a command changed; check them if something still looks wrong." (the `(and N more)` tail stays on the list).
+- **Item 15** — `runtime/outsideReadCopy.ts` (`why` in both the current card and the legacy read card): "Plato is <doing>. This path is outside your project." — the tool-doing line stays.
+- **Item 16** — `runtime/stuck.ts` `nudgeNote`: "Plato will try something else, then stop and ask you."
+
+No other core code builds these sentences by string surgery from the old forms. Tests updated to the new text: core `allowed.test.ts`, `approvalCopy.test.ts` (the auto-allowed line is asserted as "Allowed for this session."), `mask.test.ts`, `maskTools.test.ts`, `secretReveal.test.ts`, `undoCopy.test.ts`, `outsideRead.test.ts`, `stuck.test.ts`; plus the cross-package test assertions that pin the core strings — `packages/cli/test/skills.test.ts`, `packages/vscode/test/session-approval.test.mjs`, `packages/vs/test/m3b.test.mjs`.
+
+- **Why.** Copy audit: the strings restated the rule or reason, used passive voice, or named a mechanism.
+- **Verification.** `tsc -b` clean; focused 8 files / 197 passed; full core 68 files / 1,722 passed (1 skipped); CLI `skills.test.ts` 44 passed. Not version-bumped (release round later).

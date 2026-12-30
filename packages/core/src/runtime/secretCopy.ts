@@ -41,11 +41,10 @@ export function maskedFileNotice(count: number): string {
  * why, because "protected file" alone is the kind of dead end D49ba exists to
  * remove.
  */
-export function unmaskableRefusal(rel: string, names: string): string {
+export function unmaskableRefusal(rel: string, _names: string): string {
   return (
-    `Plato did not show ${rel}. It is on the protected list and Plato cannot mask it, ` +
-    `because it holds no "${names}" style lines. Plato shows a protected file only when it can hide the values. ` +
-    `To show this file in full, add "${rel}" to the plato.secrets.allow setting.`
+    `Plato did not show ${rel}: it is protected and has no KEY=value lines to hide. ` +
+    `To allow it, add ${rel} to plato.secrets.allow.`
   );
 }
 
@@ -134,9 +133,8 @@ export function revealCard(rel: string): RevealCard {
  * refusal because the damage is silent.
  */
 export function unknownPlaceholderRefusal(names: string): string {
-  const one = names.split(', ').length === 1;
   return (
-    `Plato did not write the file. Its content names ${names}, and Plato has no real ` +
-    `${one ? 'value' : 'values'} for ${one ? 'it' : 'them'}. Read the protected file first, then write again.`
+    `Plato did not write the file: it uses ${names}, and Plato has no value to fill in. ` +
+    `Read the protected file first.`
   );
 }

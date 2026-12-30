@@ -106,31 +106,19 @@ describe('approvalAllowAll', () => {
 });
 
 describe('approvalAllowedEarlier', () => {
-  it('says the permission was given earlier, in the finished sentence', () => {
-    expect(approvalAllowedEarlier('write_file')).toBe(
-      'You allowed every edit this session, so Plato did not ask.',
-    );
-    expect(approvalAllowedEarlier('apply_diff')).toBe(
-      'You allowed every edit this session, so Plato did not ask.',
-    );
-    expect(approvalAllowedEarlier('shell')).toBe(
-      'You allowed every command this session, so Plato did not ask.',
-    );
+  it('says only that the session approval covers this call', () => {
+    expect(approvalAllowedEarlier('write_file')).toBe('Allowed for this session.');
+    expect(approvalAllowedEarlier('apply_diff')).toBe('Allowed for this session.');
+    expect(approvalAllowedEarlier('shell')).toBe('Allowed for this session.');
     expect(approvalAllowedEarlier('web_fetch', 'example.com')).toBe(
-      'You allowed every request to example.com this session, so Plato did not ask.',
+      'Allowed for this session.',
     );
-    expect(approvalAllowedEarlier('web_fetch')).toBe(
-      'You allowed every fetch this session, so Plato did not ask.',
-    );
-    expect(approvalAllowedEarlier('mcp__thing__do')).toBe(
-      'You allowed every use of this tool this session, so Plato did not ask.',
-    );
-    expect(approvalAllowedEarlier('some_tool')).toBe(
-      'You allowed every request this session, so Plato did not ask.',
-    );
+    expect(approvalAllowedEarlier('web_fetch')).toBe('Allowed for this session.');
+    expect(approvalAllowedEarlier('mcp__thing__do')).toBe('Allowed for this session.');
+    expect(approvalAllowedEarlier('some_tool')).toBe('Allowed for this session.');
   });
 
-  it('uses the same action phrase as approvalAllowAll', () => {
+  it('uses the same short line for every tool and host', () => {
     const cases: [string, string | undefined][] = [
       ['write_file', undefined],
       ['apply_patch', undefined],
@@ -142,12 +130,7 @@ describe('approvalAllowedEarlier', () => {
       ['some_tool', undefined],
     ];
     for (const [tool, host] of cases) {
-      const phrase = approvalAllowAll(tool, host)
-        .replace(/^Allow /, '')
-        .replace(/ this session$/, '');
-      expect(approvalAllowedEarlier(tool, host)).toBe(
-        `You allowed ${phrase} this session, so Plato did not ask.`,
-      );
+      expect(approvalAllowedEarlier(tool, host)).toBe('Allowed for this session.');
     }
   });
 

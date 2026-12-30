@@ -720,7 +720,7 @@ describe("a skill's allowed-tools grant", () => {
           current?.kind === 'skills' &&
           !current.lines.join('\n').includes('(from demo-skill)') &&
           active.getSnapshot().rows.some(
-            (row) => row.text === 'Plato will ask before using Bash(touch:*) again.',
+            (row) => row.text === 'Revoked. Plato asks before using Bash(touch:*) again.',
           )
         );
       },

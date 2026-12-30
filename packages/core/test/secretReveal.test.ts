@@ -98,7 +98,7 @@ describe('a protected text file the masker cannot parse', () => {
     writeFileSync(join(root, 'secrets.json'), BLOB);
     const r = await executeTool(root, 'read_file', { path: 'secrets.json' }, { vault: createVault() });
     expect(r.ok).toBe(false);
-    expect(r.output).toContain('cannot mask it');
+    expect(r.output).toContain('it is protected and has no KEY=value lines to hide');
   });
 });
 
@@ -123,7 +123,7 @@ describe('an opaque protected file is never offered', () => {
     // in front of a user for a file whose whole content is the secret.
     expect(asked).toBe(0);
     expect(r.ok).toBe(false);
-    expect(r.output).toContain('cannot mask it');
+    expect(r.output).toContain('it is protected and has no KEY=value lines to hide');
   });
 });
 

@@ -180,9 +180,9 @@ describe('undoResultText', () => {
     expect(text).toContain('Undone. Plato put back the 3 files it edited.');
     expect(text).toContain('pnpm install');
     expect(text).toContain('./gradlew build');
-    expect(text).toContain('cannot undo those');
+    expect(text).toContain('Undo does not cover files a command changed');
     // The way out, which the rejected draft did not give.
-    expect(text).toContain('where to look');
+    expect(text).toContain('check them if something still looks wrong');
   });
 
   it('counts what ACTUALLY happened, not what was intended', () => {
