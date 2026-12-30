@@ -38,7 +38,24 @@ export interface ToolDeclarationOpts {
    * tool is offered only then; a session with none does not see it.
    */
   skills?: boolean;
+  /**
+   * D49jh: the platform the run is on (`process.platform` by default). The
+   * shell description tells Windows hosts how the command really runs.
+   */
+  platform?: string;
 }
+
+const SHELL_DESCRIPTION =
+  'Run a shell command inside the workspace root. Blocks for up to 120s by default, then the command is killed; pass timeout_ms for a slow command, up to 600000 (10 minutes). For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output.';
+
+/**
+ * D49jd/D49jh (P7): what the model is told on Windows hosts only — the shell
+ * it is really writing for (cmd.exe), how to reach PowerShell from it, where a
+ * program lives when it is not on the PATH, and what an empty output from an
+ * exit-0 command means.
+ */
+export const WINDOWS_SHELL_DESCRIPTION =
+  'On Windows the command runs through cmd.exe (ComSpec): write cmd syntax. To run PowerShell from it, use powershell -NoProfile -Command "..." on one line with single quotes inside, or write the script to a file and run powershell -NoProfile -File <file> instead of nesting quotes on the command line. To find a program that is not on the PATH, try where.exe <name>, Get-Command <name>, Program Files, %LOCALAPPDATA%\\Programs, fnm, nvm, Volta, scoop, choco, and the PATH variables. An empty output with exit code 0 means the command ran and printed nothing; a non-zero exit code is a failure — read the code before you conclude anything from the output.';
 
 /**
  * D49cq: what other Plato sessions are doing on this machine. Read-only and
@@ -152,6 +169,7 @@ function requestModeTool(): CanonicalTool {
 
 /** Declares all M1 tools to the model. */
 export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[] {
+  const platform = opts.platform ?? process.platform;
   return [
     {
       name: 'read_file',
@@ -271,7 +289,9 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     {
       name: 'shell',
       description:
-        'Run a shell command inside the workspace root. Blocks for up to 120s by default, then the command is killed; pass timeout_ms for a slow command, up to 600000 (10 minutes). For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output. On Windows the command runs through cmd.exe (ComSpec). To run PowerShell from it, use powershell -NoProfile -Command "..." on one line, with single quotes inside.',
+        platform === 'win32'
+          ? `${SHELL_DESCRIPTION} ${WINDOWS_SHELL_DESCRIPTION}`
+          : SHELL_DESCRIPTION,
       parameters: {
         type: 'object',
         properties: {

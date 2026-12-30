@@ -1208,13 +1208,24 @@ describe('line-ending aware edits through the tools (D49hw)', () => {
   });
 });
 
-describe('the shell description says how Windows runs the command (D49jd)', () => {
-  it('names cmd.exe (ComSpec) and the one-line PowerShell form', () => {
-    const shell = toolDeclarations().find((d) => d.name === 'shell');
-    expect(shell).toBeDefined();
-    expect(shell!.description).toContain('On Windows the command runs through cmd.exe (ComSpec).');
-    expect(shell!.description).toContain(
-      'To run PowerShell from it, use powershell -NoProfile -Command "..." on one line, with single quotes inside.',
+describe('the shell description says how Windows runs the command (D49jd, D49jh P7)', () => {
+  it('names cmd.exe, both PowerShell forms, the program lookup and the exit-0 meaning on Windows only', () => {
+    const win = toolDeclarations({ platform: 'win32' }).find((d) => d.name === 'shell');
+    expect(win).toBeDefined();
+    expect(win!.description).toContain('On Windows the command runs through cmd.exe (ComSpec): write cmd syntax.');
+    expect(win!.description).toContain(
+      'To run PowerShell from it, use powershell -NoProfile -Command "..." on one line with single quotes inside, or write the script to a file and run powershell -NoProfile -File <file> instead of nesting quotes on the command line.',
     );
+    expect(win!.description).toContain(
+      'To find a program that is not on the PATH, try where.exe <name>, Get-Command <name>, Program Files, %LOCALAPPDATA%\\Programs, fnm, nvm, Volta, scoop, choco, and the PATH variables.',
+    );
+    expect(win!.description).toContain(
+      'An empty output with exit code 0 means the command ran and printed nothing; a non-zero exit code is a failure — read the code before you conclude anything from the output.',
+    );
+    // Other hosts get the plain description: no Windows advice, no tokens spent.
+    const mac = toolDeclarations({ platform: 'darwin' }).find((d) => d.name === 'shell');
+    expect(mac!.description).not.toContain('cmd.exe');
+    expect(mac!.description).not.toContain('where.exe');
+    expect(mac!.description).toContain('Run a shell command inside the workspace root.');
   });
 });

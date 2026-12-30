@@ -87,9 +87,10 @@ import {
   type StuckVerdict,
 } from './stuck.js';
 
-// D45a: the worker system prompt is assembled by `buildWorkerRole` at
-// the top of `runAgentLoop` (override >> PLATO.md default >> AGENTS.md).
-// The baseline-identity text lives in `DEFAULT_PLATO_BODY` (workerRole.ts).
+// D45a/D49jh: the worker system prompt is assembled by `buildWorkerRole` at
+// the top of `runAgentLoop` (core fixed >> override >> bundled default >>
+// user PLATO.md >> AGENTS.md). The identity and evidence baseline live in
+// `CORE_FIXED_PROMPT` (workerRole.ts).
 
 /**
  * D49ep: the label a note arrives under. The worker is told what each label
@@ -1207,11 +1208,13 @@ async function runLoop(
     const v = stuck.observe({ tool, args, result, outcome });
     if (v.kind !== 'ok') judged.push(v);
   };
-  // D45a: build the three-layer worker system prompt (override +
-  // PLATO.md + AGENTS.md) before the loop starts. Project files are always
-  // included when present (D45a-3 removed the opt-out). Loop is async so
-  // the disk reads are awaited here. Philosophers (observer.ts) do NOT
-  // call this — they get a separate SYSTEM string.
+  // D45a/D49jh: build the additive worker system prompt (core fixed +
+  // override + bundled default + user PLATO.md + AGENTS.md + host facts)
+  // before the loop starts. Project files are always included when present
+  // (D45a-3 removed the opt-out); a user PLATO.md adds to the bundled
+  // default and removes nothing (D49jh). Loop is async so the disk reads are
+  // awaited here. Philosophers (observer.ts) do NOT call this — they get a
+  // separate SYSTEM string.
   const workerRole = await buildWorkerRole({
     override: opts.role,
     root: opts.root,
@@ -1265,6 +1268,8 @@ async function runLoop(
       : {}),
     // S-C2: no loadable skill, no tool.
     skills: opts.skills?.hasModelInvocable() === true,
+    // D49jh: the shell description names cmd.exe on Windows hosts only.
+    platform: opts.platform ?? process.platform,
   });
   for (const srv of opts.mcpServers ?? []) {
     for (const t of srv.tools) {
