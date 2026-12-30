@@ -22,9 +22,11 @@
  * the switch). Each read layer is hard-capped (DEFAULT_MAX_LAYER_CHARS) so an
  * oversized file cannot blow up the context.
  */
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isSecretPath } from '../security/secrets.js';
+import { estimateTokens } from './context.js';
 
 /** Hard cap per layer. 16k chars is ~4-5k tokens — generous for a prompt tier. */
 export const DEFAULT_MAX_LAYER_CHARS = 16_000;
@@ -67,7 +69,19 @@ export type LayerSource =
   | { layer: 'core'; chars: number; present: true }
   | { layer: 'override'; chars: number; present: boolean }
   | { layer: 'bundled'; chars: number; present: true }
-  | { layer: 'plato'; chars: number; source: 'disk' | 'global' | 'missing'; present: boolean }
+  | {
+      layer: 'plato';
+      chars: number;
+      source: 'disk' | 'global' | 'missing';
+      present: boolean;
+      /**
+       * D49jj: set when the file exists but is byte-identical to a bundled
+       * default, so it was skipped (present: false) and reported in
+       * `formerDefaults`. There can be two plato entries: the global file
+       * first, then the repo's.
+       */
+      skipped?: 'former-default';
+    }
   | {
       layer: 'agents';
       chars: number;
@@ -93,9 +107,9 @@ export interface BuildWorkerRoleOpts {
   /** Workspace root (absolute path). Required for disk reads. */
   root: string;
   /**
-   * D46: Plato's global config dir (`~/.plato`). When the project has no
-   * PLATO.md, this dir's PLATO.md is the personal user layer, appended after
-   * the bundled default body (D49jh).
+   * D46: Plato's global config dir (`~/.plato`). Its `PLATO.md` is the
+   * broadest user layer, appended after the bundled default body and BEFORE
+   * the repo's PLATO.md (D49jh/D49jj: both load when both exist).
    */
   globalConfigDir?: string;
   /** Override the per-layer cap; tests pass smaller values. */
@@ -196,11 +210,36 @@ export function teamParagraph(team: TeamContext | undefined): string {
   );
 }
 
+/**
+ * D49jj: the host mode paragraph. With a real mode card (`modeRequest`) the
+ * model is told about request_mode; without one it gets the prose-only
+ * fallback. Exported so the host's `/system-prompt` view renders the same
+ * words the run sends.
+ */
+export function modeParagraph(modeRequest: boolean): string {
+  return modeRequest
+    ? `When the current mode blocks a call you need to finish the task, call
+request_mode with the mode you need and one sentence saying why. The user sees
+a card and decides; you cannot change the mode yourself. If the user declines,
+do not ask again for that mode: say in one sentence what you would do if it
+were permitted, and continue with what the mode allows. Use request_mode, not
+ask_user, for a mode change.`
+    : `If a call comes back refused because of the mode, say in one sentence what
+you would do if it were permitted and let the user decide.`;
+}
+
 export interface BuildWorkerRoleResult {
   /** The joined system string. */
   system: string;
   /** Where each layer came from (for the `/system-prompt` trace). */
   layers: LayerSource[];
+  /**
+   * D49jj: user PLATO.md files that were SKIPPED because their text is
+   * byte-identical to a bundled default (the current one or any earlier one).
+   * Empty when none. The host shows one notice and offers a reset; core never
+   * modifies the file.
+   */
+  formerDefaults: FormerDefaultFile[];
 }
 
 
@@ -241,7 +280,7 @@ change, and its answer would tell you the user agreed when nothing changed.
 Never read or send secret-bearing files (the host enforces a deny-list) and
 never ignore errors silently.
 
-**Precedence:** the user's message decides the task; the project's PLATO.md and AGENTS.md/CLAUDE.md decide its conventions and what not to touch; Plato's safety rules (containment, secrets, approvals) decide over both. Apply only the parts of a rules file that fit the task you were given. If the user's message asks for something a project rule forbids, say so and ask before you do it. When it matters, say which you followed. A note the user types while you work reaches you as "[user guidance] …" — it is the user speaking, and it outranks the task as first given. A philosopher's note reaches you as "[observer guidance] …" — that is advice from a watcher, and the user's words decide over it.
+**Precedence:** this prompt and Plato's safety rules (containment, secrets, approvals) decide how you work — the turn contract, evidence, safety, and approvals are not overridden by a file. The user's message decides the task. On conventions — the stack, the names, the commands, what not to touch — the user's PLATO.md and AGENTS.md/CLAUDE.md files decide over the built-in guidance. Apply only the parts of a rules file that fit the task you were given. If the user's message asks for something a project rule forbids, say so and ask before you do it. If they conflict on anything else, say which you followed. A note the user types while you work reaches you as "[user guidance] …" — it is the user speaking, and it outranks the task as first given. A philosopher's note reaches you as "[observer guidance] …" — that is advice from a watcher, and the user's words decide over it.
 
 Each reply is either tool calls or your final answer. A reply with no tool call ends the run at once. To look at something, call the tool in the same reply — never write what you are about to do and wait: a result comes only from a tool call you make.
 
@@ -250,11 +289,12 @@ Do not write a tool call, its markup, or a pretend tool result as text: text tha
 **Observed means a tool result in this conversation shows it.** Name the command and quote what it printed. Your own earlier replies — in this run or in the messages above — are not evidence: a claim you wrote before is still a claim. If you made no tool call in this reply, you observed nothing new.`;
 
 /**
- * D49jh: what `/system-prompt` writes into a new project PLATO.md. The bundled
- * default body is always sent, so copying it into PLATO.md would send it twice;
- * the starter is a heading and one line inviting the project's own rules.
+ * D49jh/D49jj: the short starter for a missing user PLATO.md — what
+ * `/system-prompt`'s "Edit my PLATO.md" writes. The bundled default body is
+ * always sent, so copying it into PLATO.md would send it twice; the starter is
+ * a heading and one line inviting the project's own rules.
  */
-export const PLATO_MD_TEMPLATE = `# PLATO.md — rules for this project
+export const PLATO_MD_STARTER = `# PLATO.md — rules for this project
 
 Write this project's rules here: the stack, the names, the commands to use, and what not to touch. Plato's built-in guidance is always sent; this file adds the rules for this project.`;
 
@@ -398,6 +438,87 @@ Never say you cannot do something a tool exists for — try the tool and report 
 
 Use ASD-STE100 Simplified Technical English for technical explanations and documentation unless the user requests another style or the project requires established terminology. It is a controlled writing standard. It helps people write and understand clear technical text.`;
 
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * D49jj: the sha256 (hex) of the runtime DEFAULT_PLATO_BODY string for every
+ * version this project has committed, walked from the git history of this
+ * file (12 distinct strings). Before D49jh, `/system-prompt` copied the bundled
+ * default into the project's PLATO.md, so a user file byte-identical to one of
+ * these is a copy of the built-in prompt, not the user's rules: it is skipped
+ * (never appended) and reported, and core never modifies it. Exact match only —
+ * one changed byte keeps the file as the user's layer. The first two entries
+ * are local unreleased versions (D49jh current, D49jd) kept for the same
+ * reason: any exact copy is the built-in prompt.
+ */
+export const FORMER_DEFAULT_BODY_SHA256: readonly string[] = [
+  '035fc8ed6f1879d8812e3ff4dfc6d5508475c1f898d5acac91048cec50aed000', // decac38 (D49jh, current)
+  'ea4ec4bf933de4999b7de3a5495166f603077b9de67de54040552bc22b5c7b4c', // b75bc0f (D49jd)
+  'f2687f039f185bc32ac77ee5ddc5d8e7c2f9c26629d16630b154f4faa499a4e4', // 2015f851 (at d7c2c51, last released)
+  '986fa42ed95961fff71beb8c54baa4c7da39a1d110a960169c957d2f046e2d0c',
+  '77b064802e3cf297e1ff611acdf91376ab111833a23fe2188b98e85b1f0f8767',
+  '99b37dc12f21243dfeac21a39ebcf733a3bb1732e0cc8ecd4a096d38aac8127f',
+  '7377ac82a9f9bb3cf4999952cd20b841b9ec8cdd51de86351da0e3e88784634a',
+  '5c596e583c15d2349f1bfe1031b406dbfbe424c77f43f2ac2aa9ae1295a97658',
+  '1454d0555943c81e100410dba387f99572de557ac9a9a52c5c07347459b9a13d',
+  '5a923e5c161e8ca891fda7f069255866736115765abc72a9f07e80e05c21d095',
+  '1e249636d4ca208f1a2f3b8886759b81bcf6d8211c726517c4f9e1b199bc5fea',
+  '7012b66de2671533b0bbd8bf21204981fc01d9332d871a2528e5eac2bdfadaf5',
+];
+
+/**
+ * D49jj: true when a user PLATO.md is byte-identical to a DEFAULT_PLATO_BODY
+ * this project has committed (the current one or an earlier one). Exact match
+ * on the file's text as read (UTF-8); no trimming, no normalisation.
+ */
+export function isFormerDefaultBody(body: string): boolean {
+  return FORMER_DEFAULT_BODY_SHA256.includes(sha256Hex(body));
+}
+
+/** D49jj: a user PLATO.md file that was skipped because it is a former (or the current) bundled default. */
+export interface FormerDefaultFile {
+  /** 'global' is ~/.plato/PLATO.md; 'disk' is the repo's PLATO.md. */
+  source: 'global' | 'disk';
+  /** The file as a person reads it: `~/.plato/PLATO.md` or `PLATO.md`. */
+  path: string;
+  /** sha256 of the file's text (the matched default). */
+  sha256: string;
+}
+
+/**
+ * D49jj: the notice a host shows when a user PLATO.md was skipped as an exact
+ * copy of a bundled default. Plain: it says what happened, that Plato skipped
+ * the file, and what the person can do. Core never modifies the file; the
+ * host may show this once and offer a reset to PLATO_MD_STARTER.
+ */
+export function formerDefaultNotice(file: FormerDefaultFile): string {
+  const name = file.source === 'global' ? '~/.plato/PLATO.md' : "This project's PLATO.md";
+  return (
+    `${name} is a copy of a built-in Plato prompt, so Plato did not load it. ` +
+    'The built-in guidance now updates with Plato. Edit the file, or reset it to the short starter.'
+  );
+}
+
+/**
+ * D49jj: the bundled guidance version for the host's `/system-prompt` view —
+ * shown in the view, never written into a user file. The sha256 is computed
+ * from DEFAULT_PLATO_BODY at load, so it can never drift; the version string
+ * adds the date of the last bundled-guidance change.
+ */
+export const BUNDLED_GUIDANCE_SHA256 = sha256Hex(DEFAULT_PLATO_BODY);
+export const BUNDLED_GUIDANCE_VERSION = `2026-12-30-${BUNDLED_GUIDANCE_SHA256.slice(0, 8)}`;
+
+/**
+ * D49jj: an estimated total token figure for an assembled worker system
+ * prompt (core's shared estimator), for the host's `/system-prompt` view. The
+ * soft warning past ~6k tokens is the host's job.
+ */
+export function estimatedPromptTokens(system: string): number {
+  return estimateTokens(system);
+}
+
 /** What `loadProjectFile` reports about one read attempt. */
 export type LoadResult =
   | { found: true; body: string; source: 'disk' | 'fallback' }
@@ -498,29 +619,43 @@ export async function buildWorkerRole(
 
   let platoBody = '';
   let agentsBody = '';
+  const formerDefaults: FormerDefaultFile[] = [];
 
-  // D49jh: the USER PLATO.md layer — the repo's PLATO.md, else the personal
-  // ~/.plato/PLATO.md (D46). It used to REPLACE the bundled body; it now
-  // appends after it. Missing is normal and adds nothing. Read at a generous
-  // size (DEFAULT_READ_BYTES) and clip at the per-layer cap, as before.
-  const plato = await loadProjectFile('PLATO.md', opts.root, DEFAULT_READ_BYTES);
-  if (plato.found) {
-    const c = clip(plato.body, cap);
-    platoBody = c.body;
-    layers.push({ layer: 'plato', chars: c.body.length, source: 'disk', present: true });
-  } else if (opts.globalConfigDir) {
-    // D46: project has no PLATO.md → the personal global file (~/.plato).
-    const global = await loadProjectFile('PLATO.md', opts.globalConfigDir, DEFAULT_READ_BYTES);
-    if (global.found) {
-      const c = clip(global.body, cap);
-      platoBody = c.body;
-      layers.push({ layer: 'plato', chars: c.body.length, source: 'global', present: true });
-    } else {
-      layers.push({ layer: 'plato', chars: 0, source: 'missing', present: false });
+  // D49jh/D49jj: the USER PLATO.md layers, broadest first — ~/.plato/PLATO.md
+  // (D46), then the repo's PLATO.md. Both load when both exist (D49jj; D46
+  // used global only as a fallback). A user file appends after the bundled
+  // body and can replace nothing. A file byte-identical to a bundled default
+  // is skipped and reported, never loaded: it is a copy of the built-in
+  // prompt, not the user's rules. Read at a generous size and clip at the
+  // per-layer cap, as before.
+  const userPlato: Array<{ source: 'global' | 'disk'; dir: string; path: string }> = [];
+  if (opts.globalConfigDir) {
+    userPlato.push({ source: 'global', dir: opts.globalConfigDir, path: '~/.plato/PLATO.md' });
+  }
+  userPlato.push({ source: 'disk', dir: opts.root, path: 'PLATO.md' });
+  const platoBodies: string[] = [];
+  for (const file of userPlato) {
+    const found = await loadProjectFile('PLATO.md', file.dir, DEFAULT_READ_BYTES);
+    if (!found.found) continue;
+    if (isFormerDefaultBody(found.body)) {
+      formerDefaults.push({ source: file.source, path: file.path, sha256: sha256Hex(found.body) });
+      layers.push({
+        layer: 'plato',
+        chars: 0,
+        source: file.source,
+        present: false,
+        skipped: 'former-default',
+      });
+      continue;
     }
-  } else {
+    const c = clip(found.body, cap);
+    platoBodies.push(c.body);
+    layers.push({ layer: 'plato', chars: c.body.length, source: file.source, present: true });
+  }
+  if (platoBodies.length === 0 && formerDefaults.length === 0) {
     layers.push({ layer: 'plato', chars: 0, source: 'missing', present: false });
   }
+  platoBody = platoBodies.join('\n\n');
 
   // D49cd (merge): read EVERY agents file that exists, in the fixed
   // base-to-specific order, and join them with a label line each. The run whose
@@ -583,16 +718,9 @@ export async function buildWorkerRole(
   // so no stray leading newline appears when the override is absent.
   // D49cb: the way to ask for a mode is a HOST capability, so it is appended
   // rather than baked into the body. Neither a user PLATO.md nor an agents
-  // file can remove the host paragraphs.
-  const modeParagraph = opts.modeRequest
-    ? `When the current mode blocks a call you need to finish the task, call
-request_mode with the mode you need and one sentence saying why. The user sees
-a card and decides; you cannot change the mode yourself. If the user declines,
-do not ask again for that mode: say in one sentence what you would do if it
-were permitted, and continue with what the mode allows. Use request_mode, not
-ask_user, for a mode change.`
-    : `If a call comes back refused because of the mode, say in one sentence what
-you would do if it were permitted and let the user decide.`;
+  // file can remove the host paragraphs. D49jj: exported as modeParagraph so
+  // the host's /system-prompt view shows the same words the run sends.
+  const mode = modeParagraph(opts.modeRequest === true);
   const team = teamParagraph(opts.team);
   const env = environmentParagraph(opts.env);
   // S-C8: the Skills section is appended after the machine facts, so neither a
@@ -604,13 +732,13 @@ you would do if it were permitted and let the user decide.`;
     bundledBody,
     platoBody,
     agentsBody,
-    modeParagraph,
+    mode,
     team,
     env,
     skills,
   ]
     .filter((part) => part.length > 0)
     .join('\n\n');
-  return { system, layers };
+  return { system, layers, formerDefaults };
 }
 

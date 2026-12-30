@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentLoop, resolveRecommended } from '../src/runtime/loop.js';
@@ -4273,5 +4273,49 @@ describe('a dead-answer reply is nudged once, then ends the run as stuck (D49jc)
     expect(r.reason).toBe('stuck');
     expect(reviews).toBe(0);
     expect(stops).toEqual([]);
+  });
+});
+
+/**
+ * D49jj (2026-12-30): a user PLATO.md that is byte-identical to a bundled
+ * default is skipped, not loaded, and the loop tells the host once on the bus
+ * so it can show a notice and offer a reset.
+ */
+describe('a user PLATO.md that is a copy of a built-in prompt is skipped and reported (D49jj)', () => {
+  it('emits one notice naming the file; the bundled default is sent once', async () => {
+    const { CORE_FIXED_PROMPT, DEFAULT_PLATO_BODY, formerDefaultNotice } = await import(
+      '../src/runtime/workerRole.js'
+    );
+    const root = mkdtempSync(join(tmpdir(), 'plato-d49jj-'));
+    try {
+      writeFileSync(join(root, 'PLATO.md'), DEFAULT_PLATO_BODY, 'utf8');
+      const bus = new AgentBus();
+      const notices: string[] = [];
+      const systems: string[] = [];
+      bus.on((e) => {
+        if (e.type === 'notice') notices.push(e.text);
+      });
+      const p: ChatProvider = {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          systems.push(req.system);
+          return {
+            content: [{ type: 'text', text: 'Done.' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const r = await runAgentLoop({ ...BASE, root, provider: p, bus });
+      expect(r.reason).toBe('complete');
+      expect(notices).toContain(
+        formerDefaultNotice({ source: 'disk', path: 'PLATO.md', sha256: '' }),
+      );
+      expect(notices.filter((n) => n.includes('copy of a built-in Plato prompt')).length).toBe(1);
+      expect(systems[0]).toContain(CORE_FIXED_PROMPT);
+      expect(systems[0]!.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

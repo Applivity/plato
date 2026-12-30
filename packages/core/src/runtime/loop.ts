@@ -75,7 +75,12 @@ import {
   rawOverflowNotice,
   type RawOverflow,
 } from './memory.js';
-import { buildWorkerRole, type TeamContext, type WorkerEnv } from './workerRole.js';
+import {
+  buildWorkerRole,
+  formerDefaultNotice,
+  type TeamContext,
+  type WorkerEnv,
+} from './workerRole.js';
 import type { SkillRuntime } from '../skills/tool.js';
 import {
   askNote,
@@ -1226,6 +1231,12 @@ async function runLoop(
     ...(opts.env === undefined ? {} : { env: opts.env }),
     ...(opts.skills === undefined ? {} : { skillsSection: opts.skills.listingSection() }),
   });
+  // D49jj: a user PLATO.md that is byte-identical to a built-in prompt was
+  // skipped, not loaded. The host hears it once on the run's bus so it can
+  // show one notice and offer a reset; core never modifies the file.
+  for (const file of workerRole.formerDefaults) {
+    bus.emit({ type: 'notice', runId, text: formerDefaultNotice(file) });
+  }
   // D37: the system string is mutable across a run because compaction
   // prepends a conversation summary to it. Each turn's `completeTurn`
   // call reads the latest value. The base system stays separate so the fixed
