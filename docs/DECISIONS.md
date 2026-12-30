@@ -14005,3 +14005,33 @@ Founder review of the preview window, item 4.
   suite `secrets` PASS (theme colours, placeholder, equal heights, narrow
   width, picker message); full VS Code suite 75 passed (see the round report).
 
+
+**D49iv — a file link reveals an open copy and never splits beside the chat (not yet released; VS Code; Repairs; 2026-12-30).**
+
+Founder report from the preview window: clicking a file link for a file
+already open in a VS Code editor opened the same file again in a split beside
+the chat tab.
+
+- **Cause.** `openLocalPath` ran `vscode.open` with no viewColumn. VS Code then
+  chose the chat's own group (or split beside the webview) and did not look
+  for the file in another group.
+- **Fix.** When `vscode.window.tabGroups.all` is present (VS Code), the host
+  reads the visible groups. (a) If a tab in any group already holds the file
+  (same path, case-insensitive outside Linux), `vscode.open` is called with
+  that group's viewColumn and `preserveFocus: false`, which reveals the
+  existing tab and focuses its group — one editor, no second copy. (b) If the
+  file is not open, the target is the active group when it holds no Plato chat
+  tab, else the first group without the chat, else the active (chat) group
+  itself. The column is always named, so the file lands in a regular editor
+  group or as a sibling tab, never as a split beside the chat. Hosts without
+  the tab-group API (the Visual Studio shim exposes only `activeTabGroup`)
+  keep the plain `vscode.open` call.
+- Files: `packages/vscode/src/extension.ts`,
+  `packages/vscode/test/file-link-focus.test.mjs`,
+  `packages/vscode/test/tabs-shim.ts`, `packages/vscode/test/host-harness.mjs`
+  (`startTabsHost`).
+- **Why.** Founder review of the preview window (2026-12-30).
+- **Verification.** `file-link-focus.test.mjs` 8 checks (open copy in another
+  group; not-open file goes to the regular group while the chat group is
+  active; active regular group preferred; only the chat group → explicit
+  column; open copy in the chat's own group; no tab-group API → plain call).

@@ -5124,7 +5124,81 @@ class ChatHost {
       why(readErrorReason(e));
       return;
     }
-    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs));
+    const uri = vscode.Uri.file(abs);
+    // D49iv: a file link must reveal a copy that is already open (any visible
+    // group) and must never open a second copy or a split beside the chat.
+    // The plain vscode.open call picked the chat's own group (or split beside
+    // it) and ignored an existing tab elsewhere. Hosts without the tab-group
+    // API (the Visual Studio shim) keep the plain call.
+    const groups = (
+      vscode.window as unknown as {
+        tabGroups?: {
+          all?: Array<{
+            viewColumn: number;
+            isActive?: boolean;
+            tabs?: Array<{ input?: { uri?: vscode.Uri; viewType?: string } }>;
+          }>;
+        };
+      }
+    ).tabGroups?.all;
+    if (Array.isArray(groups) && groups.length > 0) {
+      const norm = (s: string): string => s.replace(/\\/g, '/').replace(/\/+$/, '');
+      const want = norm(abs);
+      const samePath = (p: string): boolean => {
+        const got = norm(p);
+        return process.platform === 'linux'
+          ? got === want
+          : got.toLowerCase() === want.toLowerCase();
+      };
+      let openIn: number | null = null;
+      let normalActive: number | null = null;
+      let normalFirst: number | null = null;
+      let activeAny: number | null = null;
+      let firstAny: number | null = null;
+      for (const g of groups) {
+        const tabs = Array.isArray(g.tabs) ? g.tabs : [];
+        const isChat = tabs.some(
+          (t) => t.input !== undefined && t.input.viewType === 'platoChat',
+        );
+        if (firstAny === null) firstAny = g.viewColumn;
+        if (g.isActive === true) activeAny = g.viewColumn;
+        if (!isChat) {
+          if (normalFirst === null) normalFirst = g.viewColumn;
+          if (g.isActive === true && normalActive === null) {
+            normalActive = g.viewColumn;
+          }
+        }
+        for (const t of tabs) {
+          const u = t.input?.uri;
+          if (
+            openIn === null &&
+            u !== undefined &&
+            typeof u.fsPath === 'string' &&
+            samePath(u.fsPath)
+          ) {
+            openIn = g.viewColumn;
+          }
+        }
+      }
+      const column =
+        openIn ??
+        normalActive ??
+        normalFirst ??
+        activeAny ??
+        firstAny;
+      if (column !== null) {
+        try {
+          await vscode.commands.executeCommand('vscode.open', uri, {
+            viewColumn: column,
+            preserveFocus: false,
+          });
+          return;
+        } catch {
+          // fall through to the plain call
+        }
+      }
+    }
+    await vscode.commands.executeCommand('vscode.open', uri);
   }
 
   /**

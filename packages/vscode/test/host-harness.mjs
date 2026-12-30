@@ -548,6 +548,60 @@ export async function startPickerHost() {
   return host;
 }
 
+/* ------------------------------------- the tab-group shim (D49iv file links) */
+
+const TABS_SHIM = join(HERE, 'tabs-shim.ts');
+export const TABS_STATE = mkdtempSync(join(tmpdir(), 'plato-tabs-state-'));
+let tabsStart;
+
+async function tabsHostStarter() {
+  if (tabsStart === undefined) {
+    assert.ok(existsSync(TABS_SHIM), `${TABS_SHIM} is missing`);
+    const tabsBundle = join(BUILD, 'host-tabs.cjs');
+    await esbuild.build({
+      entryPoints: [HOST_ENTRY],
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'cjs',
+      outfile: tabsBundle,
+      logLevel: 'silent',
+      define: { 'import.meta.url': '"file:///"' },
+      plugins: [
+        {
+          name: 'vscode-tabs-shim',
+          setup(build_) {
+            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: TABS_SHIM }));
+          },
+        },
+      ],
+    });
+    tabsStart = createRequire(import.meta.url)(tabsBundle).start;
+  }
+  return tabsStart;
+}
+
+/**
+ * D49iv: the host with tab groups a test controls. Seed
+ * `globalThis.__tabs = { all: [...] }` with the visible groups and
+ * `globalThis.__opens = []` to record each `vscode.open` call.
+ */
+export async function startTabsHost() {
+  const startTabs = await tabsHostStarter();
+  const from = posts.length;
+  const host = startTabs({
+    root: ROOT,
+    stateDir: TABS_STATE,
+    settings,
+    secrets: { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /** Every event written to this project's run record(s) so far. */
 export function readRunEvents() {
   if (!existsSync(RUNS_DIR)) return [];
