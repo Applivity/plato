@@ -4,12 +4,13 @@
  *
  * Proves, through the compiled host and the Visual Studio shim:
  *   - "Allow every edit this session" answers the card and covers later edits
- *     with NO per-file notice and no further card;
+ *     with no notice and no further card (D49io: the acknowledgement notice is
+ *     gone too — the card already says it);
  *   - the second call carries `approvalNote` (core's sentence) live and on the
  *     persisted `k:'tool'` row that a reload replays;
  *   - a later run stays silent and still labels its auto-approved call;
- *   - an individual "Allow this file" still remembers the file and posts the
- *     per-file sentence exactly as before;
+ *   - an individual "Allow this file" still remembers the file, with no
+ *     per-file notice now (D49io);
  *   - the old repeated notice ("Plato did not ask — you already allowed this
  *     for the session.") is never sent.
  */
@@ -48,8 +49,8 @@ try {
     .map((m) => m.text);
   assert.equal(
     notices.filter((t) => t === ACK).length,
-    1,
-    'the approve-all answer is acknowledged once',
+    0,
+    'D49io: the approve-all answer posts no acknowledgement notice — the card already says it',
   );
   assert.equal(
     notices.some((t) => /Plato will not ask again before editing/.test(t)),
@@ -133,14 +134,15 @@ try {
   host.receive({ type: 'approve', value: 'yes' });
   await waitPost((m) => m.type === 'done', 'the solo run', mark);
   await settle();
-  assert.ok(
+  assert.equal(
     posts.some(
       (m, i) =>
         i >= mark &&
         m.type === 'notice' &&
-        m.text === 'Plato will not ask again before editing solo.txt.',
+        /will not ask again before editing/.test(String(m.text ?? '')),
     ),
-    'an individually approved edit still posts its per-file sentence once',
+    false,
+    'D49io: an individually approved edit posts no per-file notice',
   );
   assert.equal(
     ended('write_file', 'solo.txt', mark)?.approvalNote,

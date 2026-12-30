@@ -13705,3 +13705,56 @@ No other core code builds these sentences by string surgery from the old forms. 
 
 - **Why.** Copy audit: the strings restated the rule or reason, used passive voice, or named a mechanism.
 - **Verification.** `tsc -b` clean; focused 8 files / 197 passed; full core 68 files / 1,722 passed (1 skipped); CLI `skills.test.ts` 44 passed. Not version-bumped (release round later).
+
+**D49io — copy audit: the VS Code settings, page and host strings (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+The founder approved the copy audit (`plato-artifacts/copy-audit-20261230.md`).
+This commit carries its VS Code and shared-webview items; the core strings
+(D49in), the terminal Memory question (D49ip) and the Visual Studio stopped-agent
+notice (D49iq) are other lanes' commits.
+
+- **Dropped notices (1, 2).** The per-file notice after an "Allow this file"
+  yes and the acknowledgement after "Allow every edit this session" are gone:
+  the allowed card already says what the answer means, and the call is named on
+  the row below. Nothing else depended on them; `edit`-mode memory and the
+  session approval themselves are unchanged.
+- **Settings descriptions (4, 5, 6, 7, 8).** `plato.connections` now reads
+  "Providers for Plato: a name, type, base URL, and model list." with the
+  example kept; `plato.compaction.threshold` and `plato.chat.hideBeforeSummary`
+  take the approved sentences; `plato.secrets.protect` and
+  `plato.secrets.allow` lose the `D49bb:` prefix and the protect description
+  ends "Values in these files are hidden from the model."
+  `plato.compaction.idle` was held at first and un-held when the founder decided
+  the feature stays (off by default): "Summarise the chat after an hour with no
+  activity, once it holds at least 200,000 tokens." package.json now carries no
+  decision numbers.
+- **Page strings (13, 14, 17).** The Memory switch question drops "Your code
+  and changes are not affected."; the onboarding card says "Keys are stored in
+  secure storage." (no editor name — the old text named VS Code in Visual
+  Studio); the Orchestration explanation is "Which team works on your tasks.
+  Applies from the next run."
+- **Host string (18).** The Add to Chat refusal for a protected file is "Plato
+  cannot add this file. It is a protected file."
+
+One deviation from the brief's literal wording: the closing sentence "Values
+in these files are hidden from the model." was applied to `plato.secrets.protect`
+only, not to `plato.secrets.allow` — the allow list takes files OFF protection
+(they are shown in full), so the sentence would be false there; `allow` only
+lost the rule-number prefix. Files: `packages/vscode/package.json`,
+`packages/vscode/src/extension.ts`, `packages/vscode/src/webview.ts`,
+`packages/vscode/test/approval-label.test.mjs`,
+`packages/vscode/test/session-approval.test.mjs`,
+`packages/vscode/test/memory-webview.test.mjs`, `test/copy-audit.test.mjs`.
+
+- **Why.** Founder-approved copy audit, 2026-12-30.
+- **Not changed, named for the record.** Other `secret deny-list` phrases remain
+  inside attach rejection/hover reasons (`extension.ts`: attach result error,
+  `loadPdfFile` reason, `sendAttachInfo` missing reason) — not in the audit.
+  The Visual Studio tests that assert the old strings (`packages/vs/test/m3b.test.mjs`,
+  `selection-add-shim.test.mjs`) and the VS host bundle are the VS lane's to
+  update and rebuild.
+- **Verification.** `copy-audit.test.mjs` (27 checks: the six descriptions
+  verbatim, no decision number in any of them, new page/host strings present,
+  old ones absent); `approval-label.test.mjs` and `session-approval.test.mjs`
+  now assert the dropped notices are absent; `memory-webview.test.mjs` pins the
+  shortened confirmation. `tsc -b` and esbuild clean; VS Code suite 72 passed.

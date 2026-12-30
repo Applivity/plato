@@ -2205,7 +2205,7 @@ export function chatHtml(
 <div id="memoryConfirm" class="mem-modal" hidden>
   <div class="mem-dialog" role="alertdialog" aria-modal="true"
        aria-labelledby="memoryConfirmText">
-    <p id="memoryConfirmText">Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only. Your code and changes are not affected.</p>
+    <p id="memoryConfirmText">Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only.</p>
     <div class="mem-actions">
       <button type="button" id="memoryCancel" class="btn btn-secondary">Cancel</button>
       <button type="button" id="memorySwitch" class="btn btn-primary">Switch to short notes</button>
@@ -4214,7 +4214,7 @@ export function chatHtml(
       oc.appendChild(el('div', 'onboard-title',
         '✦  Connect your first provider'));
       oc.appendChild(el('p', 'onboard-body',
-        'Plato has nothing configured yet. Pick a preset below or enter a custom endpoint, then set your API key. Keys stay in VS Code secure storage and never touch the repo.'));
+        'Plato has nothing configured yet. Pick a preset below or enter a custom endpoint, then set your API key. Keys are stored in secure storage.'));
       sec1Body.appendChild(oc);
     }
 
@@ -4667,7 +4667,7 @@ export function chatHtml(
     // The header bar already names the section, so the in-body title is gone;
     // only the explanation stays.
     secOBody.appendChild(el('p', 'shelp',
-      'How Plato is staffed. Applies from the next run. The mode decides - a stray ACADEMY.yaml never takes over a run.'));
+      'Which team works on your tasks. Applies from the next run.'));
     // D47i: no nested .sblock — the section body IS the container now, so all
     // three sections share one nesting depth instead of two different ones.
     const oblock = secOBody;

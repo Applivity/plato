@@ -1082,7 +1082,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       const abs = doc.uri.fsPath;
       if (isSecretPath(abs)) {
         void vscode.window.showWarningMessage(
-          'That file is on the secret deny-list, so it cannot be added.',
+          'Plato cannot add this file. It is a protected file.',
         );
         return;
       }
@@ -2728,10 +2728,9 @@ class ChatHost {
               t: Date.now(),
             });
           }
-          // D49ba: the key is internal ("web_fetch:example.com") and "approved"
-          // had no actor. The notice's real job is to answer "why was there no
-          // card?" — and the call it is about is named on the row right below it.
-          this.send('notice', 'Plato will not ask about this again this session.');
+          // D49io: no acknowledgement notice follows the click — the card
+          // already says "allowed for the rest of this session", and the call
+          // it was about is named on the row right below it.
           return;
         }
         if (m.type === 'newChat') {
@@ -11894,8 +11893,8 @@ class ChatHost {
     // 2026-12-18: an approve-all for this session already covers the call.
     // promptCard answers it without a card and records the session approval;
     // without this check the edit-mode branch below would also remember the
-    // path and post "Plato will not ask again before editing …" for every new
-    // file, even though the user already chose every edit for the session.
+    // path for every new file, even though the user already chose every edit
+    // for the session.
     if (this.sessionApprovals.has(this.approvalKey(req))) {
       return this.promptCard(req);
     }
@@ -11938,12 +11937,8 @@ class ChatHost {
         for (const p of paths) {
           this.sessionWrites.add(p);
         }
-        if (paths.length > 0) {
-          // D49ba: passive, no actor, and "future edits" never said that Plato
-          // stops asking. The path list stays, because it is the one part the
-          // user needs.
-          this.send('notice', `Plato will not ask again before editing ${paths.join(', ')}.`);
-        }
+        // D49io: no notice follows the yes — the allowed card already says what
+        // the answer means, and the paths are named on it.
       }
       return ok;
     }

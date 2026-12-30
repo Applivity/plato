@@ -31,7 +31,7 @@ const ABOUT_TIP = 'Plato reads files and runs commands to help you. Plato Memory
 const SHORT_TIP = `${SHORT_SUMMARY}\n\nGood: ${SHORT_GOOD_TIP}\n\nKeep in mind: ${SHORT_KEEP_TIP}`;
 const FULL_TIP = `${FULL_SUMMARY}\n\nGood: ${FULL_GOOD_TIP}\n\nKeep in mind: ${FULL_KEEP_TIP}`;
 const FOOTER = 'This choice applies to new chats. You can change this in any chat.';
-const CONFIRM = 'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only. Your code and changes are not affected.';
+const CONFIRM = 'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only.';
 
 const prop = pkg.contributes.configuration.properties['plato.memory.mode'];
 assert.ok(prop, 'plato.memory.mode is contributed');
@@ -75,6 +75,9 @@ for (const s of [
 }
 assert.ok(!page.includes('ctxb-mem-short-info') && !page.includes('ctxb-mem-full-info'),
   'the switch options carry no separate info buttons');
+// D49io: the reassurance sentence after the question is gone.
+assert.equal(page.includes('Your code and changes are not affected.'), false,
+  'the confirmation no longer carries the reassurance tail');
 for (const tip of [ABOUT_TIP, SHORT_TIP, FULL_TIP]) {
   for (const line of tip.split('\n').filter((x) => x.length > 0)) {
     assert.ok(page.includes(line), `webview source carries the tooltip line ${JSON.stringify(line)}`);

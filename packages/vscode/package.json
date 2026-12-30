@@ -108,7 +108,7 @@
         "plato.connections": {
           "type": "array",
           "default": [],
-          "description": "Named OpenAI-compatible/Anthropic connections (D26a, D43: nothing is pre-seeded). Example: [{\"id\":\"litellm\",\"kind\":\"openai\",\"baseUrl\":\"http://localhost:4000/v1\",\"models\":[\"gpt-4o\"]}]",
+          "description": "Providers for Plato: a name, type, base URL, and model list. Example: [{\"id\":\"litellm\",\"kind\":\"openai\",\"baseUrl\":\"http://localhost:4000/v1\",\"models\":[\"gpt-4o\"]}]",
           "items": {
             "type": "object",
             "required": [
@@ -190,17 +190,17 @@
           "default": 0.8,
           "minimum": 0.5,
           "maximum": 0.95,
-          "description": "D44d: fraction of the model's context window at which auto-compaction triggers (0.5\u20130.95, default 0.8). Compaction is always auto at this threshold; /compact (or the ring's Compact-now) forces it on demand."
+          "description": "When Plato summarises the conversation automatically, as a fraction of the model's context window (0.5\u20130.95, default 0.8)."
         },
         "plato.compaction.idle": {
           "type": "boolean",
           "default": false,
-          "description": "D49dl: compact the chat while it is idle. After an hour with no activity, and once the conversation holds at least 200,000 tokens, Plato summarises the earlier messages. Off by default: this summarises below the auto threshold, so it is a choice."
+          "description": "Summarise the chat after an hour with no activity, once it holds at least 200,000 tokens."
         },
         "plato.chat.hideBeforeSummary": {
           "type": "boolean",
           "default": true,
-          "description": "D49dm: show a divider at the latest summary instead of every earlier message. The transcript keeps every row and nothing is deleted; the divider can reveal them for the chat, and a reload applies this setting."
+          "description": "Show a divider at the latest summary instead of every earlier message. Click it to show them. Applies after reload."
         },
         "plato.secrets.protect": {
           "type": "array",
@@ -208,7 +208,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "D49bb: extra file names to protect, on top of the built-in list (`keystore.properties`, `local.properties`, `.env*`, `*.keystore`, `*.jks`, `secrets.*`). A name matches the file's last path segment, and `*` is allowed at the start or the end (`*.pem`). Plato never sends a protected file's values to a model: it shows the file with each value replaced by a placeholder."
+          "markdownDescription": "Extra file names to protect, on top of the built-in list (`keystore.properties`, `local.properties`, `.env*`, `*.keystore`, `*.jks`, `secrets.*`). A name matches the file's last path segment, and `*` is allowed at the start or the end (`*.pem`). Values in these files are hidden from the model."
         },
         "plato.secrets.allow": {
           "type": "array",
@@ -216,7 +216,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "D49bb: exact workspace-relative paths to take OFF the protected list, so Plato shows them in full. Use this for a file that matches a built-in name but holds no secret in this project, for example `local.properties` or `.env.example`. One path per entry, from the workspace root."
+          "markdownDescription": "Exact workspace-relative paths to take OFF the protected list, so Plato shows them in full. Use this for a file that matches a built-in name but holds no secret in this project, for example `local.properties` or `.env.example`. One path per entry, from the workspace root."
         },
         "plato.search.respectGitignore": {
           "type": "boolean",

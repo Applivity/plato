@@ -3,15 +3,15 @@
  *
  * In `edit`, a yes to an edit is remembered for that file for the session
  * (D49ak) — and the button still read "Allow once", promising one edit while
- * granting a standing approval. The demo video shows the contradiction: the
- * click that said "once" was followed by "Plato will not ask again before
- * editing …".
+ * granting a standing approval. The host now sends the label, because only it
+ * knows the mode and the paths. (D49io: the per-file notice that used to
+ * follow the yes is gone; the allowed card already says what the answer means.)
  *
- * The host now sends the label, because only it knows the mode and the paths.
  * This test proves the whole claim end to end:
  *
  *   - the per-file button reads "Allow this file", and the yes it takes really
- *     is remembered (the same write again draws no card at all);
+ *     is remembered (the same write again draws no card at all), with no
+ *     follow-up notice;
  *   - a tool whose yes is forgotten keeps "Allow once" — no label is sent;
  *   - a patch that names several files says so.
  *
@@ -49,14 +49,15 @@ try {
   );
   host.receive({ type: 'approve', value: 'yes' });
   await waitPost((m) => m.type === 'done', 'the approved run to finish', mark);
-  assert.ok(
+  assert.equal(
     posts.some(
       (m, i) =>
         i >= mark &&
         m.type === 'notice' &&
-        m.text === 'Plato will not ask again before editing a.txt.',
+        /will not ask again before editing/.test(String(m.text ?? '')),
     ),
-    'the yes is followed by the sentence that makes "Allow once" a lie',
+    false,
+    'D49io: no notice follows the yes — the allowed card already says what it means',
   );
 
   // 2. The same write again: no card. That absence is what the label promises,
