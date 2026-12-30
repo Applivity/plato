@@ -41,7 +41,9 @@ const ABOUT_TIP = 'Plato reads files and runs commands to help you. Plato Memory
 const SHORT_TIP = `${SHORT_SUMMARY}\n\nGood: ${SHORT_GOOD_TIP}\n\nKeep in mind: ${SHORT_KEEP_TIP}`;
 const FULL_TIP = `${FULL_SUMMARY}\n\nGood: ${FULL_GOOD_TIP}\n\nKeep in mind: ${FULL_KEEP_TIP}`;
 const FOOTER = 'This choice applies to new chats. You can change this in any chat.';
-const CONFIRM = 'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only. Your code and changes are not affected.';
+// D49io: the copy audit removed the reassurance tail; the page string is now
+// the two sentences alone (test/memory-webview.test.mjs asserts the tail is gone).
+const CONFIRM = 'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only.';
 const OVERFLOW = 'Full results in this chat are about 19554 tokens, which is 7554 tokens more than this model\'s 12000-token context window. Plato sends them without cutting them; the model may reject the request. Compact this chat to summarize earlier messages.';
 
 /* 1. Settings card copy, selection, default click */
