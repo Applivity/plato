@@ -4008,3 +4008,93 @@ describe('the worker request carries the cache hint (D49hz)', () => {
     expect(seen[0]!.cacheKey).toBeUndefined();
   });
 });
+
+/**
+ * D49jb (2026-12-30): the working-vs-answer text marker. Text from a turn that
+ * also calls tools is the model's narration while it works; only the text of
+ * a turn with no tool call is the answer. Hosts show the two differently and
+ * the run record keeps the mark on the narration events.
+ */
+describe('working text is marked apart from the answer (D49jb)', () => {
+  const narrationThenAnswer = (): TurnResponse[] => [
+    {
+      content: [
+        { type: 'text', text: 'Let me look at the file.' },
+        { type: 'tool_use', id: 'call-1', name: 'read_file', input: { path: 'a.txt' } },
+      ],
+      usage: { inputTokens: 10, outputTokens: 5 },
+      stopReason: 'tool_use',
+    },
+    {
+      content: [{ type: 'text', text: 'The answer.' }],
+      usage: { inputTokens: 20, outputTokens: 5 },
+      stopReason: 'stop',
+    },
+  ];
+
+  it('marks text from a tool-calling turn and leaves the answer unmarked', async () => {
+    const bus = new AgentBus();
+    const events: Array<{ text: string; working?: true }> = [];
+    bus.on((e) => {
+      if (e.type === 'text') {
+        events.push({ text: e.text, ...(e.working !== undefined ? { working: e.working } : {}) });
+      }
+    });
+    const r = await runAgentLoop({ ...BASE, bus, provider: provider(narrationThenAnswer()) });
+    expect(r.reason).toBe('complete');
+    expect(events).toEqual([
+      { text: 'Let me look at the file.', working: true },
+      { text: 'The answer.' },
+    ]);
+    // The answer event carries no `working` key at all, so an older reader
+    // and a strict record reader both see the event exactly as before.
+    expect('working' in events[1]!).toBe(false);
+  });
+
+  it('passes the flag as the second argument of onText, old callbacks still work', async () => {
+    const withFlag: Array<{ text: string; working: boolean | undefined }> = [];
+    await runAgentLoop({
+      ...BASE,
+      provider: provider(narrationThenAnswer()),
+      onText: (text, working) => withFlag.push({ text, working }),
+    });
+    expect(withFlag).toEqual([
+      { text: 'Let me look at the file.', working: true },
+      { text: 'The answer.', working: undefined },
+    ]);
+    // A one-argument callback (every existing host) is called unchanged.
+    const legacy: string[] = [];
+    const r = await runAgentLoop({
+      ...BASE,
+      provider: provider(narrationThenAnswer()),
+      onText: (text) => legacy.push(text),
+    });
+    expect(r.finalText).toBe('Let me look at the file.\nThe answer.');
+    expect(legacy).toEqual(['Let me look at the file.', 'The answer.']);
+  });
+
+  it('leaves a text-only answer unmarked even when there are several text blocks', async () => {
+    const bus = new AgentBus();
+    const events: Array<{ text: string; working?: true }> = [];
+    bus.on((e) => {
+      if (e.type === 'text') {
+        events.push({ text: e.text, ...(e.working !== undefined ? { working: e.working } : {}) });
+      }
+    });
+    await runAgentLoop({
+      ...BASE,
+      bus,
+      provider: provider([
+        {
+          content: [
+            { type: 'text', text: 'First paragraph.' },
+            { type: 'text', text: 'Second paragraph.' },
+          ],
+          usage: { inputTokens: 10, outputTokens: 5 },
+          stopReason: 'stop',
+        },
+      ]),
+    });
+    expect(events).toEqual([{ text: 'First paragraph.' }, { text: 'Second paragraph.' }]);
+  });
+});

@@ -114,7 +114,13 @@ export type AgentEvent =
       approved: boolean;
     }
   | { type: 'turn-started'; runId: string; turn: number }
-  | { type: 'text'; runId: string; text: string }
+  /**
+   * D49jb (2026-12-30): `working: true` marks text from a turn that ALSO calls
+   * tools — the model's narration while it works, not the answer. It is
+   * omitted on the answer text and on every event from a loop built before
+   * this field existed, so a reader that ignores it reads all text as before.
+   */
+  | { type: 'text'; runId: string; text: string; working?: true }
   | {
       type: 'tool-event';
       runId: string;

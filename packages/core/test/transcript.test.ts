@@ -351,3 +351,34 @@ function safeList(p: string): string[] {
     return [];
   }
 }
+
+describe('TranscriptWriter working flag (D49jb)', () => {
+  it('writes working: true on narration text and leaves answer text plain', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'plato-t-work-'));
+    const runsDir = join(dir, 'runs');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 'fix', root: dir });
+    writer.attach(bus);
+    bus.emit({
+      type: 'run-started',
+      runId: 'work1',
+      task: 'fix',
+      model: 'anthropic:claude-sonnet-4-5',
+      mode: 'edit',
+    });
+    bus.emit({ type: 'text', runId: 'work1', text: 'Let me look.', working: true });
+    bus.emit({ type: 'text', runId: 'work1', text: 'Done.' });
+    writer.close();
+    const name = readdirSync(runsDir).find((f) => f.endsWith('.jsonl'));
+    const lines = readFileSync(join(runsDir, name!), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines[0]).toMatchObject({ kind: 'header', schemaVersion: 1 });
+    // Still schemaVersion 1: the flag is added, not a redefinition.
+    expect(lines[2]).toMatchObject({ type: 'text', text: 'Let me look.', working: true });
+    expect(lines[3]).toMatchObject({ type: 'text', text: 'Done.' });
+    expect('working' in lines[3]!).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

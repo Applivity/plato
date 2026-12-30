@@ -555,8 +555,14 @@ export interface LoopOptions {
    */
   outsideReadHint?: string;
   outsideWriteHint?: string;
-  /** Progress callbacks for the shell UI. */
-  onText?: (text: string) => void;
+  /**
+   * Progress callbacks for the shell UI. D49jb (2026-12-30): the second
+   * argument is the text event's `working` flag — true on text from a turn
+   * that also calls tools, and on a reply the dead-answer guard (D49jc) does
+   * not accept as an answer. Absent on the final answer. A callback that
+   * takes one argument keeps working unchanged.
+   */
+  onText?: (text: string, working?: boolean) => void;
   /**
    * D49j: the CURRENT turn's text as it arrives, so the reply is visible while
    * it is written rather than after the whole turn. The argument is the text
@@ -986,7 +992,7 @@ async function runLoop(
   if (opts.onText) {
     bus.on((e) => {
       if (e.type === 'text') {
-        opts.onText!(e.text);
+        opts.onText!(e.text, e.working);
       }
     });
   }
@@ -2383,7 +2389,16 @@ async function runLoop(
         wroteTextThisTurn = true;
         finalText += block.text;
         turnText += block.text;
-        bus.emit({ type: 'text', runId, text: block.text });
+        // D49jb (2026-12-30): a turn that also calls tools is the model
+        // narrating while it works. Its text carries `working: true` so a host
+        // shows it as working text and never as the answer; the answer turn
+        // (no tool call) is emitted without the flag.
+        bus.emit({
+          type: 'text',
+          runId,
+          text: block.text,
+          ...(toolUses.length > 0 ? { working: true as const } : {}),
+        });
       }
     }
     // The continuation turn resumes mid-sentence, so it is the one turn that
