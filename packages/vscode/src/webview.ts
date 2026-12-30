@@ -6237,13 +6237,18 @@ export function chatHtml(
   }
   // A known command at the very start of the value ('/compact', bare or with
   // trailing text). Ids come from the host's table so this stays in sync.
+  // D49ig: a command row may carry one alias (/clear for /new); the alias
+  // is matched here and resolved to the row's id before anything is posted.
   function leadingCmd(raw) {
     if (raw.charAt(0) !== '/') { return null; }
     for (const c of slashCommands) {
-      const tok = '/' + c.id;
-      if (raw.indexOf(tok) !== 0) { continue; }
-      const after = raw.charAt(tok.length);
-      if (after === '' || !/[A-Za-z0-9]/.test(after)) { return tok; }
+      const names = c.alias ? [c.id, c.alias] : [c.id];
+      for (const name of names) {
+        const tok = '/' + name;
+        if (raw.indexOf(tok) !== 0) { continue; }
+        const after = raw.charAt(tok.length);
+        if (after === '' || !/[A-Za-z0-9]/.test(after)) { return tok; }
+      }
     }
     return null;
   }
@@ -6252,7 +6257,8 @@ export function chatHtml(
     slashRows = [];
     slashActiveIdx = -1;
     for (const c of slashCommands) {
-      if (filter && c.id.indexOf(filter) !== 0) { continue; }
+      if (filter && c.id.indexOf(filter) !== 0 &&
+          !(c.alias && c.alias.indexOf(filter) === 0)) { continue; }
       const row = el('div', 'popover-row slash-row');
       row.setAttribute('role', 'option');
       row.dataset.id = c.id;
@@ -6313,7 +6319,8 @@ export function chatHtml(
     if (hit) {
       const body = q.value.slice(hit.start, hit.wordEnd).slice(1).toLowerCase();
       const match = body === '' ||
-        slashCommands.some((c) => c.id.indexOf(body) === 0) ||
+        slashCommands.some((c) => c.id.indexOf(body) === 0 ||
+                                 (c.alias && c.alias.indexOf(body) === 0)) ||
         skillCommands.some((c) => c.id.indexOf(body) === 0);
       if (match) { return { filter: body, viaToken: true }; }
     } else if (slashButtonMode) {
@@ -6365,18 +6372,26 @@ export function chatHtml(
     const draft = raw.trim();
     return draft.length === 0 || draft.charAt(0) === '/' ? '' : draft;
   }
+  /** The command row for an id or its alias (D49ig: /clear → /new). */
+  function cmdFor(id) {
+    for (const c of slashCommands) {
+      if (c.id === id || (c.alias && c.alias === id)) { return c; }
+    }
+    return null;
+  }
   function runSlash(id, text) {
-    if (!slashCommands.some((c) => c.id === id)) { return; }
+    const cmd = cmdFor(id);
+    if (!cmd) { return; }
     closeCmdPop();
     const payload = typeof text === 'string' ? text : '';
-    if (payload !== '' && id === 'queue') { q.value = ''; }
+    if (payload !== '' && cmd.id === 'queue') { q.value = ''; }
     else if (q.value.trim() && q.value.charAt(0) === '/') { q.value = ''; }
     // An emptied box changes what the footer can do: the primary greys while
     // idle, and Pause comes back while a run works.
     paintFooter();
     paintParkNote();
     q.focus();
-    vsapi.postMessage({ type: 'slash-run', id: id, text: payload });
+    vsapi.postMessage({ type: 'slash-run', id: cmd.id, text: payload });
   }
 
   // --- D49ie: @ file completion in the composer ---------------------------

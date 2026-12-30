@@ -13489,3 +13489,20 @@ as the model wrote it. Core dist rebuilt (`tsc -b`). Files:
 - **Verification.** Core `markdown.test.ts` 45 passed (6 new cases);
   `links.test.mjs` (path-info `abs`, scheme guard, opener notice under the
   shim); VS Code suite 71 passed.
+
+**D49ig — /new and /clear in the composer start a new chat without a dialog (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+The slash menu carries a New chat row (`id: 'new'`, `usage: '/new or /clear'`,
+`alias: 'clear'`), shown after the editor's Skills row. The page matches the
+alias in the leading command and in the typed token, and always posts the row's
+own id; the host runs `newChat({ fromHeader: true })` — the header button's
+flow: the conversation is archived (it stays in History) and cleared with no
+modal confirmation; a run in flight is refused with the existing notice. The
+terminal's `/clear` alias is D49ic (CLI). Files:
+`packages/vscode/src/webview.ts`, `packages/vscode/src/extension.ts`,
+`test/new-command.test.mjs`.
+
+- **Why.** Founder observation 3 (2026-12-30): no /new or /clear in the panel.
+- **Verification.** `new-command.test.mjs`: slash-meta row and alias; a
+  `slash-run` for `new` posts a blank restore and no `ui.message` dialog; VS
+  Code suite 71 passed.

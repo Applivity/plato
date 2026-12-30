@@ -4172,6 +4172,15 @@ class ChatHost {
           usage: '/skills',
           blurb: 'See the imported skills and choose which ones Plato may use',
         },
+        // D49ig: the header's New chat button, reachable from the composer.
+        // `/clear` is an alias; the row reads as the action it is.
+        {
+          id: 'new',
+          label: 'New chat',
+          usage: '/new or /clear',
+          alias: 'clear',
+          blurb: 'Start a new conversation; this one stays in History',
+        },
         ...skillRows,
       ],
     });
@@ -5283,6 +5292,13 @@ class ChatHost {
     // because it opens this host's card rather than a shared action.
     if (id === 'skills') {
       await this.openSkillsPage();
+      return;
+    }
+    // D49ig: /new (alias /clear) is the header's New chat button: the current
+    // conversation is archived, so it stays in History, and no dialog asks to
+    // confirm. A run in flight is refused with newChat's own notice.
+    if (id === 'new') {
+      await this.newChat({ fromHeader: true });
       return;
     }
     if (slashCommand(id) === undefined) {
