@@ -37,7 +37,7 @@ import {
   OUTSIDE_READ_TOOLS,
   OUTSIDE_WRITE_TOOLS,
 } from '../security/paths.js';
-import { outsidePathDeclined } from './outsideReadCopy.js';
+import { outsidePathDeclined, outsideSettingRefusal } from './outsideReadCopy.js';
 import { maskText, type SecretVault } from '../security/mask.js';
 import { isSecretPath, mentionsSecretPath } from '../security/secrets.js';
 import { seedVault } from './seedVault.js';
@@ -531,6 +531,30 @@ export interface LoopOptions {
     tool: string;
     kind: 'read' | 'write';
   }) => Promise<boolean>;
+  /**
+   * D49ix (2026-12-30): the host's "Read files outside the project" setting.
+   * True, a read outside the project is allowed with no ask hook call, in every
+   * host. False (the default), behaviour is unchanged: a host with a hook asks,
+   * and a host without one refuses with a sentence that names the setting.
+   * Never overrides the secret deny-list.
+   */
+  readOutsideProject?: boolean;
+  /**
+   * D49ix (2026-12-30): the host's "Write files outside the project" setting.
+   * True, a write outside the project is allowed with no outside card; the
+   * normal tool approval rules still apply. False (the default), behaviour is
+   * unchanged: a host with a hook asks, a host without one refuses naming the
+   * setting. Never overrides the secret deny-list.
+   */
+  writeOutsideProject?: boolean;
+  /**
+   * D49ix: where this host's user turns on the matching setting, appended to
+   * the refusal sentence after the setting's label. E.g. `in Settings` for an
+   * editor host, or the CLI's own config command. Omitted, the sentence names
+   * the setting with no location. Core never hard-codes a host's command.
+   */
+  outsideReadHint?: string;
+  outsideWriteHint?: string;
   /** Progress callbacks for the shell UI. */
   onText?: (text: string) => void;
   /**
@@ -618,6 +642,13 @@ export interface LoopOptions {
    * that does not opt in keeps getting.
    */
   secretVault?: SecretVault;
+  /**
+   * D49ix (2026-12-30): whether this run announces the protected files it read
+   * into the secret map at start. Default true. False still seeds the vault
+   * (unchanged) and emits no notice — the HOST tracks "first run of this
+   * conversation" and passes false after that, so the notice is shown once.
+   */
+  announceProtectedFiles?: boolean;
   /**
    * D49bc: the card for a protected TEXT file the masker cannot parse — see
    * `ToolContext.revealProtected`, which this feeds. The shell answers from its
@@ -935,13 +966,14 @@ async function runLoop(
   if (opts.secretVault !== undefined) {
     try {
       const seeded = await seedVault(opts.root, opts.secretVault);
-      if (seeded.files > 0) {
+      if (seeded.files > 0 && opts.announceProtectedFiles !== false) {
+        // D49ix (founder 2026-12-30): name the files, nothing else. The
+        // `[plato]` prefix, `(s)`, the mechanism sentence and the reassurance
+        // tail are gone; the host shows this once per conversation.
         bus.emit({
           type: 'notice',
           runId,
-          text:
-            `[plato] read ${seeded.files} protected file(s) in this project so that a command ` +
-            `cannot print a secret into the conversation. The values stay in memory and are never sent to a model.`,
+          text: `Read ${seeded.files} protected ${seeded.files === 1 ? 'file' : 'files'}: ${seeded.names.join(', ')}.`,
         });
       }
     } catch {
@@ -1295,6 +1327,12 @@ async function runLoop(
     // D49dk (widened): a WRITE may too, under its own kind — an approval to
     // read is never spent on a write. With no host hook, the old containment
     // refusal stands exactly as it was.
+    //
+    // D49ix (2026-12-30): the host's two settings come first. When the matching
+    // setting is ON, the path is allowed with no hook call at all, in every
+    // host; when OFF, the D49dk flow is unchanged — a hook asks if the host has
+    // one, and a host without one refuses with a sentence that names the
+    // setting. The secret deny-list below is untouched by either setting.
     const escaped = outsidePathArgs(opts.root, name, args);
     let approvedOutside: string[] | undefined;
     let approvedKind: 'read' | 'write' | null = null;
@@ -1305,23 +1343,38 @@ async function runLoop(
         : OUTSIDE_WRITE_TOOLS.includes(name)
           ? 'write'
           : null;
-      let ask: (() => Promise<boolean>) | undefined;
-      if (opts.outsidePath !== undefined && kind !== null) {
-        ask = () => opts.outsidePath!({ paths: escaped, tool: name, kind });
-      } else if (kind === 'read' && opts.outsideRead !== undefined) {
-        ask = () => opts.outsideRead!(escaped, name);
-      }
-      if (kind !== null && ask !== undefined) {
-        if (!(await ask())) {
-          const declined = outsidePathDeclined(kind, name, escaped[0]!);
-          bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'declined', args });
-          judge(name, args, declined, 'declined');
-          return { cancelled: false, ok: false, content: declined };
-        }
+      const allowedBySetting =
+        (kind === 'read' && opts.readOutsideProject === true) ||
+        (kind === 'write' && opts.writeOutsideProject === true);
+      if (allowedBySetting && kind !== null) {
         approvedOutside = escaped.map((p) => outsideAbsolute(opts.root, p));
         approvedKind = kind;
       } else {
-        contained = containmentRefusal(opts.root, name, args);
+        let ask: (() => Promise<boolean>) | undefined;
+        if (opts.outsidePath !== undefined && kind !== null) {
+          ask = () => opts.outsidePath!({ paths: escaped, tool: name, kind });
+        } else if (kind === 'read' && opts.outsideRead !== undefined) {
+          ask = () => opts.outsideRead!(escaped, name);
+        }
+        if (kind !== null && ask !== undefined) {
+          if (!(await ask())) {
+            const declined = outsidePathDeclined(kind, name, escaped[0]!);
+            bus.emit({ type: 'tool-event', runId, id: call.id, tool: name, phase: 'declined', args });
+            judge(name, args, declined, 'declined');
+            return { cancelled: false, ok: false, content: declined };
+          }
+          approvedOutside = escaped.map((p) => outsideAbsolute(opts.root, p));
+          approvedKind = kind;
+        } else if (kind !== null) {
+          contained = outsideSettingRefusal(
+            kind,
+            name,
+            escaped[0]!,
+            kind === 'write' ? opts.outsideWriteHint : opts.outsideReadHint,
+          );
+        } else {
+          contained = containmentRefusal(opts.root, name, args);
+        }
       }
     }
     // D49bb: with a secret map in play, a protected file is READABLE — the

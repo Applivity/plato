@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runAgentLoop } from '../src/runtime/loop.js';
 import { AgentBus } from '../src/runtime/bus.js';
 import { executeTool } from '../src/tools/execute.js';
-import { outsidePathCard, outsidePathDeclined } from '../src/runtime/outsideReadCopy.js';
+import { outsidePathCard, outsidePathDeclined, outsideSettingRefusal } from '../src/runtime/outsideReadCopy.js';
+import { createVault } from '../src/security/mask.js';
 import type {
   ChatProvider,
   CanonicalMessage,
@@ -141,7 +142,7 @@ describe('outside reads need a decision (D49dk)', () => {
     expect(text).not.toContain('a fact from outside');
   });
 
-  it('keeps the old refusal, and its reason, when no host asks', async () => {
+  it('refuses it, names the setting, and keeps its reason when no host asks', async () => {
     const root = tempDir('plato-out-root-');
     const away = tempDir('plato-out-away-');
     const file = join(away, 'outside.txt');
@@ -151,7 +152,11 @@ describe('outside reads need a decision (D49dk)', () => {
       [{ name: 'read_file', input: { path: file } }],
       {},
     );
-    expect(text).toContain('outside the workspace');
+    // D49ix: the refusal names the setting the user can turn on.
+    expect(text).toContain(
+      'Plato does not read files outside the project',
+    );
+    expect(text).toContain('turn on \\"Read files outside the project\\".');
     expect(text).not.toContain('a fact from outside');
     const refused = events.find(
       (e) => e.type === 'tool-event' && e.phase === 'refused',
@@ -175,7 +180,8 @@ describe('outside reads need a decision (D49dk)', () => {
       },
     );
     expect(asked).toBe(0);
-    expect(text).toContain('outside the workspace');
+    expect(text).toContain('Plato does not write files outside the project');
+    expect(text).toContain('turn on \\"Write files outside the project\\".');
     expect(existsSync(file)).toBe(false);
   });
 
@@ -367,7 +373,7 @@ describe('outside writes and the widened hook', () => {
       [{ name: 'write_file', input: { path: file, content: 'x' } }],
       {},
     );
-    expect(text).toContain('outside the workspace');
+    expect(text).toContain('Plato does not write files outside the project');
     expect(existsSync(file)).toBe(false);
   });
 
@@ -544,5 +550,261 @@ describe('a declined ask does not forbid asking again', () => {
       'ask for it again only if the task genuinely cannot be done otherwise',
     );
     expect(text).not.toContain('do not ask');
+  });
+});
+
+/** The raw tool-result strings the model was shown after the tools ran. */
+function toolResults(seen: CanonicalMessage[][]): string[] {
+  const out: string[] = [];
+  for (const msg of seen[1] ?? []) {
+    for (const b of msg.content) {
+      if (b.type === 'tool_result') out.push(b.content);
+    }
+  }
+  return out;
+}
+
+/**
+ * D49ix (2026-12-30): the two outside-project settings the host passes in.
+ *
+ * Both default OFF and keep today's behaviour. ON, the matching side is
+ * allowed with no outside hook call or card, in every host; normal tool
+ * approval and the secret deny-list are untouched.
+ */
+describe('outside-project settings (D49ix)', () => {
+  it('allows an outside READ with the setting on and never calls the hook', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'outside.txt');
+    writeFileSync(file, 'a fact from outside');
+    let asked = 0;
+    const { text } = await loopWith(
+      root,
+      [{ name: 'read_file', input: { path: file } }],
+      {
+        readOutsideProject: true,
+        outsidePath: async () => {
+          asked += 1;
+          return false;
+        },
+      },
+    );
+    expect(asked).toBe(0);
+    expect(text).toContain('a fact from outside');
+  });
+
+  it('allows an outside READ with the setting on when the host has no hook', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'outside.txt');
+    writeFileSync(file, 'a fact from outside');
+    const { text } = await loopWith(
+      root,
+      [{ name: 'read_file', input: { path: file } }],
+      { readOutsideProject: true },
+    );
+    expect(text).toContain('a fact from outside');
+  });
+
+  it('allows an outside WRITE with the setting on and never calls the hook', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'written.txt');
+    let asked = 0;
+    const { text } = await loopWith(
+      root,
+      [{ name: 'write_file', input: { path: file, content: 'written outside' } }],
+      {
+        writeOutsideProject: true,
+        outsidePath: async () => {
+          asked += 1;
+          return false;
+        },
+      },
+    );
+    expect(asked).toBe(0);
+    expect(existsSync(file)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('written outside');
+    expect(text).not.toContain('Write files outside the project');
+  });
+
+  it('still applies normal approval to an outside write with the setting on', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const yes = join(away, 'yes.txt');
+    const no = join(away, 'no.txt');
+    let approvals = 0;
+    const allowed = await loopWith(
+      root,
+      [{ name: 'write_file', input: { path: yes, content: 'ok' } }],
+      {
+        writeOutsideProject: true,
+        getMode: () => 'edit' as const,
+        approve: async () => {
+          approvals += 1;
+          return true;
+        },
+      },
+    );
+    expect(approvals).toBe(1);
+    expect(existsSync(yes)).toBe(true);
+    expect(allowed.text).not.toContain('outside the project');
+
+    await loopWith(
+      root,
+      [{ name: 'write_file', input: { path: no, content: 'no' } }],
+      {
+        writeOutsideProject: true,
+        getMode: () => 'edit' as const,
+        approve: async () => false,
+      },
+    );
+    expect(existsSync(no)).toBe(false);
+  });
+
+  it('refuses a read with the setting off and names the setting, no location by default', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'outside.txt');
+    writeFileSync(file, 'a fact from outside');
+    const { provider, seen } = scripted([
+      { name: 'read_file', input: { path: file } },
+    ]);
+    const bus = new AgentBus();
+    await runAgentLoop({
+      root,
+      task: 'look at the file',
+      getMode: () => 'auto' as const,
+      approve: () => Promise.resolve(true),
+      model: 'openai:gpt-test',
+      provider,
+      bus,
+    });
+    expect(toolResults(seen)).toEqual([
+      'read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project".',
+    ]);
+  });
+
+  it('refuses a write with the setting off and names the setting', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'never.txt');
+    const { text } = await loopWith(
+      root,
+      [{ name: 'write_file', input: { path: file, content: 'x' } }],
+      {},
+    );
+    expect(text).toContain(
+      'write_file: Plato does not write files outside the project. To allow it, turn on \\"Write files outside the project\\".',
+    );
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('appends the host hint for each kind', () => {
+    expect(outsideSettingRefusal('read', 'read_file', '/e/a.txt', 'in Settings')).toBe(
+      'read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project" in Settings.',
+    );
+    expect(
+      outsideSettingRefusal(
+        'write',
+        'write_file',
+        '/e/a.txt',
+        'with "plato config set writeOutsideProject true"',
+      ),
+    ).toBe(
+      'write_file: Plato does not write files outside the project. To allow it, turn on "Write files outside the project" with "plato config set writeOutsideProject true".',
+    );
+    expect(outsideSettingRefusal('read', 'read_file', '/e/a.txt', '  ')).toBe(
+      'read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project".',
+    );
+  });
+
+  it('wires the read and write hints to their own side', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const file = join(away, 'outside.txt');
+    writeFileSync(file, 'a fact from outside');
+    const { provider, seen } = scripted([
+      { name: 'read_file', input: { path: file } },
+      { name: 'write_file', input: { path: join(away, 'w.txt'), content: 'x' } },
+    ]);
+    const bus = new AgentBus();
+    await runAgentLoop({
+      root,
+      task: 'look at the file',
+      getMode: () => 'auto' as const,
+      approve: () => Promise.resolve(true),
+      model: 'openai:gpt-test',
+      provider,
+      bus,
+      outsideReadHint: 'in Settings',
+      outsideWriteHint: 'in the CLI settings',
+    });
+    expect(toolResults(seen)).toEqual([
+      'read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project" in Settings.',
+      'write_file: Plato does not write files outside the project. To allow it, turn on "Write files outside the project" in the CLI settings.',
+    ]);
+  });
+
+  it('keeps each setting to its own side', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const readFile = join(away, 'read.txt');
+    const writeFile = join(away, 'write.txt');
+    writeFileSync(readFile, 'readable only');
+    const { text: readOnly } = await loopWith(
+      root,
+      [
+        { name: 'read_file', input: { path: readFile } },
+        { name: 'write_file', input: { path: writeFile, content: 'x' } },
+      ],
+      { readOutsideProject: true },
+    );
+    expect(readOnly).toContain('readable only');
+    expect(readOnly).toContain('Plato does not write files outside the project');
+    expect(existsSync(writeFile)).toBe(false);
+
+    const { text: writeOnly } = await loopWith(
+      root,
+      [
+        { name: 'read_file', input: { path: readFile } },
+        { name: 'write_file', input: { path: writeFile, content: 'y' } },
+      ],
+      { writeOutsideProject: true },
+    );
+    expect(writeOnly).toContain('Plato does not read files outside the project');
+    expect(writeOnly).not.toContain('readable only');
+    expect(existsSync(writeFile)).toBe(true);
+  });
+
+  it('keeps protected outside files refused with both settings on', async () => {
+    const root = tempDir('plato-out-root-');
+    const away = tempDir('plato-out-away-');
+    const secret = join(away, '.env');
+    writeFileSync(secret, 'TOKEN=sk-live-outside-0001\n');
+    const { text: readPlain } = await loopWith(
+      root,
+      [{ name: 'read_file', input: { path: secret } }],
+      { readOutsideProject: true },
+    );
+    expect(readPlain).toContain('protected file');
+    expect(readPlain).not.toContain('sk-live-outside-0001');
+
+    const { text: readVault } = await loopWith(
+      root,
+      [{ name: 'read_file', input: { path: secret } }],
+      { readOutsideProject: true, secretVault: createVault() },
+    );
+    expect(readVault).toContain('protected file');
+    expect(readVault).not.toContain('sk-live-outside-0001');
+
+    const target = join(away, '.env.local');
+    const { text: write } = await loopWith(
+      root,
+      [{ name: 'write_file', input: { path: target, content: 'TOKEN=sk-live-outside-0002' } }],
+      { writeOutsideProject: true, secretVault: createVault() },
+    );
+    expect(write).toContain('protected file');
+    expect(existsSync(target)).toBe(false);
   });
 });

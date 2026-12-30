@@ -255,6 +255,7 @@ describe('the secret map filled at run start (D49bc)', () => {
     const r = await seedVault(root, vault);
     expect(r.files).toBe(1);
     expect(r.values).toBe(1);
+    expect(r.names).toEqual(['.env']);
     expect(vault.size()).toBe(1);
   });
 
@@ -268,6 +269,7 @@ describe('the secret map filled at run start (D49bc)', () => {
     // line the masker can account for. Guessing at either would put a value the
     // masker refused into the map.
     expect(r.files).toBe(0);
+    expect(r.names).toEqual([]);
     expect(vault.size()).toBe(0);
   });
 

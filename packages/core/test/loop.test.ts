@@ -1100,7 +1100,11 @@ describe('runAgentLoop workspace containment (D49k)', () => {
     expect(r.reason).toBe('complete');
     // The card never appeared, and the model was told why.
     expect(approvals).toBe(0);
-    expect(refusals.join(' ')).toContain('outside the workspace');
+    // D49ix: the refusal names the setting that would allow it.
+    expect(refusals.join(' ')).toContain(
+      'Plato does not write files outside the project',
+    );
+    expect(refusals.join(' ')).toContain('Write files outside the project');
     // D49aq: and the refusal is now AUDIBLE. It used to emit nothing at all, so
     // the transcript could not tell "the guard refused this" from "the model
     // never called a tool" — the two produced the same empty file.
@@ -2427,6 +2431,60 @@ describe('a protected file is readable, with its values masked (D49bb)', () => {
     await runAgentLoop({ ...BASE, root, provider: p });
 
     expect(lastToolResult(requests[1]!)).toContain('protected file');
+  });
+
+  it('announces one protected file in the singular, naming it (D49ix)', async () => {
+    const root = ws();
+    writeFileSync(join(root, '.env'), ENV);
+    const notices: string[] = [];
+    const bus = new AgentBus();
+    bus.on((e) => {
+      if (e.type === 'notice') notices.push(e.text);
+    });
+    const { p } = capturing([done]);
+    await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
+    expect(notices).toContain('Read 1 protected file: .env.');
+    expect(notices.some((n) => n.includes('[plato]') || n.includes('(s)'))).toBe(false);
+  });
+
+  it('announces several protected files by name (D49ix)', async () => {
+    const root = ws();
+    writeFileSync(join(root, '.env'), ENV);
+    writeFileSync(
+      join(root, 'local.properties'),
+      'sdk.dir=/opt/sdk\napiKey=sk-live-two-000000\n',
+    );
+    const notices: string[] = [];
+    const bus = new AgentBus();
+    bus.on((e) => {
+      if (e.type === 'notice') notices.push(e.text);
+    });
+    const { p } = capturing([done]);
+    await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
+    expect(notices).toContain('Read 2 protected files: .env, local.properties.');
+  });
+
+  it('seeds the vault silently when announceProtectedFiles is false (D49ix)', async () => {
+    const root = ws();
+    writeFileSync(join(root, '.env'), ENV);
+    const notices: string[] = [];
+    const bus = new AgentBus();
+    bus.on((e) => {
+      if (e.type === 'notice') notices.push(e.text);
+    });
+    const { p, requests } = capturing([callTurn('read_file', { path: '.env' }), done]);
+    await runAgentLoop({
+      ...BASE,
+      root,
+      provider: p,
+      secretVault: createVault(),
+      bus,
+      announceProtectedFiles: false,
+    });
+    expect(notices.filter((n) => n.includes('protected'))).toEqual([]);
+    const result = lastToolResult(requests[1]!);
+    expect(result).toContain('«masked:API_KEY»');
+    expect(result).not.toContain('sk-live-abc123456789');
   });
 
   it('previews a protected-file diff against the masked view', async () => {

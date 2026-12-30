@@ -205,3 +205,32 @@ export function outsidePathDeclined(
 export function outsideReadDeclined(tool: string, path: string): string {
   return outsidePathDeclined('read', tool, path);
 }
+
+/**
+ * D49ix (2026-12-30): the tool result when the gate refuses an outside path
+ * because the matching setting is OFF and the host has no ask hook.
+ *
+ * The sentence names the setting by the label the user sees, so the person
+ * reading the conversation learns that the setting exists and what it is
+ * called. Where the setting lives differs per host (Settings in VS Code, a
+ * config command in the CLI), so the host supplies `hint` and core never
+ * hard-codes a command: it is appended after the label's closing quote, and
+ * core adds the final period.
+ */
+export function outsideSettingRefusal(
+  kind: OutsideKind,
+  tool: string,
+  _path: string,
+  hint?: string,
+): string {
+  const action = kind === 'write' ? 'write' : 'read';
+  const label =
+    kind === 'write'
+      ? 'Write files outside the project'
+      : 'Read files outside the project';
+  const where = hint !== undefined && hint.trim().length > 0 ? ` ${hint.trim()}` : '';
+  return (
+    `${tool}: Plato does not ${action} files outside the project. ` +
+    `To allow it, turn on "${label}"${where}.`
+  );
+}

@@ -39,6 +39,11 @@ export interface SeedResult {
   files: number;
   /** Values the map did not already hold. */
   values: number;
+  /**
+   * D49ix (2026-12-30): workspace-relative paths of the files counted in
+   * `files`, in the order they were read, so the loop can name them.
+   */
+  names: string[];
 }
 
 /**
@@ -49,6 +54,7 @@ export interface SeedResult {
 export async function seedVault(root: string, vault: SecretVault): Promise<SeedResult> {
   const before = vault.size();
   let files = 0;
+  const names: string[] = [];
   // `.gitignore` is not consulted here: `local.properties` is ignored in most
   // Android projects and is exactly the file whose values must be scrubbed, so
   // a git-based skip would remove a guard rather than noise.
@@ -68,6 +74,7 @@ export async function seedVault(root: string, vault: SecretVault): Promise<SeedR
     if (masked === null || masked.pairs.length === 0) continue;
     vault.remember(masked.pairs);
     files += 1;
+    names.push(rel);
   }
-  return { files, values: vault.size() - before };
+  return { files, names, values: vault.size() - before };
 }

@@ -13777,3 +13777,52 @@ HEAD. Files: `packages/vs/test/m3b.test.mjs`,
   34/34 files, exit 0; bundle sha256
   `e8127822d8699fe327cd6323a1259149f2d708bc88dd3b65828ccfec69d876fd`
   (2,162,423 B).
+
+**D49ix — outside-project policy settings and the protected-files notice (not yet released; Core; Capability; 2026-12-30).**
+
+Founder approved two settings for all surfaces, both OFF by default: "Read files
+outside the project" and "Write files outside the project". Core carries the
+policy and the copy; the hosts (VS Code D49is–D49iw, CLI D49iy, Visual Studio
+D49iz) build the settings UI and wire the values in.
+
+- **Run options (Core).** `LoopOptions` gains `readOutsideProject?: boolean` and
+  `writeOutsideProject?: boolean` (default false; `outsideRead` was already the
+  superseded D49dk hook), plus `outsideReadHint?: string` and
+  `outsideWriteHint?: string` for the host-specific how-to. ON, an outside read
+  or write is allowed with no ask hook call / outside card, in every host; a
+  write still passes the normal tool approval rules (`approve` in edit mode).
+  OFF, behaviour is unchanged: a host with a hook still asks (VS Code, CLI,
+  including writes — D49dk widened the hook to writes, so the brief's "writes
+  never offered" described only hookless hosts), and a host with no hook
+  refuses. The secret deny-list is unchanged in every case, read or write,
+  inside or outside: the loop's `secretRefusal` and the executor's
+  `resolveTarget` still refuse a protected path even with both settings on.
+- **Refusal copy.** When the gate refuses because the setting is OFF and there
+  is no hook, `outsideSettingRefusal(kind, tool, path, hint?)` in
+  `packages/core/src/runtime/outsideReadCopy.ts` returns:
+  `read_file: Plato does not read files outside the project. To allow it, turn
+  on "Read files outside the project".` — the write twin names "Write files
+  outside the project". A host hint is appended after the label's closing
+  quote (`... "Read files outside the project" in Settings.`); core hard-codes
+  no CLI command. The refusal reason code stays `containment`. The approval
+  card text (`outsidePathCard`) is unchanged; a host may mention the setting on
+  its own card.
+- **Protected-files notice (founder decision, 2026-12-30).** The start-of-run
+  notice now reads `Read 1 protected file: .env.` or
+  `Read 2 protected files: .env, local.properties.` — no `[plato]` prefix, no
+  `(s)`, no mechanism or reassurance sentence. `seedVault` returns the
+  workspace-relative `names` it read (alongside `files` and `values`).
+  `LoopOptions.announceProtectedFiles?: boolean` (default true) — false still
+  seeds the vault and emits no notice; each host tracks "first run of this
+  conversation" and passes false after that, so the notice shows once.
+- **Files.** `packages/core/src/runtime/loop.ts`,
+  `packages/core/src/runtime/outsideReadCopy.ts`,
+  `packages/core/src/runtime/seedVault.ts`; tests
+  `packages/core/test/outsideRead.test.ts`, `packages/core/test/loop.test.ts`,
+  `packages/core/test/secretReveal.test.ts`.
+- **Why.** Founder-approved setting pair (2026-12-30) and the copy decision on
+  the protected-files notice the same day.
+- **Verification.** `tsc -b` clean (dist rebuilt); focused tests
+  `outsideRead.test.ts` (33), `loop.test.ts` (111 | 1 skipped),
+  `secretReveal.test.ts`, `paths.test.ts` pass; full core suite 68 files,
+  1,735 passed | 1 skipped; CLI suite 42 files, 604 passed.
