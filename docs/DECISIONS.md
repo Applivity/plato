@@ -13438,3 +13438,28 @@ still says "lowest cost" (no amount; left to the Docs lane).
   line with a non-zero cost carries tokens and no `$`; `team.test.ts` asserts
   the observer line is exactly the token line while the metered `costUsd`
   stays 0.0003; CLI suite 42 files / 592 passed.
+
+**D49ie — @ file completion in the composer (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+The chat composer had no @ completion; files entered only through the
+paperclip. A typed `@` at a word start now opens a menu over the composer: the
+open editor tabs first (matched anywhere in the path, marked "open tab"), then
+the workspace files from the same ignore-aware walker the CLI's @ completion
+and the tools use — a protected file is never offered, and
+`plato.search.respectGitignore` means the same thing here as in search. The
+host answers a `file-list` request with `{ tabs, files }` (the walker stops at
+its own 2,000-file cap; the host caps at 5,000); the page asks once when the
+menu opens and drops the list when the menu closes, so the next `@` is a fresh
+walk. Up to 50 rows; a directory row inserts `@dir/` and keeps the menu open;
+a file or tab row inserts `@path ` as plain text — no attachment chip, the
+CLI's rule. Arrow keys move the highlight, Enter or Tab inserts, Escape
+closes. VS Code adds its open tabs through `tabGroups.all` (workspace-relative
+inside the workspace, absolute outside); the Visual Studio shim has no tab
+model and lists workspace files. Files: `packages/vscode/src/webview.ts`,
+`packages/vscode/src/extension.ts`; `test/at-completion.test.mjs`.
+
+- **Why.** Founder observation 1 (2026-12-30): no @ intellisense for project
+  files or open editor tabs in the chat composer.
+- **Verification.** New `at-completion.test.mjs`: page assertions (token,
+  insertion as text only, tab rows, one ask per open menu) and host `file-list`
+  (lists nested workspace paths, never `.env`); VS Code suite 71 passed.

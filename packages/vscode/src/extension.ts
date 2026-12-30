@@ -42,6 +42,7 @@ import {
   pickEffectiveModel,
   compactModelTip,
   renderMarkdown,
+  listWorkspace,
   McpServer,
   loadMcpConfig,
   parseMcpConfig,
@@ -319,7 +320,7 @@ import {
   type SkillsPageAction,
 } from './skills.js';
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import {
   PendingQuote,
@@ -354,6 +355,12 @@ const LEGACY_KEY = 'plato.anthropicApiKey'; // pre-0.3.0 anthropic slot
  * the NORMALISED bytes, which is what the provider actually receives.
  */
 const MAX_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES;
+
+/**
+ * D49ie: how many workspace files the @ menu's list may carry. The walker
+ * already stops at its own cap (2,000); this is the ceiling on what is sent.
+ */
+const FILE_LIST_MAX = 5000;
 
 /**
  * Limits (2026-11-30): a PDF is what its bytes say it is. The header is the
@@ -3463,6 +3470,11 @@ class ChatHost {
           await this.runCommand(m.id, typeof m.text === 'string' ? m.text : '');
           return;
         }
+        // D49ie: the composer's @ menu asks for the file list when it opens.
+        if (m.type === 'file-list') {
+          this.sendFileList();
+          return;
+        }
         if (m.type === 'queue-remove' && typeof m.index === 'number') {
           this.queue.splice(m.index, 1);
           this.postQueue();
@@ -5000,6 +5012,60 @@ class ChatHost {
       return;
     }
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs));
+  }
+
+  /**
+   * D49ie: the @ menu's data — open editor tabs first, then the workspace
+   * files, both as the paths they are inserted as. The file list comes from
+   * the same ignore-aware walker the CLI's @ completion and the tools use, so
+   * a protected file is never offered and the gitignore setting means the
+   * same thing here. A tab inside the workspace is workspace-relative; a tab
+   * outside it is its absolute path.
+   */
+  private sendFileList(): void {
+    const root = this.workspaceRoot();
+    const respectGitignore = vscode.workspace
+      .getConfiguration('plato')
+      .get<boolean>('search.respectGitignore', false);
+    const files =
+      root === null
+        ? []
+        : listWorkspace(root, '', { respectGitignore }).files.slice(0, FILE_LIST_MAX);
+    const tabs: string[] = [];
+    const seen = new Set<string>();
+    const groups = (
+      vscode.window as unknown as {
+        tabGroups?: {
+          all?: Array<{ tabs?: Array<{ input?: { uri?: vscode.Uri } }> }>;
+        };
+      }
+    ).tabGroups?.all;
+    if (Array.isArray(groups)) {
+      for (const g of groups) {
+        for (const t of g.tabs ?? []) {
+          const uri = t.input?.uri;
+          if (uri === undefined || uri.scheme !== 'file' || typeof uri.fsPath !== 'string') {
+            continue;
+          }
+          if (!existsSync(uri.fsPath)) continue;
+          let shown = uri.fsPath;
+          if (root !== null) {
+            const rel = relative(root, uri.fsPath);
+            if (rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)) {
+              shown = rel.split(sep).join('/');
+            }
+          }
+          if (shown.length === 0 || seen.has(shown)) continue;
+          seen.add(shown);
+          tabs.push(shown);
+        }
+      }
+    }
+    void this.panel.webview.postMessage({
+      type: 'file-list',
+      tabs,
+      files: files.filter((f) => !seen.has(f)),
+    });
   }
 
   /**

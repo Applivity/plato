@@ -6329,6 +6329,8 @@ export function chatHtml(
     if (d === null) { closeCmdPop(); return; }
     const key = (d.viaToken ? 't' : 'b') + d.filter;
     if (slashPop.classList.contains('open') && slashRendered === key) { return; }
+    // One menu at a time: the command menu and the @ menu share the caret.
+    resetFilePop();
     slashButtonMode = !d.viaToken;
     renderCmdPop(d.filter);
     if (slashRows.length > 0) { slashRows[0].classList.add('active'); slashActiveIdx = 0; }
@@ -6375,6 +6377,163 @@ export function chatHtml(
     paintParkNote();
     q.focus();
     vsapi.postMessage({ type: 'slash-run', id: id, text: payload });
+  }
+
+  // --- D49ie: @ file completion in the composer ---------------------------
+  // Typing @ at a word start offers the open editor tabs first, then the
+  // project's files from the host's workspace walker (the one the CLI's @
+  // completion uses). Picking a row puts "@path " into the box as plain text
+  // — no attachment chip; the message stays the person's words. A directory
+  // row ("@src/") keeps the menu open one level further in.
+  const filePop = document.createElement('div');
+  filePop.className = 'popover';
+  filePop.dataset.trigger = 'q';
+  filePop.setAttribute('role', 'listbox');
+  const FILE_MENU_LIMIT = 50;
+  let fileData = null;        // { tabs: [...], files: [...] } from the host
+  let fileAsked = false;
+  let fileRows = [];
+  let fileShown = [];         // the choices the rows stand for
+  let fileActiveIdx = -1;
+  let fileRendered = null;    // query last rendered
+  const isGap = (ch) => ch === ' ' || ch === '\\t' || ch === '\\n' || ch === '\\r';
+  function fileTokenAt() {
+    const caret = q.selectionStart;
+    if (q.selectionStart !== q.selectionEnd) { return null; }
+    const nxt = q.value.charAt(caret);
+    if (nxt !== '' && !isGap(nxt)) { return null; } // caret mid-token
+    const lineStart = q.value.lastIndexOf('\\n', caret - 1) + 1;
+    const line = q.value.slice(lineStart, caret);
+    const at = line.lastIndexOf('@');
+    if (at < 0) { return null; }
+    if (at > 0 && !isGap(line.charAt(at - 1))) { return null; } // an email
+    const query = line.slice(at + 1);
+    if (query.indexOf(' ') >= 0 || query.indexOf('\\t') >= 0) { return null; }
+    return { start: lineStart + at, end: caret, query: query };
+  }
+  // Tabs first (matching anywhere in the path), then the immediate entries
+  // under the query's directory, dirs before files in name order — the same
+  // rule the CLI's @ menu applies.
+  function fileChoicesFor(query) {
+    const out = [];
+    if (fileData === null) { return out; }
+    const ql = query.toLowerCase();
+    const tabSet = {};
+    for (const t of fileData.tabs || []) {
+      tabSet[t] = true;
+      if (ql === '' || t.toLowerCase().indexOf(ql) >= 0) {
+        out.push({ path: t, kind: 'tab' });
+      }
+    }
+    const slash = query.lastIndexOf('/');
+    const dir = slash < 0 ? '' : query.slice(0, slash + 1);
+    const fragment = (slash < 0 ? query : query.slice(slash + 1)).toLowerCase();
+    const dirs = [];
+    const dirSeen = {};
+    const files = [];
+    for (const file of fileData.files || []) {
+      if (file.indexOf(dir) !== 0) { continue; }
+      const rest = file.slice(dir.length);
+      if (rest.length === 0) { continue; }
+      const cut = rest.indexOf('/');
+      if (cut < 0) {
+        if (rest.toLowerCase().indexOf(fragment) === 0 && !tabSet[file]) {
+          files.push({ path: file, kind: 'file' });
+        }
+      } else {
+        const name = rest.slice(0, cut);
+        if (name.toLowerCase().indexOf(fragment) === 0) {
+          const p = dir + name;
+          if (!dirSeen[p] && !tabSet[p]) {
+            dirSeen[p] = true;
+            dirs.push({ path: p, kind: 'dir' });
+          }
+        }
+      }
+    }
+    const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    dirs.sort(byPath);
+    files.sort(byPath);
+    const room = FILE_MENU_LIMIT - out.length;
+    if (room > 0) {
+      for (const c of dirs.concat(files).slice(0, room)) { out.push(c); }
+    }
+    return out;
+  }
+  function renderFilePop(tok) {
+    fileShown = fileChoicesFor(tok.query);
+    filePop.textContent = '';
+    fileRows = [];
+    fileActiveIdx = -1;
+    for (let i = 0; i < fileShown.length; i += 1) {
+      const c = fileShown[i];
+      const row = el('div', 'popover-row slash-row');
+      row.setAttribute('role', 'option');
+      row.dataset.idx = String(i);
+      row.dataset.kind = c.kind;
+      row.appendChild(el('span', 'pr-name', c.kind === 'dir' ? c.path + '/' : c.path));
+      if (c.kind === 'tab') { row.appendChild(el('span', 'pr-meta', 'open tab')); }
+      row.addEventListener('click', () => { insertFileChoice(c); });
+      filePop.appendChild(row);
+      fileRows.push(row);
+    }
+    if (fileRows.length === 0) {
+      if (filePop.classList.contains('open')) { closePopover(filePop); }
+      return;
+    }
+    fileRows[0].classList.add('active');
+    fileActiveIdx = 0;
+    const w = Math.min(q.clientWidth, 560);
+    filePop.style.width = w + 'px';
+    filePop.style.maxWidth = w + 'px';
+    openPopover(filePop, q, { up: true, leftEdge: true });
+  }
+  function closeFilePop() {
+    fileRows = [];
+    fileShown = [];
+    fileActiveIdx = -1;
+    fileRendered = null;
+    if (filePop.classList.contains('open')) { closePopover(filePop); }
+  }
+  function resetFilePop() {
+    closeFilePop();
+    fileData = null;
+    fileAsked = false;
+  }
+  function cycleFile(dir) {
+    if (fileRows.length === 0) { return; }
+    if (fileActiveIdx >= 0) { fileRows[fileActiveIdx].classList.remove('active'); }
+    fileActiveIdx = (fileActiveIdx + dir + fileRows.length) % fileRows.length;
+    fileRows[fileActiveIdx].classList.add('active');
+  }
+  function insertFileChoice(c) {
+    const tok = fileTokenAt();
+    if (tok === null) { return; }
+    const text = c.kind === 'dir' ? '@' + c.path + '/' : '@' + c.path + ' ';
+    q.value = q.value.slice(0, tok.start) + text + q.value.slice(tok.end);
+    const pos = tok.start + text.length;
+    q.focus();
+    try { q.setSelectionRange(pos, pos); } catch (e) { /* old engines */ }
+    paintFooter();
+    paintParkNote();
+    fitComposer();
+    if (c.kind === 'dir') { fileRendered = null; syncFilePop(); }
+    else { resetFilePop(); }
+  }
+  // Open or refresh the @ menu for the token at the caret. The list outlives
+  // a refresh within one open menu; closing the menu drops it, so the next @
+  // asks the host again and a file the last run created is listed.
+  function syncFilePop() {
+    const tok = fileTokenAt();
+    if (tok === null) { resetFilePop(); return; }
+    if (slashPop.classList.contains('open')) { return; }
+    if (fileData === null) {
+      if (!fileAsked) { fileAsked = true; vsapi.postMessage({ type: 'file-list' }); }
+      return;
+    }
+    if (filePop.classList.contains('open') && fileRendered === tok.query) { return; }
+    fileRendered = tok.query;
+    renderFilePop(tok);
   }
   function fmtBytes(n) {
     if (n < 1024) return n + ' B';
@@ -6766,9 +6925,10 @@ export function chatHtml(
     paintParkNote(); // the park's sentence hides as soon as the box has text
     paintFooter();   // and the primary/Pause pair follows an empty or full box
     syncCmdPop();
+    syncFilePop();
   });
-  q.addEventListener('keyup', syncCmdPop);
-  q.addEventListener('click', syncCmdPop);
+  q.addEventListener('keyup', () => { syncCmdPop(); syncFilePop(); });
+  q.addEventListener('click', () => { syncCmdPop(); syncFilePop(); });
   // The / button opens the full menu. stopPropagation on mousedown keeps the
   // global click-outside handler from pre-closing it before this click runs.
   cmdsBtn.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -6879,6 +7039,23 @@ export function chatHtml(
   });
 
   q.addEventListener('keydown', (e) => {
+    if (filePop.classList.contains('open')) {
+      // While the @ menu is up, the arrows move the highlight and Enter/Tab
+      // inserts the highlighted path; nothing reaches ask().
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        cycleFile(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const active = filePop.querySelector('.popover-row.active');
+        const c = active ? fileShown[Number(active.dataset.idx)] : null;
+        if (c) { insertFileChoice(c); }
+        return;
+      }
+      if (e.key === 'Escape') { return; } // global handler closes + refocuses
+    }
     if (slashPop.classList.contains('open')) {
       // While the command menu is up, the arrows move the highlight and
       // Enter/Tab runs the highlighted command; nothing reaches ask().
@@ -7279,6 +7456,15 @@ export function chatHtml(
       }
       // D49dj: the host's answer about paths in a reply. A thumbnail is a
       // resource URI it serves; a path with no thumb stays a plain link.
+      // D49ie: the @ menu's data, asked for when the menu first opens.
+      case 'file-list': {
+        fileData = {
+          tabs: Array.isArray(m.tabs) ? m.tabs.map(String) : [],
+          files: Array.isArray(m.files) ? m.files.map(String) : [],
+        };
+        syncFilePop();
+        break;
+      }
       case 'path-info': {
         for (const e of m.entries || []) {
           const p = String(e.path || '');
