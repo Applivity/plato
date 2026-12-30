@@ -39,6 +39,13 @@ import { humanBytes } from '../../core/dist/src/runtime/attachments.js';
 import { normaliseImage } from '../../core/dist/src/runtime/imageNormalise.js';
 
 settings['plato.orchestration'] = 'solo';
+// D49jh: the additive worker prompt made the system ~470 tokens longer, and
+// section 5's 400,000-character attachment sat ~4.5k tokens under the default
+// 80% auto-compaction threshold — the longer prompt pushed turn 2 over it and
+// the loop folded the history before the request (Core's arithmetic: 104,864
+// tokens vs 104,857.6). The highest threshold keeps auto-compaction out of a
+// test about attachment limits, so the later turn still carries the message.
+settings['plato.compaction.threshold'] = 0.95;
 
 const MB = 1024 * 1024;
 
