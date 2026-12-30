@@ -205,8 +205,8 @@ try {
   assert.ok(secretRefusal, 'the secret refusal reached the shell as a message');
   assert.equal(
     secretRefusal.params.message,
-    'That file is on the secret deny-list, so it cannot be added.',
-    'the shared secret sentence',
+    'Plato cannot add this file. It is a protected file.',
+    'the shared protected-file sentence (copy audit item 18)',
   );
 
   // 4. An Office container is refused with the shared sentence, no chip.

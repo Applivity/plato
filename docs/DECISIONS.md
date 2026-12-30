@@ -13758,3 +13758,22 @@ lost the rule-number prefix. Files: `packages/vscode/package.json`,
   old ones absent); `approval-label.test.mjs` and `session-approval.test.mjs`
   now assert the dropped notices are absent; `memory-webview.test.mjs` pins the
   shortened confirmation. `tsc -b` and esbuild clean; VS Code suite 72 passed.
+
+**D49ir — Visual Studio tests follow the copy audit's shared strings (not yet released; Visual Studio; Repairs; 2026-12-30).**
+
+Two Visual Studio host tests pinned strings the copy audit changed.
+`m3b.test.mjs` expected the approval acknowledgement notice "Plato will not
+ask about this again this session."; D49io removed the two approval follow-up
+notices (the allowed card already says what the answer means), so the test
+now expects zero such notices. `selection-add-shim.test.mjs` expected the old
+protected-file refusal; it now expects "Plato cannot add this file. It is a
+protected file." (audit item 18). The shared sidecar bundle was rebuilt at
+HEAD. Files: `packages/vs/test/m3b.test.mjs`,
+`packages/vs/test/selection-add-shim.test.mjs`.
+
+- **Why.** Copy audit (2026-12-30) landed in Core (D49in) and VS Code (D49io);
+  the Visual Studio suite still pinned the old text.
+- **Verification.** macOS VS host suite at HEAD (bundle rebuilt): spike PASS,
+  34/34 files, exit 0; bundle sha256
+  `e8127822d8699fe327cd6323a1259149f2d708bc88dd3b65828ccfec69d876fd`
+  (2,162,423 B).

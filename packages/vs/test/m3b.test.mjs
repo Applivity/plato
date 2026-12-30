@@ -392,12 +392,14 @@ try {
     'Allowed for this session.',
     'the explanation rides the second call itself',
   );
+  // D49io: the approval follow-up notices are gone — the allowed card already
+  // says what the answer means.
   assert.equal(
     posts.filter(
       (m, i) => i >= mark && m.type === 'notice' && m.text === 'Plato will not ask about this again this session.',
     ).length,
-    1,
-    'the session answer is acknowledged once',
+    0,
+    'D49io: the session answer posts no acknowledgement notice',
   );
 
   // -- a mode switch clears the session memory (host contract) ----------
