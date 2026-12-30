@@ -828,6 +828,60 @@ export function chatHtml(
              gap:8px; }
   .runhead h4 { margin:0; }
   .hlabel { padding:8px 12px 6px; }
+  /* D49jj: the Worker prompt page — a read-only view of what the worker
+     prompt is built from. Same frame as History: a fixed header and one
+     scrolling body; nothing here is an input. */
+  body.show-prompt header:not(.shead), body.show-prompt #log,
+  body.show-prompt #obs, body.show-prompt footer,
+  body.show-prompt #statusbar, body.show-prompt #emptyState,
+  body.show-prompt #welcome { display:none !important; }
+  #promptPage { display:none; }
+  body.show-prompt #promptPage { display:flex; flex-direction:column;
+                                 height:100%; overflow:hidden; }
+  #pbody { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden;
+           padding:16px 20px 26px; }
+  #pbody .pwrap { max-width:760px; margin:0 auto; }
+  #pbody .pintro { color:var(--pl-muted); font-size:12px; line-height:1.5;
+                   margin:0 0 14px; }
+  #pbody .psec { border:1px solid var(--pl-border); border-radius:8px;
+                 padding:10px 12px; margin:0 0 12px; }
+  #pbody .psec h3 { margin:0 0 4px; font-size:13px; font-weight:600;
+                    display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  #pbody .pbadge { font-size:10.5px; font-weight:400; color:var(--pl-muted);
+                   border:1px solid var(--pl-border); border-radius:999px;
+                   padding:1px 8px; }
+  #pbody .psub { color:var(--pl-muted); font-size:12px; line-height:1.45;
+                 margin:0 0 8px; }
+  #pbody .prow { display:flex; align-items:baseline; gap:10px; padding:5px 0;
+                 border-top:1px solid var(--pl-border); flex-wrap:wrap; }
+  #pbody .prow .pname { font-family:var(--vscode-editor-font-family, monospace);
+                        font-size:11.5px; flex:none; }
+  #pbody .prow .pstate { color:var(--pl-muted); font-size:12px; line-height:1.45;
+                         flex:1 1 200px; min-width:0; }
+  #pbody .prow.former .pstate {
+    color:var(--vscode-editorWarning-foreground,#cca700); }
+  #pbody .pdetails { margin:6px 0 2px 0; }
+  #pbody .pdetails summary { cursor:pointer; color:var(--pl-muted);
+                             font-size:11.5px; }
+  #pbody .pdetails pre { margin:6px 0 0; padding:8px 10px; max-height:260px;
+                         overflow:auto; white-space:pre-wrap;
+                         word-break:break-word;
+                         font-family:var(--vscode-editor-font-family, monospace);
+                         font-size:11px; line-height:1.5; border-radius:5px;
+                         border:1px solid var(--pl-border);
+                         background:var(--vscode-textCodeBlock-background, rgba(128,128,128,.09)); }
+  #pbody .pacts { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 0; }
+  #pbody .ptotal { border:1px solid var(--pl-border); border-radius:8px;
+                   padding:10px 12px; margin:0 0 12px; font-size:12.5px; }
+  #pbody .ptotal .pnum { font-weight:600; }
+  #pbody .ptotal .pwarn {
+    color:var(--vscode-editorWarning-foreground,#cca700); margin:6px 0 0; }
+  /* D49jj: the former-default notice card in the transcript. Same shell as the
+     other cards; its sentence is the whole notice, so it reads as one. */
+  .card.prompt-copy-card p { margin:0; padding:9px 10px; font-size:12.5px;
+                             line-height:1.5; }
+  .card.prompt-copy-card .actions { flex-wrap:wrap; }
+  .card.prompt-copy-card.answered .actions { display:none; }
   header.shead { padding:18px 24px 14px; gap:8px; border-bottom:1px solid var(--pl-border);
                   display:flex; align-items:baseline; }
   header.shead .stitle { font-size:18px; font-weight:600;
@@ -2067,10 +2121,10 @@ export function chatHtml(
   </div>
   <div class="empty-card" id="projCard" hidden>
     <h3>Set up this project&rsquo;s rules</h3>
-    <p>This project has no PLATO.md yet. Plato ships a bundled default that
-       tunes how Plato behaves &mdash; create the file to make it yours.
-       Your AGENTS.md or CLAUDE.md stays yours on top.</p>
-    <button id="projCta" class="btn btn-secondary" type="button">Create custom PLATO.md</button>
+    <p>This project has no PLATO.md yet. Plato always sends its built-in
+       guidance; a PLATO.md adds rules for this project. Your AGENTS.md or
+       CLAUDE.md stays yours too.</p>
+    <button id="projCta" class="btn btn-secondary" type="button">View worker prompt</button>
   </div>
 </div>
 <div id="statusbar" hidden></div>
@@ -2236,6 +2290,13 @@ export function chatHtml(
     <button id="htab-runs" class="htab" role="tab" type="button">Run Records</button>
   </div>
   <div id="hibody"></div>
+</div>
+<div id="promptPage">
+  <header class="shead">
+    <span class="stitle">Worker prompt</span>
+    <button id="pback" class="sback" type="button">Back to chat</button>
+  </header>
+  <div id="pbody"></div>
 </div>
 <div id="memoryConfirm" class="mem-modal" hidden>
   <div class="mem-dialog" role="alertdialog" aria-modal="true"
@@ -3167,8 +3228,9 @@ export function chatHtml(
   document.getElementById('emptyCta').addEventListener('click', () => {
     requestSettings();
   });
-  // D45a-2: the secondary card's CTA materializes PLATO.md from the bundled
-  // default. Hide the card optimistically; the host opens the new file.
+  // D49jj: the secondary card's CTA opens the read-only Worker prompt view
+  // where "Edit my PLATO.md" creates the short starter. Nothing is written
+  // from here; the card hides once the prompt view is opened.
   const projCta = document.getElementById('projCta');
   if (projCta) {
     projCta.addEventListener('click', () => {
@@ -3325,12 +3387,135 @@ export function chatHtml(
     return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
   }
 
+  // D49jj: the Worker prompt page. The host sends the whole view (sections,
+  // rows, their text and actions); this page only draws it, read-only.
+  const pbackBtn = document.getElementById('pback');
+  if (pbackBtn) {
+    pbackBtn.addEventListener('click', () => {
+      document.body.classList.remove('show-prompt');
+      vsapi.postMessage({ type: 'prompt-closed' });
+    });
+  }
+  function showPrompt(m) {
+    document.body.classList.remove('show-settings', 'show-history');
+    document.body.classList.add('show-prompt');
+    const body = document.getElementById('pbody');
+    if (!body) { return; }
+    body.textContent = '';
+    const v = m.view || {};
+    const wrap = el('div', 'pwrap');
+    if (v.intro) { wrap.appendChild(el('p', 'pintro', String(v.intro))); }
+    const actionButton = (a, primary) => {
+      const b = el('button', primary ? 'btn btn-primary' : 'btn btn-secondary',
+        String(a.label || ''));
+      b.type = 'button';
+      b.addEventListener('click', () => { vsapi.postMessage(a.message); });
+      return b;
+    };
+    for (const sec of v.sections || []) {
+      const box = el('div', 'psec');
+      const h = el('h3');
+      h.appendChild(document.createTextNode(String(sec.title || '')));
+      if (sec.badge) { h.appendChild(el('span', 'pbadge', String(sec.badge))); }
+      box.appendChild(h);
+      if (sec.sub) { box.appendChild(el('p', 'psub', String(sec.sub))); }
+      if (sec.text) {
+        const d = el('details', 'pdetails');
+        d.appendChild(el('summary', null, String(sec.openLabel || 'Show the text')));
+        d.appendChild(el('pre', null, String(sec.text)));
+        box.appendChild(d);
+      }
+      for (const row of sec.rows || []) {
+        const r = el('div', 'prow' + (row.tone ? ' ' + String(row.tone) : ''));
+        r.appendChild(el('span', 'pname', String(row.name || '')));
+        r.appendChild(el('span', 'pstate', String(row.state || '')));
+        if (row.action) { r.appendChild(actionButton(row.action, false)); }
+        box.appendChild(r);
+        if (row.text) {
+          const d = el('details', 'pdetails');
+          d.appendChild(el('summary', null, String(row.openLabel || 'Show the text')));
+          d.appendChild(el('pre', null, String(row.text)));
+          box.appendChild(d);
+        }
+      }
+      if (Array.isArray(sec.actions) && sec.actions.length > 0) {
+        const acts = el('div', 'pacts');
+        for (const a of sec.actions) { acts.appendChild(actionButton(a, a.primary === true)); }
+        box.appendChild(acts);
+      }
+      wrap.appendChild(box);
+    }
+    if (v.total) {
+      const tot = el('div', 'ptotal');
+      const line = el('div');
+      line.appendChild(document.createTextNode('Total instructions: '));
+      line.appendChild(el('span', 'pnum',
+        Number(v.total.chars).toLocaleString('en-US') + ' characters'));
+      line.appendChild(document.createTextNode(', about '));
+      line.appendChild(el('span', 'pnum',
+        Number(v.total.tokens).toLocaleString('en-US') + ' tokens'));
+      line.appendChild(document.createTextNode('.'));
+      tot.appendChild(line);
+      if (v.total.warn) { tot.appendChild(el('p', 'pwarn', String(v.total.warn))); }
+      wrap.appendChild(tot);
+    }
+    body.appendChild(wrap);
+    body.scrollTop = 0;
+  }
+
+  // D49jj: the former-default notice card. One sentence and the offered
+  // actions; nothing is written until the Reset button is clicked.
+  let openPromptCopyCard = null;
+  function showPromptCopy(m) {
+    flushToolBuffer();
+    const card = document.createElement('div');
+    card.className = 'card prompt-copy-card';
+    card.dataset.which = String(m.which || 'project');
+    card.appendChild(el('p', null, String(m.text || '')));
+    const actions = el('div', 'actions');
+    const mk = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        fn();
+        card.classList.add('answered');
+        actions.remove();
+        if (openPromptCopyCard === card) { openPromptCopyCard = null; }
+      });
+      actions.appendChild(b);
+      return b;
+    };
+    mk('Reset to built-in', 'btn btn-primary', () => {
+      vsapi.postMessage({ type: 'plato-copy-reset', which: card.dataset.which });
+    });
+    mk(String(m.editLabel || 'Edit PLATO.md'), 'btn btn-secondary', () => {
+      vsapi.postMessage({ type: 'plato-edit' });
+    });
+    mk('Not now', 'btn btn-secondary', () => {
+      vsapi.postMessage({ type: 'plato-copy-dismiss', which: card.dataset.which });
+    });
+    card.appendChild(actions);
+    log.appendChild(card);
+    openPromptCopyCard = card;
+    scroll();
+  }
+  function dismissPromptCopy() {
+    if (openPromptCopyCard !== null) {
+      openPromptCopyCard.classList.add('answered');
+      const a = openPromptCopyCard.querySelector('.actions');
+      if (a) { a.remove(); }
+      openPromptCopyCard = null;
+    }
+  }
+
   function showHistory(m) {
     const wasOpen = document.body.classList.contains('show-history');
     hRuns = m.runs || [];
     hChats = m.chats || [];
     hCurrent = { chats: hChats, runs: hRuns };
-    document.body.classList.remove('show-settings');
+    document.body.classList.remove('show-settings', 'show-prompt');
     document.body.classList.add('show-history');
     htitle.textContent = 'History';
     // D49cd: a fresh open starts on Chats with no query. A refresh (a delete
@@ -4187,6 +4372,7 @@ export function chatHtml(
       const sb = document.getElementById('sbody');
       settingsScroll = sb ? sb.scrollTop : null;
     }
+    document.body.classList.remove('show-prompt');
     document.body.classList.add('show-settings');
     // D47f: the palette arrives with the payload; nothing here can import core.
     setColorPalette((d.orchestration && d.orchestration.colors) || []);
@@ -4742,14 +4928,23 @@ export function chatHtml(
     // project-file block lives in Orchestration (shown for the active mode),
     // not as a separate top-level section. PLATO.md + AGENTS.md/CLAUDE.md
     // always join when present — there is no include opt-out.
-    const w = d.workers || { noRoot: true, plato: 'default', agentsFile: null };
+    // D49jj: the hierarchy is additive now — the core prompt and the built-in
+    // guidance are always sent, and the user's files add to them. The row
+    // shows which files are in effect and opens the read-only Worker prompt
+    // view; nothing is written from here.
+    const w = d.workers || {
+      noRoot: true,
+      project: 'missing',
+      global: 'missing',
+      agentsFile: null,
+    };
     const wh = el('h3', 'shead3 workers-head', 'Plato — project files');
     // D47f: the explainer moved behind a "?" so the block leads with state.
     wh.appendChild(iHelp(
-      'A project PLATO.md overrides the global default; with neither, Plato ' +
-      'uses the bundled default. Creating one writes that default so the file ' +
-      'starts where the shipped role leaves off. Your AGENTS.md / CLAUDE.md ' +
-      'stays yours.'));
+      'Plato always sends its core prompt and built-in guidance. A PLATO.md ' +
+      "adds your own rules: ~/.plato/PLATO.md first, then this project's " +
+      'PLATO.md. AGENTS.md and CLAUDE.md add more. View the worker prompt to ' +
+      'see every part and its size.'));
     oblock.appendChild(wh);
     const wBlock = el('div', 'workers');
     if (w.noRoot) {
@@ -4759,20 +4954,27 @@ export function chatHtml(
       const pf = el('div', 'pf');
       const pline = el('div', 'pline');
       pline.appendChild(el('span', 'pname', 'PLATO.md'));
-      pline.appendChild(el('span', 'pst',
-        w.plato === 'project'
-          ? 'Custom — this project'
-          : w.plato === 'global'
-            ? 'Using the global default (~/.plato/PLATO.md)'
-            : 'Using the bundled default — no PLATO.md in this project.'));
+      let pstate;
+      if (w.project === 'ok' && w.global === 'ok') {
+        pstate = "Using ~/.plato/PLATO.md and this project's PLATO.md";
+      } else if (w.project === 'ok') {
+        pstate = "Using this project's PLATO.md";
+      } else if (w.global === 'ok') {
+        pstate = 'Using ~/.plato/PLATO.md — no PLATO.md in this project';
+      } else {
+        pstate = 'No PLATO.md — the built-in guidance is sent as it is.';
+      }
+      if (w.project === 'copy') {
+        pstate += " This project's PLATO.md is a copy of a built-in Plato prompt and is not sent.";
+      }
+      if (w.global === 'copy') {
+        pstate += ' ~/.plato/PLATO.md is a copy of a built-in Plato prompt and is not sent.';
+      }
+      pline.appendChild(el('span', 'pst', pstate));
       pline.appendChild(el('span', 'spacer'));
-      pline.appendChild(w.plato === 'project'
-        ? sbtn('Open PLATO.md', () => {
-            vsapi.postMessage({ type: 'plato-open', from: 'settings' });
-          }, 'secondary')
-        : sbtn('Create custom PLATO.md', () => {
-            vsapi.postMessage({ type: 'plato-open', from: 'settings' });
-          }, 'secondary'));
+      pline.appendChild(sbtn('View worker prompt', () => {
+        vsapi.postMessage({ type: 'plato-open', from: 'settings' });
+      }, 'secondary'));
       pf.appendChild(pline);
       const aline = el('div', 'pline');
       aline.appendChild(el('span', 'pname', 'AGENTS.md'));
@@ -7770,7 +7972,7 @@ export function chatHtml(
           'copilot-available',
           m.copilotAvailable === true,
         );
-        document.body.classList.remove('show-settings', 'show-history');
+        document.body.classList.remove('show-settings', 'show-history', 'show-prompt');
         // The tab id is what makes a reload restore THIS conversation. The
         // Visual Studio shim stubs setState, so the call is safe there too.
         if (typeof m.tabId === 'string' && m.tabId) {
@@ -7980,6 +8182,10 @@ export function chatHtml(
       case 'undo-done':
         dismissUndo();
         break;
+      // D49jj: the read-only Worker prompt view and the former-default notice.
+      case 'system-prompt': showPrompt(m); break;
+      case 'prompt-copy': showPromptCopy(m); break;
+      case 'prompt-copy-done': dismissPromptCopy(); break;
       // D49bc: the file is protected and Plato cannot mask it, so the values
       // would go into the conversation. The user decides, and the card says what
       // the click costs before they do.
@@ -8273,6 +8479,10 @@ export function chatHtml(
       // when the button is clicked, so a rebuilt card is never a stale promise.
       case 'undo-open': showUndo(t); break;
       case 'undo-done': dismissUndo(); break;
+      // D49jj: rebuilt from the log, so a reload keeps the notice and its
+      // offered Reset until it was answered.
+      case 'prompt-copy-open': showPromptCopy(t); break;
+      case 'prompt-copy-done': dismissPromptCopy(); break;
       // D49bc: rebuilt from the log, so a reload while the host waits for the
       // answer leaves the user a card they can still answer.
       case 'reveal-open': showReveal(t); break;

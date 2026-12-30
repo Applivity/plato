@@ -96,21 +96,34 @@ assert.match(
 console.log('settings page: 9 checks passed');
 
 /* --------------------------------- project files: the plain copy (2026-12-11) */
+/* D49jj: additive hierarchy — the row names which user files are in effect and
+   opens the read-only Worker prompt view; nothing is copied from the bundled
+   default. */
 
 assert.match(
   script,
-  /'Using the bundled default — no PLATO\.md in this project\.'/,
-  'the PLATO.md state names the bundled default and its cause',
+  /'No PLATO\.md — the built-in guidance is sent as it is\.'/,
+  'the PLATO.md state says the built-in guidance is sent as it is when no user file exists',
 );
 assert.match(
   script,
-  /'Create custom PLATO\.md'/,
-  'the Settings row button says what it creates',
+  /sbtn\('View worker prompt'/,
+  'the Settings row button opens the Worker prompt view',
 );
 assert.match(
   html,
-  /Create custom PLATO\.md<\/button>/,
+  /View worker prompt<\/button>/,
   'the empty-state button uses the same words',
+);
+assert.match(
+  html,
+  /Plato always sends its built-in\s+guidance; a PLATO\.md adds rules for this project\./,
+  'the empty-state card says the built-in guidance is always sent and PLATO.md adds rules',
+);
+assert.equal(
+  html.includes('Create custom PLATO.md'),
+  false,
+  'the old "Create custom PLATO.md" button is gone (it copied the bundled default)',
 );
 assert.match(
   script,
