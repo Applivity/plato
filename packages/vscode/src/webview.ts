@@ -6412,6 +6412,9 @@ export function chatHtml(
   let fileShown = [];         // the choices the rows stand for
   let fileActiveIdx = -1;
   let fileRendered = null;    // query last rendered
+  // D49im: the token Escape dismissed. The keyup after the keydown asks for
+  // the menu again with the same text; this keeps it closed until new typing.
+  let fileEscapedKey = null;
   const isGap = (ch) => ch === ' ' || ch === '\\t' || ch === '\\n' || ch === '\\r';
   function fileTokenAt() {
     const caret = q.selectionStart;
@@ -6550,8 +6553,13 @@ export function chatHtml(
   // asks the host again and a file the last run created is listed.
   function syncFilePop() {
     const tok = fileTokenAt();
-    if (tok === null) { resetFilePop(); return; }
+    if (tok === null) { fileEscapedKey = null; resetFilePop(); return; }
     if (slashPop.classList.contains('open')) { return; }
+    const tokKey = tok.start + ':' + tok.query;
+    if (fileEscapedKey !== null) {
+      if (fileEscapedKey === tokKey) { return; }
+      fileEscapedKey = null;
+    }
     if (fileData === null) {
       if (!fileAsked) { fileAsked = true; vsapi.postMessage({ type: 'file-list' }); }
       return;
@@ -7079,7 +7087,13 @@ export function chatHtml(
         if (c) { insertFileChoice(c); }
         return;
       }
-      if (e.key === 'Escape') { return; } // global handler closes + refocuses
+      if (e.key === 'Escape') {
+        // D49im: remember the dismissed token; the global handler closes the
+        // menu, and the keyup that follows must not reopen it.
+        const tok = fileTokenAt();
+        if (tok !== null) { fileEscapedKey = tok.start + ':' + tok.query; }
+        return;
+      }
     }
     if (slashPop.classList.contains('open')) {
       // While the command menu is up, the arrows move the highlight and

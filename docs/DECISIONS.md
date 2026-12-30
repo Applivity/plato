@@ -13639,3 +13639,10 @@ Files: `packages/vscode/src/webview.ts`, `test/at-completion.test.mjs`.
 - **Verification.** `at-completion.test.mjs` gained three page assertions
   (rows in the list, appended to it, scrollIntoView on the active row); VS Code
   suite 71 passed; the real-window check shows the scrolled list.
+
+**D49im — Escape really closes the @ menu (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+D49ie's @ menu closed on the Escape keydown and then reopened on the keyup that followed: the global Escape handler removed the popover, and the composer's keyup listener asked for the same token again, found the list still held and re-rendered it. Found by the real-window check. The keydown handler now records the token Escape dismissed (`fileEscapedKey`), and the keyup path leaves that exact token closed until the text changes; backspacing to no token clears the record. Files: `packages/vscode/src/webview.ts`, `test/at-completion.test.mjs`.
+
+- **Why.** Founder-requested thorough check of D49ie: Escape must close the @ menu.
+- **Verification.** `at-completion.test.mjs` gained three page assertions (the record, the stay-closed branch, the Escape record); VS Code suite 71 passed; the real-window check shows the menu stays closed.

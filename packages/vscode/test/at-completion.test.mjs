@@ -43,6 +43,10 @@ need("function syncFilePop()", 'the menu refreshes with the token');
 need("const list = el('div', 'popover-list');", 'the rows sit in a scrolling list');
 need("list.appendChild(row);", 'rows are appended to that list, not the bare popover');
 need("fileRows[fileActiveIdx].scrollIntoView({ block: 'nearest' });", 'the active row scrolls into view');
+// D49im: Escape closes the menu and the keyup that follows does not reopen it.
+need("let fileEscapedKey = null;", 'the dismissed token is remembered');
+need("if (fileEscapedKey === tokKey) { return; }", 'the same token stays closed after Escape');
+need("if (tok !== null) { fileEscapedKey = tok.start + ':' + tok.query; }", 'Escape records the token it dismissed');
 assert.equal(
   /attach|addChip/.test(script.slice(script.indexOf('function insertFileChoice'), script.indexOf('function syncFilePop'))),
   false,
