@@ -10,8 +10,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  CORE_FIXED_PROMPT,
+  DEFAULT_PLATO_BODY,
+  fixedOverheadTokens,
   historyTokens,
   retainedTokens,
+  toolDeclarations,
   type ChatProvider,
   type TurnRequest,
   type TurnResponse,
@@ -198,6 +202,26 @@ describe('persisted compaction boundary mapping (2026-12-19)', () => {
     expect(overheadFor(log, undefined, undefined)).toBe(0);
     expect(overheadFor(log, undefined, 1000)).toBe(LEGACY_OVERHEAD_TOKENS);
     expect(LEGACY_OVERHEAD_TOKENS).toBeGreaterThan(0);
+  });
+
+  it('counts the core fixed layer in the legacy overhead estimate (D49jk)', () => {
+    // The built-in core layer plus the bundled body and the host's default
+    // tools: 4,851 tokens, not the 4,278 of the bundled body alone.
+    const tools = toolDeclarations({
+      modeRequest: true,
+      listSessions: true,
+      sendToSession: true,
+    });
+    const withCore = fixedOverheadTokens(
+      CORE_FIXED_PROMPT + '\n\n' + DEFAULT_PLATO_BODY,
+      tools,
+    );
+    expect(LEGACY_OVERHEAD_TOKENS).toBe(withCore);
+    expect(LEGACY_OVERHEAD_TOKENS).toBeGreaterThan(
+      fixedOverheadTokens(DEFAULT_PLATO_BODY, tools),
+    );
+    expect(withCore).toBe(4851);
+    expect(fixedOverheadTokens(DEFAULT_PLATO_BODY, tools)).toBe(4278);
   });
 
   it('measures status with the request cap while the fold threshold stays uncapped', () => {

@@ -1,5 +1,6 @@
 import {
   COMPACT_SYSTEM_PROMPT,
+  CORE_FIXED_PROMPT,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_PLATO_BODY,
   applyFold,
@@ -141,13 +142,29 @@ export function withoutRawFoldSummaries(rows: readonly ChatRow[]): ChatRow[] {
 }
 
 /**
+ * D49jk: the tool set a host run offers when no measured overhead is known
+ * yet — the same set the VS Code fallback counts (D49jh): the base tools plus
+ * the mode request and the live-session tools.
+ */
+const LEGACY_TOOLS = toolDeclarations({
+  modeRequest: true,
+  listSessions: true,
+  sendToSession: true,
+});
+
+/**
  * Fixed prompt overhead estimate for a legacy session saved before the
  * context event carried a measured overhead. It is the base worker prompt plus
  * the default tool definitions, used only once a window is known.
+ *
+ * D49jk: the base worker prompt now starts with the built-in core layer before
+ * the bundled body (D49jh), so the estimate adds it the way the run joins them.
+ * With the core layer and the default tools this is 4,851 tokens, matching
+ * Core's estimate.
  */
 export const LEGACY_OVERHEAD_TOKENS = fixedOverheadTokens(
-  DEFAULT_PLATO_BODY,
-  toolDeclarations(),
+  CORE_FIXED_PROMPT + '\n\n' + DEFAULT_PLATO_BODY,
+  LEGACY_TOOLS,
 );
 
 /** The fixed overhead to measure retained memory with. */
