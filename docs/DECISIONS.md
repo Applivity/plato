@@ -13012,6 +13012,13 @@ from Plato. The gap is recorded as open, together with Anthropic and Gemini
 behind LiteLLM, observer caching and direct-provider price display, and is not
 fixed in the 2026-12-29 release.
 
+**Dated follow-up (2026-12-30) to the correction above.** D49ia (at the end of
+this file) adds explicit content-block cache markers for the five Qwen ids
+OpenRouter documents as supporting them, and for Claude behind a LiteLLM
+proxy. The rest of the `qwen/` family (including snapshot endpoints) still
+receives no marker; Gemini behind LiteLLM remains excluded on purpose (it
+already caches implicitly for free — see D49ia).
+
 **D49hv — the model may request a longer foreground shell timeout (VS Code 0.31.72; Visual Studio 0.5.52; CLI 0.5.33; Capability; 2026-12-28).**
 
 The foreground shell tool killed every command at a fixed 120 seconds. The
@@ -13245,3 +13252,79 @@ no public claim.
   2026-12-28 live state (CLI 0.5.33, VS Code 0.31.72, Visual Studio 0.5.52
   on five surfaces) remains recorded in the previous release-state entry
   above.
+
+**D49ia — explicit prompt-cache markers for Qwen on OpenRouter and Claude behind a LiteLLM proxy (not yet released; Capability; 2026-12-30).**
+
+Two routes that sent no cache marker and so got no prompt caching from Plato
+now get explicit markers on message content blocks, through one gate helper in
+the OpenAI-compatible adapter (`packages/core/src/providers/openai-compat.ts`).
+Markers are sent only when the caller asked for caching (`req.cache`); every
+other route and model stays byte-identical, with plain string content.
+
+- **Qwen on OpenRouter.** Host `openrouter.ai` (or a subdomain) and only the
+  five model ids OpenRouter's guide documents as supporting explicit caching:
+  `qwen/qwen3-max`, `qwen/qwen-plus`, `qwen/qwen3.6-plus`,
+  `qwen/qwen3-coder-plus`, `qwen/qwen3-coder-flash`. The text block of the last
+  user or tool message is sent as a content-part array with `cache_control:
+  {type: "ephemeral"}` on that block, which caches the growing conversation
+  prefix. No tool-definition marker and no request-root marker are sent (not
+  documented for Qwen). Snapshot endpoints (`qwen/qwen3.5-plus-02-15`,
+  `qwen/qwen3.5-flash-02-23`) and the rest of the `qwen/` family stay plain:
+  the guide explicitly excludes snapshots and says nothing about other ids.
+  `deepseek/deepseek-v3.2` is on OpenRouter's explicit list too, but it caches
+  automatically and is out of scope this round.
+- **Claude behind LiteLLM.** Gated on the `litellm` preset's connection id in
+  the model ref (`litellm:<model>`), NOT on a hostname, because LiteLLM is
+  self-hosted; a connection with any other id gets no marker even when its
+  hostname contains `litellm`. For the Claude family (`claude…`,
+  `anthropic/claude…`, `anthropic.claude…`) the system message is sent as a
+  text-block array with `cache_control` on its text block, and `cache_control`
+  is nested in the final tool's `function` object, mirroring the native
+  Anthropic adapter. No user-message checkpoints this round. LiteLLM's guide
+  gives 1,024 tokens as the minimum cacheable prefix for Anthropic; below it
+  caching is silently skipped. A hand-renamed LiteLLM connection (id not
+  `litellm`) is not matched — known limit of the connection-id gate.
+- **Gemini behind LiteLLM: deliberately excluded.** LiteLLM's guide says
+  Gemini 2.5 and newer already cache repeated prefixes implicitly for free;
+  sending `cache_control` moves the marked prefix into Google's
+  `cachedContents` object, disables implicit caching for that prefix, and
+  Google charges storage for each cache object. No `cache_control` is sent to
+  any Gemini model. Watch item: revisit if Google or LiteLLM changes that
+  billing, or if a Gemini model without implicit caching becomes relevant.
+
+**Docs read 2026-12-30.**
+- OpenRouter prompt-caching guide:
+  <https://openrouter.ai/docs/guides/features/prompt-caching> — Qwen needs
+  explicit `cache_control: {type: "ephemeral"}` on content blocks, "same syntax
+  as Anthropic explicit caching"; the example marks a text block inside a user
+  message; no maximum breakpoint count stated for Qwen; no system-message or
+  tool-definition marker documented for Qwen; the supported ids are the five
+  above; snapshot endpoints do not support explicit caching.
+- LiteLLM prompt caching:
+  <https://docs.litellm.ai/docs/completion/prompt_caching> — accepts
+  `cache_control` on OpenAI-format message content blocks (a system message as
+  an array of text blocks, marker on the text block); translates to Anthropic
+  native, Bedrock `cachePoint` and Gemini `cachedContents`; other providers
+  ignore it; Anthropic minimum 1,024 tokens (silently skipped below); Gemini
+  2.5+ caches implicitly for free and explicit markers switch the marked
+  prefix to billed `cachedContents` storage.
+- LiteLLM Anthropic provider:
+  <https://docs.litellm.ai/docs/providers/anthropic> — tool-definition caching
+  documented: `cache_control` nested inside the final tool's `function` object
+  in the OpenAI-compatible proxy shape.
+
+**Verification.** Core commit `52ef29f`. `tsc -b` clean; focused
+`cache.test.ts` 36 passed (10 new cases covering both gated routes, streaming,
+the allowlist and preset-not-hostname gate, and byte-identical ungated routes);
+full core suite 68 files / 1,716 passed (1 skipped); CLI suite 41 files / 581
+passed. Falsifiability check: disabling the gate failed 8 of the new cases;
+restored and green again. Local stub wire-shape proof (built `dist` adapter
+against a local HTTP stub; scripts and output in
+`plato-artifacts/d49ia-stub-verify.mjs` and `d49ia-stub-output.txt`) showed the
+exact Qwen user-last and tool-result-last bodies, the LiteLLM Claude body
+(system block plus final tool function), the unsupported-Qwen plain body, and
+byte-identical bodies for OpenAI direct and DeepSeek direct. **Paid Qwen call
+NOT yet run:** the lab box (10.0.10.110) was unreachable on 2026-12-30; the
+ready-to-run check is `plato-artifacts/d49ia-qwen-paid-check.mjs` (two cent-scale
+calls with the same prefix extended, then the tool-result-last case, with a
+system-block fallback only if last-block placement reports no cached tokens).
