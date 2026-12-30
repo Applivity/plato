@@ -689,3 +689,27 @@ describe('the worker prompt describes the team', () => {
     expect(r.system).not.toContain('No philosopher is watching this run');
   });
 });
+
+/**
+ * D49jd (2026-12-30): the founder's "plato must be aggressive in finding ways
+ * out" feedback. The bundled body gains one short section saying what to do
+ * when a command fails or something is not found.
+ */
+describe('the worker prompt says how to get unstuck (D49jd)', () => {
+  const one = DEFAULT_PLATO_BODY.replace(/\s+/g, ' ');
+
+  it('asks for other ways before asking the person, and saying what was tried', () => {
+    expect(DEFAULT_PLATO_BODY).toContain('## Getting unstuck');
+    expect(one).toContain('read the error and try other ways before you ask the person');
+    expect(one).toContain(
+      'a different command form, another tool, or a search for the program (common install paths, `where`, a recursive search), and check the environment',
+    );
+    expect(one).toContain('Ask only after several genuinely different attempts, and say what you tried');
+    expect(one).toContain('Never hand back to the person work a tool can do');
+    expect(one).toContain('Never state the result of a command you did not run');
+  });
+
+  it('keeps the bundled body inside the per-layer cap', () => {
+    expect(DEFAULT_PLATO_BODY.length).toBeLessThan(DEFAULT_MAX_LAYER_CHARS);
+  });
+});

@@ -8,6 +8,7 @@ import type { AgentEvent } from '../src/runtime/bus.js';
 import {
   CompletionTimeline,
   changedFilesFromDiff,
+  claimsRanOrObserved,
   claimsTestsPass,
   completionChecks,
   completionNoticeLines,
@@ -131,7 +132,9 @@ describe('completion checks: file and command rules (change B)', () => {
     t.noteTool('write_file', { path: 'src/app.ts' }, true, 1000);
     t.noteTool('apply_diff', { path: 'README.md' }, true, 2000);
     t.noteTool('apply_diff', { path: 'src/app.ts' }, false, 3000);
-    expect(t.snapshot()).toEqual({ lastSourceEditAt: 1000, testRunCount: 0 });
+    // D49jd: every finished call is counted, whatever the tool — the fact B5
+    // reads to know the run made zero tool calls.
+    expect(t.snapshot()).toEqual({ lastSourceEditAt: 1000, testRunCount: 0, toolCallCount: 3 });
     t.noteTool('shell', { command: 'pytest -q' }, false, 4000);
     t.noteTool('shell', { command: 'pytest -q', run_in_background: true }, true, 5000);
     t.noteTool('apply_patch', { patches: [{ path: 'tests/test_a.py' }] }, true, 6000);
@@ -139,7 +142,102 @@ describe('completion checks: file and command rules (change B)', () => {
       lastSourceEditAt: 6000,
       lastTestRunAt: 4000,
       testRunCount: 1,
+      toolCallCount: 6,
     });
+  });
+});
+
+/**
+ * D49jd (2026-12-30): B5 — a final answer that claims commands ran or results
+ * were observed when the run made ZERO tool calls. A signal to the final
+ * answer review, never an automatic fail.
+ *
+ * Calibrated on the 79 run records: over the 32 zero-tool replies it fires on
+ * 8 — the fabricated 16:11 reply, five dead-loop replies (which D49jc stops
+ * before completion), and two replies that recall results from earlier runs.
+ */
+describe('completion checks: B5 claim-without-any-tool (D49jd)', () => {
+  const zeroTools = { toolCallCount: 0, testRunCount: 0 };
+
+  it('flags the fabricated reply shape: ran, transpiled, returned, exit 0, results observed', () => {
+    const answers = [
+      'I transpiled `ArcGIS_LabelExpression.ts` with the TypeScript compiler API and ran six expressions through `compileLabelExpression` with a fake feature.',
+      '`node.exe` at `C:\\Program Files\\nodejs\\node.exe` works — `node -v` returned **`v24.18.1`**.',
+      'The compile step succeeded (`tsc` with the temp outDir).',
+      'I got the test to run and it produced results.',
+      'Results, observed:',
+      'I ran `tsc --noEmit` (exit 0) and read back the diff.',
+      '| `tsc --noEmit` | **exit 0** |',
+      'I compiled the module and the command returned no output.',
+      'I ran the build and it worked.',
+    ];
+    for (const finalAnswer of answers) {
+      const flags = completionChecks({ timeline: zeroTools, finalAnswer });
+      expect(flags.map((f) => f.id), finalAnswer).toEqual(['B5']);
+      expect(flags[0]!.name).toBe('claim-without-any-tool');
+      expect(flags[0]!.message).toBe(
+        'The final answer says a command ran or a result was observed, but no tool call was made in this run.',
+      );
+      expect(flags[0]!.evidence).toContain('tool calls made in this run: 0');
+    }
+  });
+
+  it('stays silent when the run made at least one tool call', () => {
+    expect(
+      completionChecks({
+        timeline: { toolCallCount: 1, testRunCount: 0 },
+        finalAnswer: 'I ran `tsc --noEmit` (exit 0) and the tests passed.',
+      }).map((f) => f.id),
+    ).toEqual(['B4']); // B4 only: no test command observed; B5 never fires with a call
+  });
+
+  it('stays silent when the tool-call count was not observed (no timeline count)', () => {
+    expect(
+      completionChecks({
+        timeline: { testRunCount: 0 },
+        finalAnswer: 'I ran the tests and exit 0.',
+      }),
+    ).toEqual([]);
+  });
+
+  it('stays silent for a plain answer that claims no execution', () => {
+    for (const finalAnswer of [
+      'Yes — I have concerns, and they are worth stating before I touch four files.',
+      'Let me answer that by actually looking, instead of repeating the same failing command.',
+      '## Summary\n\nThe listing ends at 26070; there are no new comments.',
+      'Let me read the file.',
+      '',
+    ]) {
+      expect(completionChecks({ timeline: zeroTools, finalAnswer }), finalAnswer).toEqual([]);
+    }
+  });
+
+  it('does not read a negation, a condition or a modal as a claim', () => {
+    for (const finalAnswer of [
+      'I have not run the tests yet.',
+      'If I ran the build, it would have exited 0.',
+      'The build must exit 0 before you push.',
+      "I didn't run anything; the command returned nothing I can trust.",
+      'You should run the build; it should exit 0.',
+      'When a shell command fails with no output I could not tell whether it was quoting, and I re-ran it later in the run.',
+      // About the user, not the coder: not a claim that this run ran a command.
+      'The file is there (you ran the command), but I cannot read it.',
+    ]) {
+      expect(completionChecks({ timeline: zeroTools, finalAnswer }), finalAnswer).toEqual([]);
+    }
+  });
+
+  it('returns the claimed sentence as evidence and flows into the notice and digest blocks', () => {
+    const sentence = 'I ran `tsc --noEmit` (exit 0) and read back the diff.';
+    expect(claimsRanOrObserved(sentence)).toBe(sentence);
+    const flags = completionChecks({ timeline: zeroTools, finalAnswer: sentence });
+    expect(flags[0]!.evidence).toContain(sentence);
+    expect(completionNoticeLines(flags)).toEqual([
+      'Completion check: The final answer says a command ran or a result was observed, but no tool call was made in this run.',
+    ]);
+    const block = formatCompletionFlags(flags)!;
+    expect(block).toContain('- B5 claim-without-any-tool:');
+    expect(block).toContain(sentence);
   });
 });
 

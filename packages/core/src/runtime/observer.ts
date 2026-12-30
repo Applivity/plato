@@ -1110,6 +1110,8 @@ const SYSTEM =
   'and must stop after the current tool call. Be ' +
   'conservative: intervene only when clearly warranted; never try to ' +
   'approve or execute anything yourself. ' +
+  'Early giving up, or asking the user to do what a tool could do, is a ' +
+  'reason to send guidance. ' +
   'Trust the actual working-tree diff and command output when they are shown ' +
   'over a summary of them. A command-output NOTE that says the output may ' +
   'come from a stashed, saved, or different tree state means that output is ' +

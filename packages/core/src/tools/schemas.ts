@@ -271,7 +271,7 @@ export function toolDeclarations(opts: ToolDeclarationOpts = {}): CanonicalTool[
     {
       name: 'shell',
       description:
-        'Run a shell command inside the workspace root. Blocks for up to 120s by default, then the command is killed; pass timeout_ms for a slow command, up to 600000 (10 minutes). For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output.',
+        'Run a shell command inside the workspace root. Blocks for up to 120s by default, then the command is killed; pass timeout_ms for a slow command, up to 600000 (10 minutes). For a long-running command (a dev server, a watch mode, a slow build) pass run_in_background and read it with bash_output. On Windows the command runs through cmd.exe (ComSpec). To run PowerShell from it, use powershell -NoProfile -Command "..." on one line, with single quotes inside.',
       parameters: {
         type: 'object',
         properties: {

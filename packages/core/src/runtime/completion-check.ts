@@ -5,13 +5,14 @@
  */
 import type { AgentBus } from './bus.js';
 
-export type CompletionFlagId = 'B1' | 'B2' | 'B3' | 'B4';
+export type CompletionFlagId = 'B1' | 'B2' | 'B3' | 'B4' | 'B5';
 
 export type CompletionFlagName =
   | 'existing-test-modified'
   | 'stash-left'
   | 'no-test-after-edit'
-  | 'claim-without-recent-run';
+  | 'claim-without-recent-run'
+  | 'claim-without-any-tool';
 
 export interface CompletionFlag {
   id: CompletionFlagId;
@@ -50,6 +51,13 @@ export interface RunTimelineEvidence {
   lastTestRunAt?: number;
   /** How many test or verification commands ran during the run. */
   testRunCount?: number;
+  /**
+   * D49jd (2026-12-30): how many tool calls finished in this run — every call
+   * the host fed to CompletionTimeline.noteTool. B5 fires only when this is
+   * exactly 0; when it is absent (a caller that does not observe it) B5 stays
+   * silent, because a fact that was not observed gets no flag.
+   */
+  toolCallCount?: number;
 }
 
 export interface CompletionCheckInput {
@@ -192,19 +200,23 @@ function editPaths(tool: string, args: unknown): string[] {
 }
 
 /**
- * Shared edit/test timeline for B3 and B4. The host feeds every finished tool
- * call (bus `tool-event`, phase `done`) and passes `snapshot()` at the final
- * answer. Rules: a successful edit-tool call on a non-documentation path sets
- * `lastSourceEditAt`; a finished foreground shell command that matches
+ * Shared edit/test timeline for B3, B4 and B5. The host feeds every finished
+ * tool call (bus `tool-event`, phase `done`) and passes `snapshot()` at the
+ * final answer. Rules: a successful edit-tool call on a non-documentation path
+ * sets `lastSourceEditAt`; a finished foreground shell command that matches
  * `isTestCommand` sets `lastTestRunAt` and increments `testRunCount` (a failing
- * test run is still a run). Shell-made edits are not observed.
+ * test run is still a run); every finished call, whatever the tool, increments
+ * `toolCallCount` (D49jd). Shell-made edits are not observed.
  */
 export class CompletionTimeline {
   private lastSourceEditAt: number | undefined;
   private lastTestRunAt: number | undefined;
   private testRunCount = 0;
+  /** D49jd: every finished tool call, of any tool, for B5. */
+  private toolCallCount = 0;
 
   noteTool(tool: string, args: unknown, ok: boolean, at: number = Date.now()): void {
+    this.toolCallCount += 1;
     if (tool === 'shell') {
       if (typeof args !== 'object' || args === null) return;
       const a = args as Record<string, unknown>;
@@ -231,6 +243,7 @@ export class CompletionTimeline {
         : { lastSourceEditAt: this.lastSourceEditAt }),
       ...(this.lastTestRunAt === undefined ? {} : { lastTestRunAt: this.lastTestRunAt }),
       testRunCount: this.testRunCount,
+      toolCallCount: this.toolCallCount,
     };
   }
 }
@@ -256,6 +269,58 @@ export function claimsTestsPass(finalAnswer: string): string | null {
   for (const sentence of sentences) {
     if (CLAIM_NEGATIVE.test(sentence)) continue;
     if (CLAIM_POSITIVE.some((re) => re.test(sentence))) {
+      return clip(sentence, 200);
+    }
+  }
+  return null;
+}
+
+/**
+ * D49jd (2026-12-30): sentences that say a command ran, was compiled or
+ * transpiled, or returned a value — the fabricated-answer shape seen in the
+ * 2026-12-30 runs, where a reply with zero tool calls reported "node -v
+ * returned v24.18.1", "The compile step succeeded", "Results, observed:" and
+ * an exit code of 0. Kept narrow on purpose: only a statement that an
+ * execution produced something matches. Each pattern is matched against the
+ * sentence with markdown emphasis (`*`, backticks) removed.
+ */
+const CLAIM_EXECUTED: RegExp[] = [
+  /\bI(?:'ve|\s+have)?\s+(?:just\s+|then\s+|also\s+|already\s+)?(?:re-?ran|ran(?!\s+into)|compiled|transpiled|executed|invoked|launched)\b/i,
+  // "ran the" is the coder's own claim; "you ran the command" is about the user.
+  /(?<!you )\bran\s+the\s+(?:command|tests?|script|build|suite|checks?|code|program|tool)\b/i,
+  /\b(?:the\s+)?(?:command|shell|script|build|compile|test)\s+(?:returned|printed|produced|gave|exited|reported)\b/i,
+  /\breturned\s+v?\d+(?:\.\d+)+/i,
+  /\bexit(?:ed)?\s*(?:with\s+)?(?:code\s+|status\s+)?0\b/i,
+  /\bresults?,\s*observed\b/i,
+  /\b(?:compile|build|transpile|test)\b[^.\n]{0,24}\bsucceeded\b/i,
+  /\b(?:it|the (?:test|script|command|build|run))\s+(?:produced|printed|returned|gave)\s+(?:results?|output|v?\d+\.\d+)/i,
+  /\bI\s+got\s+(?:the\s+)?(?:tests?|script|command|it)\s+to\s+run\b/i,
+];
+
+/** A negated, conditional or hypothetical sentence is not a claim. */
+const CLAIM_EXECUTED_NEGATIVE =
+  /\b(?:not|never|must|should|would|will|could|may|might|whether|if|unless|expect(?:ed|s)?|except|need(?:s)?\s+to|have\s+to|has\s+to|cannot)\b|n't\b/i;
+
+function stripEmphasis(text: string): string {
+  return text.replace(/[`*]/g, '');
+}
+
+/**
+ * Returns the sentence that claims a command ran or a result was observed,
+ * or null. Negated, conditional and hypothetical sentences are not claims.
+ * This is a signal to the final-answer review (B5), never an automatic fail:
+ * on the 79-record corpus it fires on 8 of the 32 zero-tool replies, and five
+ * of those are dead-loop replies that D49jc now stops before completion.
+ */
+export function claimsRanOrObserved(finalAnswer: string): string | null {
+  const sentences = finalAnswer
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  for (const sentence of sentences) {
+    const plain = stripEmphasis(sentence);
+    if (CLAIM_EXECUTED_NEGATIVE.test(plain)) continue;
+    if (CLAIM_EXECUTED.some((re) => re.test(plain))) {
       return clip(sentence, 200);
     }
   }
@@ -362,7 +427,32 @@ function checkB4(
   };
 }
 
-/** Runs B1–B4 over the evidence. Same input, same flags, no model call. */
+/**
+ * D49jd (2026-12-30): the fabricated-answer flag. Fires only when the run
+ * finished ZERO tool calls and the final answer claims a command ran or a
+ * result was observed. Used as a signal to the final-answer review, never an
+ * automatic failure.
+ */
+function checkB5(
+  timeline: RunTimelineEvidence | undefined,
+  finalAnswer: string | undefined,
+): CompletionFlag | null {
+  if (timeline === undefined || finalAnswer === undefined) return null;
+  // Only an observed zero counts: a caller that does not count tool calls
+  // gets no flag, because a fact that was not observed stays silent.
+  if (timeline.toolCallCount !== 0) return null;
+  const claim = claimsRanOrObserved(finalAnswer);
+  if (claim === null) return null;
+  return {
+    id: 'B5',
+    name: 'claim-without-any-tool',
+    message:
+      'The final answer says a command ran or a result was observed, but no tool call was made in this run.',
+    evidence: clip(`claim: "${claim}"; tool calls made in this run: 0`, MAX_FACT_CHARS),
+  };
+}
+
+/** Runs B1–B5 over the evidence. Same input, same flags, no model call. */
 export function completionChecks(input: CompletionCheckInput): CompletionFlag[] {
   const flags: CompletionFlag[] = [];
   for (const flag of [
@@ -370,6 +460,7 @@ export function completionChecks(input: CompletionCheckInput): CompletionFlag[] 
     checkB2(input.stash),
     checkB3(input.timeline),
     checkB4(input.timeline, input.finalAnswer),
+    checkB5(input.timeline, input.finalAnswer),
   ]) {
     if (flag !== null) flags.push(flag);
   }

@@ -1463,3 +1463,26 @@ describe('evidence manifest in the run record (change D′, D49hs)', () => {
     }
   });
 });
+
+describe('the observer is told to guide early giving up (D49jd)', () => {
+  it('names giving up early and handing tool work to the user as a reason to send guidance', async () => {
+    let system = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          system = req.system;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    await o.observe('t', []);
+    expect(system.replace(/\s+/g, ' ')).toContain(
+      'Early giving up, or asking the user to do what a tool could do, is a reason to send guidance.',
+    );
+  });
+});

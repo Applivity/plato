@@ -1207,3 +1207,14 @@ describe('line-ending aware edits through the tools (D49hw)', () => {
     expect(readFileSync(join(root, 'crlf.ts'), 'utf8')).toBe(CRLF_FILE);
   });
 });
+
+describe('the shell description says how Windows runs the command (D49jd)', () => {
+  it('names cmd.exe (ComSpec) and the one-line PowerShell form', () => {
+    const shell = toolDeclarations().find((d) => d.name === 'shell');
+    expect(shell).toBeDefined();
+    expect(shell!.description).toContain('On Windows the command runs through cmd.exe (ComSpec).');
+    expect(shell!.description).toContain(
+      'To run PowerShell from it, use powershell -NoProfile -Command "..." on one line, with single quotes inside.',
+    );
+  });
+});
