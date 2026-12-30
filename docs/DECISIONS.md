@@ -13323,11 +13323,43 @@ against a local HTTP stub; scripts and output in
 `plato-artifacts/d49ia-stub-verify.mjs` and `d49ia-stub-output.txt`) showed the
 exact Qwen user-last and tool-result-last bodies, the LiteLLM Claude body
 (system block plus final tool function), the unsupported-Qwen plain body, and
-byte-identical bodies for OpenAI direct and DeepSeek direct. **Paid Qwen call
-NOT yet run:** the lab box (10.0.10.110) was unreachable on 2026-12-30; the
-ready-to-run check is `plato-artifacts/d49ia-qwen-paid-check.mjs` (two cent-scale
-calls with the same prefix extended, then the tool-result-last case, with a
-system-block fallback only if last-block placement reports no cached tokens).
+byte-identical bodies for OpenAI direct and DeepSeek direct.
+
+**Paid Qwen check, run 2026-12-30 on the lab box** with `qwen/qwen3-coder-flash`;
+`qwen/qwen3-coder-plus` returned HTTP 404 ("deprecated on Oct 9, 2026") and
+`qwen/qwen3-max` is not in OpenRouter's `/models` list, so those two documented
+ids are no longer live (the allowlist is unchanged; the three live documented
+ids are `qwen/qwen-plus`, `qwen/qwen3.6-plus` and `qwen/qwen3-coder-flash`).
+Script `plato-artifacts/d49ia-qwen-paid-check.mjs`; outputs
+`d49ia-paid-output.txt`, `d49ia-qwen-tool-diag-output.txt` and
+`d49ia-qwen-loop-diag-output.txt`.
+
+- Baseline, no marker: two identical 2,697-token calls, cached 0 and write 0
+  both times — Qwen on OpenRouter does not cache implicitly; explicit markers
+  are required (matches the guide).
+- User-last: call 1 wrote 2,693 tokens (prompt 2,697, cached 0, $0.000673);
+  call 2 with the prefix extended read 2,693 cached tokens and wrote 34
+  (prompt 2,731, $0.000063).
+- Tool-result-last: call 1 wrote only 259 tokens (the prefix before the tool
+  message, not the tool content; prompt 2,961, $0.000606); call 2 read those
+  259 and wrote 2,719 (prompt 2,995, $0.000673). A follow-up diagnostic with an
+  identical marked tool-last request showed cached 259 / write 0 while an
+  unmarked copy showed 0 / 0: a marker on a role `tool` message caches the
+  prefix BEFORE that message, not the tool content itself. In a three-turn
+  tool loop (all three requests ending with a marked tool result, fresh
+  prefix) the growing history was cached and read each turn: turn 1 prompt
+  1,154 write 260; turn 2 prompt 1,620 cached 260 write 906; turn 3 prompt
+  1,756 cached 1,166 write 466. The shipped placement therefore works:
+  user-last caches the marked block; tool-last caches everything before the
+  newest tool result, and each new tool result enters the cache on the
+  following turn.
+- System-block fallback: not needed and not run (last-block placement reported
+  cached tokens).
+- Actual spend: $0.004841 total (paid check $0.003097, tool diagnostic
+  $0.001008, loop diagnostic $0.000736; the first attempt hit the deprecated
+  model with 404 and cost $0), under the $0.05 cap.
+- Watch item: OpenRouter's guide lists two ids that are no longer live and no
+  Qwen 3.7/3.8 model; refresh the allowlist when the guide is updated.
 
 **D49ib — `/autocompact [percent]` sets the auto-compaction threshold from the terminal (not yet released; CLI; Capability; 2026-12-30).**
 
