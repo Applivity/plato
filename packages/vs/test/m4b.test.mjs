@@ -224,10 +224,11 @@ try {
   const slashMeta = await waitPost((m) => m.type === 'slash-meta', 'slash-meta', mark);
   assert.ok(Array.isArray(slashMeta.commands), 'slash-meta carries commands list');
   const cmdIds = slashMeta.commands.map((c) => c.id);
+  // D49ig: the composer's New chat row (/clear is its alias) joins the list.
   assert.deepEqual(
     cmdIds.sort(),
-    ['compact', 'history', 'queue', 'skills', 'system-prompt', 'undo'].sort(),
-    'all 6 slash commands are published',
+    ['compact', 'history', 'new', 'queue', 'skills', 'system-prompt', 'undo'].sort(),
+    'all 7 slash commands are published',
   );
 
   for (const c of slashMeta.commands) {
