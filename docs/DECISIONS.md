@@ -13586,3 +13586,40 @@ already posts `open-external` for every link. Files:
   opener puts one notice in the chat; the C# handler, opener and navigation
   backstop are present. Visual Studio's own browser launch is a field check.
   VS host suite on macOS: 34 files, 0 failed.
+
+**D49ik — Visual Studio raises an attention notice for a hidden chat pane (not yet released; Visual Studio; Capability; 2026-12-30).**
+
+The Visual Studio shim's panel now carries the optional `notifyAttention(message)`
+hook the shared host calls (D49ih). The shell reports whether the pane is the
+tab on screen: the tool window's show/hide events (`SetPaneVisible`) send
+`panel.visible { visible }` to the sidecar, and the shim's panel answers
+`active` from it. With the pane hidden the host's own check reaches
+`panel.notifyAttention(message)`; the shim forwards it as `panel.attention
+{ message }`, and the C# tool window (`PlatoToolWindow.OnPanelAttention`)
+flashes the Visual Studio main window's taskbar button until it comes to the
+foreground and shows the sentence in a main-window info bar with a "Show chat"
+button that reveals the tool window frame (`Frame.Show()`). The shell never
+uses `showInformationMessage`, which is a modal dialog in Visual Studio.
+Because the shim has no `window.state`, the shared host reads the Visual Studio
+window as focused: a hidden pane notifies, while a visible pane in an unfocused
+Visual Studio window does not flash. Files: `packages/vs/host/shim/vscode.ts`,
+`packages/vs/host/main.ts`, `packages/vs/src/Plato.Vs/Bridge/SidecarHost.cs`,
+`packages/vs/src/Plato.Vs/Native/Notices.cs`,
+`packages/vs/src/Plato.Vs/PlatoToolWindow.cs`,
+`packages/vs/src/Plato.Vs/PlatoWebViewControl.xaml.cs`,
+`test/attention-vs.test.mjs`.
+
+- **Why.** D49ih's Visual Studio lane: a question or permission in a hidden
+  Plato tab had no signal.
+- **Decision.** The notice triggers on a hidden pane only (the shell's own
+  show/hide events). No `window.state` or foreground polling was added: the
+  shared host treats a missing `window.state` as focused, and a docked tool
+  window has no reliable, event-driven signal for the IDE losing the
+  foreground. A field check can add it later if wanted.
+- **Verification.** `attention-vs.test.mjs` through the real sidecar bundle: a
+  pane on screen raises nothing; `panel.visible` false makes the next approval
+  card raise one `panel.attention` carrying "Plato needs your answer in “Fix
+  the parser”."; the flag resets per card; showing the pane silences the next
+  card; a question card notifies; the C# flash, info bar, "Show chat" reveal
+  and pane report are present. The flash, info bar and reveal themselves are a
+  field check. VS host suite on macOS: 34 files, 0 failed.

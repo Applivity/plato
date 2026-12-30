@@ -113,6 +113,7 @@ namespace Plato.Vs
         private bool _drainingOutbox;
         private int _navigationGeneration;
         private bool _paneHidden;
+        private bool? _reportedPaneVisible;
         private bool _restoreFocusOnShow;
         private bool _focusRestorePending;
         private bool _focusRestoreInFlight;
@@ -213,6 +214,34 @@ namespace Plato.Vs
             }
         }
 
+        /// <summary>
+        /// D49ik: tells the sidecar whether this pane is the tab on screen.
+        /// The shared host asks the panel whether it is active before it
+        /// raises an attention notice, and the Visual Studio shim's panel
+        /// answers from this. A send before the sidecar runs is dropped; the
+        /// start of the chat reports the state again (force).
+        /// </summary>
+        private void ReportPaneVisible(bool visible, bool force = false)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!force && _reportedPaneVisible == visible)
+            {
+                return;
+            }
+
+            var sidecar = _sidecar;
+            if (sidecar == null || !sidecar.IsRunning)
+            {
+                _reportedPaneVisible = null;
+                return;
+            }
+
+            _reportedPaneVisible = visible;
+            _ = sidecar.NotifyAsync("panel.visible", new { visible }).ContinueWith(
+                task => { _ = task.Exception; },
+                TaskContinuationOptions.OnlyOnFaulted);
+        }
+
         private async Task WaitForSurfaceAsync()
         {
             while (!_disposed && !SurfaceReady)
@@ -241,6 +270,7 @@ namespace Plato.Vs
                 return;
             }
 
+            ReportPaneVisible(visible);
             var view = _webView;
             if (!visible)
             {
@@ -1042,6 +1072,9 @@ namespace Plato.Vs
                 return;
             }
 
+            // D49ik: the sidecar is running now, so it learns whether this
+            // pane is the tab on screen before the chat can ask for attention.
+            ReportPaneVisible(!_paneHidden, force: true);
             await _sidecar.RequestAsync("command", new { command = "plato.openChat" }, TimeSpan.FromSeconds(30));
         }
 

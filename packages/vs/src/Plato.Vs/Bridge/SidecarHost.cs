@@ -107,6 +107,12 @@ namespace Plato.Vs.Bridge
         public event Action<string>? WebviewHtml;
         public event Action<JToken>? WebviewPost;
         public event Action? PanelReveal;
+        /// <summary>
+        /// D49ik: an approval or question card is waiting while the pane is
+        /// not on screen. The message is the text the shared host wrote. Raised
+        /// on the reader thread; the window marshals to the UI thread.
+        /// </summary>
+        public event Action<string>? PanelAttention;
         public event Action? PanelDisposed;
         public event Action<int>? Exited;
 
@@ -535,6 +541,9 @@ namespace Plato.Vs.Bridge
                     break;
                 case "panel.reveal":
                     PanelReveal?.Invoke();
+                    break;
+                case "panel.attention":
+                    PanelAttention?.Invoke(parameters.Value<string>("message") ?? string.Empty);
                     break;
                 case "panel.disposed":
                     PanelDisposed?.Invoke();

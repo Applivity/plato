@@ -5,6 +5,7 @@ using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Plato.Vs.Bridge;
+using Plato.Vs.Native;
 
 namespace Plato.Vs
 {
@@ -46,6 +47,7 @@ namespace Plato.Vs
                 Slot.StateId);
             WebViewControl = new PlatoWebViewControl(_sidecar, Slot.SkipAutoOpen);
             Content = WebViewControl;
+            _sidecar.PanelAttention += OnPanelAttention;
             package.RegisterWindow(this);
             package.RememberWindow(Slot);
         }
@@ -57,6 +59,103 @@ namespace Plato.Vs
         internal SidecarHost Sidecar => _sidecar;
 
         public Task ShutdownAsync() => _sidecar.StopAsync(true);
+
+        /// <summary>
+        /// D49ik: an approval or a question card is waiting in this chat and
+        /// its pane is not the tab on screen. Flash the taskbar and put the
+        /// host's sentence in a main-window info bar whose "Show chat" button
+        /// brings this window forward. Nothing here is modal: the Visual
+        /// Studio information message is a dialog, so it is never used.
+        /// </summary>
+        private void OnPanelAttention(string message)
+        {
+            _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                try
+                {
+                    if (string.IsNullOrEmpty(message))
+                    {
+                        return;
+                    }
+
+                    _sidecar.LogNote("attention raised");
+                    FlashTaskbar();
+                    var package = PlatoPackage.Instance;
+                    if (package == null)
+                    {
+                        return;
+                    }
+
+                    var shown = Notices.ShowInfoBar(
+                        package,
+                        "info",
+                        message,
+                        new[] { "Show chat" },
+                        action =>
+                        {
+                            if (action == "Show chat")
+                            {
+                                Reveal();
+                            }
+                        });
+                    if (!shown)
+                    {
+                        // No info-bar host: the status line still carries the words.
+                        Notices.ShowStatus(package, message);
+                    }
+                }
+                catch (Exception error)
+                {
+                    _sidecar.LogNote(
+                        "attention failed: " + error.GetType().Name + ": " + error.Message);
+                }
+            });
+        }
+
+        /// <summary>
+        /// D49ik: brings this window's tab to the front (the attention
+        /// notice's "Show chat" button).
+        /// </summary>
+        private void Reveal()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                Frame?.Show();
+            }
+            catch (Exception error)
+            {
+                _sidecar.LogNote("reveal failed: " + error.GetType().Name + ": " + error.Message);
+            }
+        }
+
+        /// <summary>
+        /// D49ik: flashes the Visual Studio main window's taskbar button
+        /// until the window comes to the foreground. The shell names its main
+        /// window; the tool window frame is the fallback.
+        /// </summary>
+        private void FlashTaskbar()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (ServiceProvider.GlobalProvider.GetService(typeof(SVsUIShell)) is IVsUIShell shell
+                && shell.GetDialogOwnerHwnd(out var main) == VSConstants.S_OK
+                && main != IntPtr.Zero)
+            {
+                Notices.FlashTaskbar(main);
+                return;
+            }
+
+            var frame = Frame;
+            if (frame != null
+                && frame.GetProperty((int)__VSFPROPID.VSFPROPID_Hwnd, out var value) == VSConstants.S_OK)
+            {
+                var handle = value is IntPtr pointer
+                    ? pointer
+                    : value is int bits ? new IntPtr(bits) : IntPtr.Zero;
+                Notices.FlashTaskbar(handle);
+            }
+        }
 
         /// <summary>
         /// Activation is what makes a command act on the window the user is

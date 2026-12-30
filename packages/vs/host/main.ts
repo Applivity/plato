@@ -25,7 +25,7 @@ import type {
   ShimTransport,
   StagedSelection,
 } from './shim/vscode.ts';
-import { __setRoot } from './shim/vscode.ts';
+import { __setRoot, __setPanelVisible } from './shim/vscode.ts';
 
 /* -------------------------------------------------------------- transport */
 
@@ -137,6 +137,11 @@ const transport: ShimTransport = {
   },
   reveal(): void {
     notify('panel.reveal');
+  },
+  attention(message: string): void {
+    // D49ik: an approval or question card is waiting while the pane is not
+    // on screen; the shell flashes and says so.
+    notify('panel.attention', { message });
   },
   disposed(): void {
     notify('panel.disposed');
@@ -299,6 +304,14 @@ async function handleRequest(message: {
         } else {
           panel?.dispose?.();
         }
+        result = { ok: true };
+        break;
+      }
+      case 'panel.visible': {
+        // D49ik: the shell reports whether this pane is the tab on screen.
+        // The shim's panel answers `active` from it, so the shared host's
+        // attention check can reach panel.notifyAttention for a hidden tab.
+        __setPanelVisible(params['visible'] === true);
         result = { ok: true };
         break;
       }

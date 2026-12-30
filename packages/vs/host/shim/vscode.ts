@@ -32,6 +32,12 @@ export interface ShimTransport {
   setHtml(html: string): void;
   post(msg: unknown): void;
   reveal(): void;
+  /**
+   * D49ik: an approval or a question card is waiting while this pane is not
+   * the tab on screen. A notification (no reply); the shell flashes its
+   * taskbar button and shows the message.
+   */
+  attention?(message: string): void;
   disposed(): void;
   request(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
@@ -854,15 +860,32 @@ class WebviewPanelImpl {
     };
   }
 
+  /**
+   * D49ik: whether this pane is the tab on screen, as the shell reports it
+   * (`panel.visible`). The shared host asks this before it raises an
+   * attention notice, so a hidden tab reaches `notifyAttention`. Until the
+   * shell says otherwise the pane counts as shown.
+   */
   get active(): boolean {
-    return true;
+    return panelVisible;
   }
   get visible(): boolean {
-    return true;
+    return panelVisible;
   }
 
   reveal(): void {
     cfg().transport.reveal();
+  }
+
+  /**
+   * D49ik: an approval or a question card is waiting in this chat while the
+   * pane is not on screen. Forwarded to the shell as `panel.attention`; the
+   * shell owns the flash and the notice. Visual Studio's information message
+   * is a modal dialog, so it is never used here.
+   */
+  notifyAttention(message: string): void {
+    if (typeof message !== 'string' || message.length === 0) return;
+    cfg().transport.attention?.(message);
   }
 
   /**
@@ -894,6 +917,16 @@ class WebviewPanelImpl {
 }
 
 let livePanel: WebviewPanelImpl | null = null;
+
+/**
+ * D49ik: the pane's on-screen state. The shell reports it with the
+ * `panel.visible` notification (the tool window's show/hide events).
+ */
+let panelVisible = true;
+
+export function __setPanelVisible(visible: boolean): void {
+  panelVisible = visible;
+}
 
 /* ---------------------------------------------------------------- workspace */
 
@@ -953,6 +986,8 @@ export interface WebviewPanel {
     onDidReceiveMessage(cb: (msg: any) => unknown): Disposable;
   };
   reveal(viewColumn?: number, preserveFocus?: boolean): void;
+  /** D49ik: the shared host's optional attention hook (Visual Studio only). */
+  notifyAttention?(message: string): void;
   onDidDispose: Event<DisposeOptions | undefined>;
   dispose(): void;
 }
@@ -2126,6 +2161,7 @@ export function __configure(next: ShimConfig): void {
   mkdirSync(next.stateDir, { recursive: true });
   __setRoot(next.root);
   livePanel = null;
+  panelVisible = true;
   commandMap.clear();
 }
 

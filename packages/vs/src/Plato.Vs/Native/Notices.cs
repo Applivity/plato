@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Imaging;
 using Microsoft.VisualStudio.Shell;
@@ -93,6 +94,48 @@ namespace Plato.Vs.Native
                 bar.SetText("Plato: " + message);
             }
         }
+
+        // FLASHW_ALL flashes the caption and the taskbar button;
+        // FLASHW_TIMERNOFG keeps flashing until the window is in the foreground.
+        private const uint FlashAll = 0x00000003;
+        private const uint FlashTimerNoForeground = 0x0000000C;
+
+        /// <summary>
+        /// D49ik: flashes the window's taskbar button until it comes to the
+        /// foreground. Visual Studio's information message is a modal dialog,
+        /// so the taskbar flash is the non-blocking "needs you" signal.
+        /// </summary>
+        public static void FlashTaskbar(IntPtr hwnd)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var info = new FLASHWINFO
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO)),
+                hwnd = hwnd,
+                dwFlags = FlashAll | FlashTimerNoForeground,
+                uCount = 0,
+                dwTimeout = 0,
+            };
+            FlashWindowEx(ref info);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FLASHWINFO
+        {
+            public uint cbSize;
+            public IntPtr hwnd;
+            public uint dwFlags;
+            public uint uCount;
+            public uint dwTimeout;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
 
         private sealed class Sink : IVsInfoBarUIEvents
         {
