@@ -4,10 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   FILE_MENU_LIMIT,
+  absoluteMenu,
+  absoluteParts,
   fileInsertion,
   fileMenu,
   fileToken,
+  isAbsoluteQuery,
   matchFiles,
+  readAbsoluteDir,
   workspaceFiles,
 } from '../src/fileCompletion.js';
 
@@ -118,5 +122,112 @@ describe('the workspace listing', () => {
     expect(files).toContain('ignored/hidden.txt');
     expect(files).not.toContain('.env');
     expect(files.some((file) => file.startsWith('node_modules/'))).toBe(false);
+  });
+});
+
+describe('absolute @ completion (D49iy)', () => {
+  function home(): string {
+    const root = mkdtempSync(join(tmpdir(), 'plato-abs-test-'));
+    const dir = join(root, 'home');
+    mkdirSync(join(dir, 'Documents', 'work'), { recursive: true });
+    mkdirSync(join(dir, 'Downloads'), { recursive: true });
+    mkdirSync(join(dir, '.ssh'), { recursive: true });
+    writeFileSync(join(dir, 'notes.txt'), 'x');
+    writeFileSync(join(dir, 'Documents', 'plan.md'), 'x');
+    writeFileSync(join(dir, '.env'), 'SECRET=1\n');
+    writeFileSync(join(dir, 'secrets.json'), '{}');
+    return dir;
+  }
+
+  it('recognises only / and ~/ tokens as absolute', () => {
+    expect(isAbsoluteQuery('/Users/me')).toBe(true);
+    expect(isAbsoluteQuery('~/Desktop')).toBe(true);
+    expect(isAbsoluteQuery('/')).toBe(true);
+    expect(isAbsoluteQuery('~/')).toBe(true);
+    expect(isAbsoluteQuery('src/team.ts')).toBe(false);
+    expect(isAbsoluteQuery('~')).toBe(false);
+    expect(isAbsoluteQuery('')).toBe(false);
+  });
+
+  it('splits a token into the one folder to read and the typed segment', () => {
+    expect(absoluteParts('/Users/me/Do')).toEqual({
+      readDir: '/Users/me/',
+      shownDir: '/Users/me/',
+      fragment: 'Do',
+    });
+    expect(absoluteParts('/', '/home/me')).toEqual({
+      readDir: '/',
+      shownDir: '/',
+      fragment: '',
+    });
+    expect(absoluteParts('~/Doc', '/home/me')).toEqual({
+      readDir: '/home/me',
+      shownDir: '~/',
+      fragment: 'Doc',
+    });
+    expect(absoluteParts('~/Documents/w', '/home/me')).toEqual({
+      readDir: '/home/me/Documents/',
+      shownDir: '~/Documents/',
+      fragment: 'w',
+    });
+    expect(absoluteParts('src/team.ts')).toBeNull();
+  });
+
+  it('lists one folder: folders first, then files, never dot-names or protected names', () => {
+    const dir = home();
+    const entries = readAbsoluteDir(dir, '~/');
+    expect(entries).toEqual([
+      { path: '~/Documents', kind: 'dir' },
+      { path: '~/Downloads', kind: 'dir' },
+      { path: '~/notes.txt', kind: 'file' },
+    ]);
+  });
+
+  it('filters by the typed segment and keeps the typed prefix in the choice', () => {
+    const dir = home();
+    const entries = readAbsoluteDir(dir, '~/');
+    const menu = absoluteMenu(entries, { start: 0, query: '~/doc' }, dir);
+    expect(menu.choices).toEqual([{ path: '~/Documents', kind: 'dir' }]);
+    expect(menu.total).toBe(1);
+    expect(paths(absoluteMenu(entries, { start: 0, query: '~/' }, dir).choices)).toEqual([
+      '~/Documents',
+      '~/Downloads',
+      '~/notes.txt',
+    ]);
+    expect(fileInsertion(menu.choices[0]!)).toBe('@~/Documents/');
+    expect(fileInsertion({ path: '~/notes.txt', kind: 'file' })).toBe('@~/notes.txt ');
+    expect(absoluteMenu(entries, { start: 0, query: '~/nope' }, dir)).toEqual({
+      token: { start: 0, query: '~/nope' },
+      choices: [],
+      total: 0,
+    });
+  });
+
+  it('lists an absolute folder under / as typed', () => {
+    const root = mkdtempSync(join(tmpdir(), 'plato-abs-root-'));
+    mkdirSync(join(root, 'alpha'), { recursive: true });
+    writeFileSync(join(root, 'a.txt'), 'x');
+    writeFileSync(join(root, 'beta.txt'), 'x');
+    const shown = `${root}/`;
+    const entries = readAbsoluteDir(root, shown);
+    expect(paths(entries)).toEqual([`${root}/alpha`, `${root}/a.txt`, `${root}/beta.txt`]);
+    const menu = absoluteMenu(entries, { start: 0, query: `${root}/b` });
+    expect(paths(menu.choices)).toEqual([`${root}/beta.txt`]);
+    expect(fileInsertion(menu.choices[0]!)).toBe(`@${root}/beta.txt `);
+  });
+
+  it('caps a large folder at the menu limit and keeps the true count', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'plato-abs-many-'));
+    for (let index = 0; index < 60; index += 1) {
+      writeFileSync(join(dir, `file-${index}.txt`), 'x');
+    }
+    const entries = readAbsoluteDir(dir, `${dir}/`);
+    const menu = absoluteMenu(entries, { start: 0, query: `${dir}/` });
+    expect(menu.choices).toHaveLength(FILE_MENU_LIMIT);
+    expect(menu.total).toBe(60);
+  });
+
+  it('returns nothing for a folder that does not exist', () => {
+    expect(readAbsoluteDir(join(tmpdir(), 'plato-abs-missing-folder-xyz'), '~/')).toEqual([]);
   });
 });

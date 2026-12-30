@@ -13826,3 +13826,57 @@ D49iz) build the settings UI and wire the values in.
   `outsideRead.test.ts` (33), `loop.test.ts` (111 | 1 skipped),
   `secretReveal.test.ts`, `paths.test.ts` pass; full core suite 68 files,
   1,735 passed | 1 skipped; CLI suite 42 files, 604 passed.
+
+**D49iy — the terminal's outside-project settings, absolute `@` completion, and one protected-files notice per conversation (not yet released; CLI; Capability; 2026-12-30).**
+
+The CLI side of D49ix.
+
+- **Config keys (the names match Core's LoopOptions).** `readOutsideProject`
+  and `writeOutsideProject` are booleans in the config, both off by default.
+  `plato config get/set` accepts them (`true/false`, `on/off`, `yes/no`); a
+  wrong value is refused with `readOutsideProject must be true or false` (the
+  write twin likewise) and the file is not changed. `plato config --help`
+  lists both, each ending "off by default":
+  `readOutsideProject    true | false — read files outside the project, off by default`
+  `writeOutsideProject   true | false — write files outside the project, off by default`
+- **The run.** `executeTask` passes `readOutsideProject` and
+  `writeOutsideProject` to `runAgentLoop`, with `outsideReadHint` and
+  `outsideWriteHint` set to `in the CLI settings: plato config set <key> true`.
+  ON, that kind of outside path works with no outside card (the normal approval
+  rules still apply). OFF, an interactive host still asks its outside card as
+  before, and a host with no ask hook refuses with Core's sentence naming the
+  setting and the CLI command:
+  `read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project" in the CLI settings: plato config set readOutsideProject true.`
+  (the write twin: `write_file: Plato does not write files outside the project. To allow it, turn on "Write files outside the project" in the CLI settings: plato config set writeOutsideProject true.`)
+  The one-shot stream sink gives no outside hook when there is no prompter to
+  answer a card, so `plato -p` without a terminal (and ACP) takes that refusal.
+  The read setting never allows a write, and the reverse.
+- **`@` completion.** With `readOutsideProject` on, an `@` token that starts
+  with `/` or `~/` lists ONE folder on disk — the folder the token names — and
+  filters by the typed segment as the user types: folders first, then files,
+  name order, dot-names and protected names left out, capped at 50 rows with
+  the true count. `~/` stays `~/` in the shown and inserted path; the
+  attachment reader expands `~/` to the home folder (text, images, PDFs and
+  their replay), so the completed mention attaches. With the setting off the
+  menu is the workspace alone, as before.
+- **Protected-files notice once per conversation.** The session (TUI and the
+  plain renderer) passes `announceProtectedFiles: false` after the first run
+  of a conversation, and starts announcing again on `/new`, `/clear`, and when
+  it resumes another conversation. The vault is seeded on every run.
+- **Files.** `packages/cli/src/config.ts`, `configCommand.ts`, `host.ts`,
+  `session.ts`, `plain.ts`, `fileCompletion.ts`, `tui/App.tsx`,
+  `attachments.ts`, `packages/cli/README.md`; tests `config.test.ts`,
+  `configCommand.test.ts`, `fileCompletion.test.ts`, `host.test.ts`,
+  `session.test.ts`, `attachmentLimits.test.ts`.
+- **Why.** Founder-approved setting pair for all surfaces (2026-12-30) and the
+  protected-files notice shown once per conversation.
+- **Verification.** `tsc -b packages/cli` and
+  `tsc -p packages/cli/tsconfig.json --noEmit` clean; focused tests 68 passed
+  (config 13, configCommand 11, fileCompletion 19, attachmentLimits 25) plus
+  host 41 and session 84; full CLI suite 42 files, 612 passed. Real bundle
+  smoke (`plato -p --mode auto` with a local stub model, no terminal): read
+  OFF returned the refusal naming the setting and
+  `plato config set readOutsideProject true`; read ON returned the file body;
+  write with only read ON returned the write refusal and wrote nothing; write
+  ON created the file. `plato config --help`, get, set and refusal checked on
+  the built bundle.

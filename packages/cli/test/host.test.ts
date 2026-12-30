@@ -73,6 +73,11 @@ function scripted(steps: ScriptStep[], onTurn?: (request: TurnRequest) => void):
   };
 }
 
+/** The text the model was sent, with JSON's escaped quotes put back. */
+function sentText(request: TurnRequest | undefined): string {
+  return request === undefined ? '' : JSON.stringify(request.messages).replaceAll('\\"', '"');
+}
+
 function config(): PlatoConfig {
   return {
     connections: [{ id: 'stub', kind: 'openai', baseUrl: 'http://localhost:1/v1' }],
@@ -1142,6 +1147,127 @@ describe('attachments from anywhere', () => {
     const sent = JSON.stringify(requests.at(-1));
     expect(sent).toContain('first-outside-body');
     expect(sent).toContain('second-outside-body');
+  });
+
+  it('reads outside the project with no card when readOutsideProject is on (D49iy)', async () => {
+    const root = tempDir('plato-cli-outside-root-');
+    const outside = tempDir('plato-cli-outside-dir-');
+    const note = join(outside, 'note.txt');
+    writeFileSync(note, 'outside-allowed-body');
+    const requests: TurnRequest[] = [];
+    const io = capture();
+    const code = await runTask({
+      root,
+      task: 'read the file with the tool',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: { ...config(), readOutsideProject: true },
+      env: environment(),
+      io: io.io,
+      provider: scripted(
+        [
+          { tool: { name: 'read_file', input: { path: note } } },
+          { text: 'Read it.' },
+        ],
+        (request) => requests.push(request),
+      ),
+      fetchImpl: offline,
+    });
+
+    expect(code).toBe(0);
+    expect(io.err()).not.toContain('Read a file outside the project?');
+    expect(io.err()).not.toContain('does not read files outside the project');
+    expect(JSON.stringify(requests.at(-1))).toContain('outside-allowed-body');
+  });
+
+  it('writes outside the project with no card when writeOutsideProject is on', async () => {
+    const root = tempDir('plato-cli-outside-root-');
+    const outside = tempDir('plato-cli-outside-dir-');
+    const target = join(outside, 'written.txt');
+    const io = capture();
+    const code = await runTask({
+      root,
+      task: 'write the file with the tool',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: { ...config(), writeOutsideProject: true },
+      env: environment(),
+      io: io.io,
+      provider: scripted([
+        { tool: { name: 'write_file', input: { path: target, content: 'outside-written' } } },
+        { text: 'Written.' },
+      ]),
+      fetchImpl: offline,
+    });
+
+    expect(code).toBe(0);
+    expect(io.err()).not.toContain('Write a file outside the project?');
+    expect(readFileSync(target, 'utf8')).toBe('outside-written');
+  });
+
+  it('refuses an outside read with no terminal and names the setting and CLI command', async () => {
+    const root = tempDir('plato-cli-outside-root-');
+    const outside = tempDir('plato-cli-outside-dir-');
+    const note = join(outside, 'note.txt');
+    writeFileSync(note, 'outside-body');
+    const requests: TurnRequest[] = [];
+    const io = capture();
+    const code = await runTask({
+      root,
+      task: 'read the file with the tool',
+      mode: 'auto',
+      outputFormat: 'text',
+      config: config(),
+      env: environment(),
+      io: io.io,
+      provider: scripted(
+        [
+          { tool: { name: 'read_file', input: { path: note } } },
+          { text: 'I could not read it.' },
+        ],
+        (request) => requests.push(request),
+      ),
+      fetchImpl: offline,
+    });
+
+    expect(code).toBe(0);
+    expect(io.err()).not.toContain('Read a file outside the project?');
+    expect(sentText(requests.at(-1))).toContain(
+      'read_file: Plato does not read files outside the project. To allow it, turn on "Read files outside the project" in the CLI settings: plato config set readOutsideProject true.',
+    );
+    expect(JSON.stringify(requests.at(-1))).not.toContain('outside-body');
+  });
+
+  it('refuses an outside write with no terminal, names its own setting, and keeps the two apart', async () => {
+    const root = tempDir('plato-cli-outside-root-');
+    const outside = tempDir('plato-cli-outside-dir-');
+    const target = join(outside, 'never.txt');
+    const requests: TurnRequest[] = [];
+    const io = capture();
+    const code = await runTask({
+      root,
+      task: 'write the file with the tool',
+      mode: 'auto',
+      outputFormat: 'text',
+      // The read setting does not allow a write.
+      config: { ...config(), readOutsideProject: true },
+      env: environment(),
+      io: io.io,
+      provider: scripted(
+        [
+          { tool: { name: 'write_file', input: { path: target, content: 'nope' } } },
+          { text: 'I could not write it.' },
+        ],
+        (request) => requests.push(request),
+      ),
+      fetchImpl: offline,
+    });
+
+    expect(code).toBe(0);
+    expect(existsSync(target)).toBe(false);
+    expect(sentText(requests.at(-1))).toContain(
+      'write_file: Plato does not write files outside the project. To allow it, turn on "Write files outside the project" in the CLI settings: plato config set writeOutsideProject true.',
+    );
   });
 
   it('tells the model the platform, the shell, and the workspace root', async () => {

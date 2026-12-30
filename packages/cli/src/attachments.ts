@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   MAX_MESSAGE_ATTACH_BYTES,
@@ -100,9 +102,22 @@ export interface TaskAttachments {
   }[];
 }
 
-/** The same rule the desktop picker uses; a Windows path is testable anywhere. */
+/**
+ * The same rule the desktop picker uses; a Windows path is testable anywhere.
+ * D49iy: `~/…` is the home folder, the form `@` completion inserts.
+ */
 export function isAbsoluteMention(raw: string): boolean {
-  return raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\');
+  return (
+    raw.startsWith('/') ||
+    raw.startsWith('~/') ||
+    /^[A-Za-z]:[\\/]/.test(raw) ||
+    raw.startsWith('\\\\')
+  );
+}
+
+/** The path on disk a mention names: `~/…` is the home folder. */
+export function mentionPath(raw: string): string {
+  return raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
 }
 
 /** The base name on either separator, because the path may be a Windows one. */
@@ -219,7 +234,7 @@ export async function taskAttachments(
 
     if (image) {
       const loaded = absolute
-        ? await loadImageFile(raw, MAX_IMAGE_BYTES)
+        ? await loadImageFile(mentionPath(raw), MAX_IMAGE_BYTES)
         : await loadImageAttachment(raw, root, MAX_IMAGE_BYTES);
       if (!loaded.ok) {
         rejected.push({ path: raw, kind: 'image', reason: loaded.reason });
@@ -281,13 +296,13 @@ export async function taskAttachments(
     // A relative path that is not an image keeps its old meaning: it is the
     // user's text, not an instruction to read the file.
     if (!absolute) continue;
-    if (isSecretPath(raw)) {
+    if (isSecretPath(mentionPath(raw))) {
       rejected.push({ path: raw, kind: 'file', reason: 'on the secret deny-list' });
       continue;
     }
     let bytes: Buffer;
     try {
-      bytes = await readFile(raw);
+      bytes = await readFile(mentionPath(raw));
     } catch (error) {
       rejected.push({ path: raw, kind: 'file', reason: readErrorReason(error) });
       continue;
@@ -466,7 +481,7 @@ export async function replayAttachments(
     // A row saved before the store: re-read the source and check its digest,
     // exactly as before. It cannot promise the normalised bytes of 2026-12-01.
     const loaded = isAbsoluteMention(attachment.sourcePath)
-      ? await loadImageFile(attachment.sourcePath, MAX_IMAGE_BYTES)
+      ? await loadImageFile(mentionPath(attachment.sourcePath), MAX_IMAGE_BYTES)
       : await loadImageAttachment(attachment.sourcePath, root, MAX_IMAGE_BYTES);
     if (!loaded.ok) {
       note(
@@ -497,7 +512,7 @@ export async function replayAttachments(
     }
     let bytes: Buffer;
     try {
-      bytes = await readFile(attachment.path);
+      bytes = await readFile(mentionPath(attachment.path));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       note(row, pdfNote(attachment.name, code === 'ENOENT' ? 'no longer available' : 'could not be read'));

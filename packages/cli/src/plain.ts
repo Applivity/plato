@@ -103,6 +103,8 @@ export async function runPlain(options: PlainOptions): Promise<number> {
   let pendingCompaction: PendingCompaction | undefined;
   let compactedThisRun = false;
   let overflowNoticedThisRun = false;
+  // D49ix: the protected-files notice shows once per conversation.
+  let protectedAnnounced = false;
   let openingRow: number | undefined;
   const applyPendingCompaction = (): void => {
     if (pendingCompaction === undefined) return;
@@ -398,6 +400,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           // The readline loop reads its next line only after this run returns,
           // so no control here can resume a park.
           resumable: false,
+          announceProtectedFiles: !protectedAnnounced,
           ...(fullMode
             ? historyMessages === undefined
               ? {}
@@ -411,6 +414,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         sink,
         current,
       );
+      protectedAnnounced = true;
       overheadTokens = result.overheadTokens;
       if (memoryMode === 'full') {
         rawMessages = nextRawHistory(result.summary, result.conversation);
@@ -621,6 +625,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           log = [];
           rawMessages = undefined;
           memoryMode = config.memoryMode === 'full' ? 'full' : 'short';
+          protectedAnnounced = false;
           process.stdout.write('New conversation.\n');
           break;
         default:

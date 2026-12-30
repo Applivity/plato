@@ -49,6 +49,8 @@ describe('config', () => {
         compactionThreshold: 0.7,
         respectGitignore: false,
         compactionIdle: true,
+        readOutsideProject: true,
+        writeOutsideProject: false,
       },
       env,
     );
@@ -62,6 +64,8 @@ describe('config', () => {
       compactionThreshold: 0.7,
       respectGitignore: false,
       compactionIdle: true,
+      readOutsideProject: true,
+      writeOutsideProject: false,
     });
   });
 
@@ -130,5 +134,26 @@ describe('config', () => {
     expect(() => validateConfig({ memoryMode: 'long' })).toThrow(/memoryMode/);
     expect(() => validateConfig({ memoryMode: true })).toThrow(/memoryMode/);
     expect(validateConfig({ memoryMode: 'full' }).memoryMode).toBe('full');
+  });
+
+  it('keeps both outside-project settings off unless the file turns them on', () => {
+    const env = { PLATO_CONFIG_DIR: tempDir() };
+    const fresh = loadConfig(env);
+    expect(fresh.readOutsideProject).toBe(false);
+    expect(fresh.writeOutsideProject).toBe(false);
+
+    expect(validateConfig({}).readOutsideProject).toBe(false);
+    expect(validateConfig({}).writeOutsideProject).toBe(false);
+    expect(validateConfig({ readOutsideProject: true }).readOutsideProject).toBe(true);
+    expect(validateConfig({ writeOutsideProject: true }).writeOutsideProject).toBe(true);
+  });
+
+  it('rejects a non-boolean outside-project setting, naming the field', () => {
+    expect(() => validateConfig({ readOutsideProject: 'yes' })).toThrow(
+      /readOutsideProject must be true or false/,
+    );
+    expect(() => validateConfig({ writeOutsideProject: 1 })).toThrow(
+      /writeOutsideProject must be true or false/,
+    );
   });
 });

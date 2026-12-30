@@ -38,9 +38,13 @@ import {
   type HistoryEntry,
 } from '../history.js';
 import {
+  absoluteMenu,
+  absoluteParts,
   fileInsertion,
   fileMenu,
   fileToken,
+  isAbsoluteQuery,
+  readAbsoluteDir,
   workspaceFiles,
   type FileMenuData,
 } from '../fileCompletion.js';
@@ -178,14 +182,37 @@ export function App({
   // The workspace is walked once each time a file token opens, not on every
   // keystroke: typing filters the list already in hand.
   const atFile = fileToken(editor.text, editor.cursor);
+  // D49iy: with readOutsideProject on, `@/…` and `@~/…` list ONE folder on
+  // disk, read again only when the folder changes; with it off the menu stays
+  // the workspace.
+  const atAbsolute =
+    atFile !== null && session.readOutsideProject && isAbsoluteQuery(atFile.query)
+      ? absoluteParts(atFile.query)
+      : null;
   const workspacePaths = useMemo(
     () =>
-      atFile === null || editor.text.startsWith('/')
+      atFile === null || atAbsolute !== null || editor.text.startsWith('/')
         ? []
         : workspaceFiles(session.root, session.respectGitignore),
-    [session, atFile === null, editor.text.startsWith('/'), session.respectGitignore],
+    [
+      session,
+      atFile === null,
+      atAbsolute !== null,
+      editor.text.startsWith('/'),
+      session.respectGitignore,
+    ],
   );
-  const fileMenuData = atFile === null ? null : fileMenu(workspacePaths, atFile);
+  const absolutePaths = useMemo(
+    () =>
+      atAbsolute === null ? [] : readAbsoluteDir(atAbsolute.readDir, atAbsolute.shownDir),
+    [atAbsolute?.readDir, atAbsolute?.shownDir],
+  );
+  const fileMenuData =
+    atFile === null
+      ? null
+      : atAbsolute !== null
+        ? absoluteMenu(absolutePaths, atFile)
+        : fileMenu(workspacePaths, atFile);
   // The focused row for Ctrl+O is the latest tool row: the run appends its
   // rows in order, so the last one is the call the user just watched.
   const toolRow = useMemo(() => {

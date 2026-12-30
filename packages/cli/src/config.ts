@@ -53,6 +53,14 @@ export interface PlatoConfig {
    * caller (or a test) reads as off.
    */
   compactionIdle?: boolean;
+  /**
+   * D49iy: let the model read (or write) files outside the project folder.
+   * Both off by default: an outside path asks as before. On, that kind of
+   * call works with no card. Optional so a config built by an older caller
+   * (or a test) reads as off.
+   */
+  readOutsideProject?: boolean;
+  writeOutsideProject?: boolean;
 }
 
 export const DEFAULT_CONFIG: PlatoConfig = {
@@ -65,6 +73,8 @@ export const DEFAULT_CONFIG: PlatoConfig = {
   compactionThreshold: 0.8,
   respectGitignore: false,
   compactionIdle: false,
+  readOutsideProject: false,
+  writeOutsideProject: false,
 };
 
 export class ConfigError extends Error {
@@ -213,6 +223,16 @@ export function validateConfig(value: unknown, where = 'config'): PlatoConfig {
     throw new ConfigError(`${where}.compactionIdle must be true or false`);
   }
 
+  const readOutsideProject = raw['readOutsideProject'] ?? DEFAULT_CONFIG.readOutsideProject;
+  if (typeof readOutsideProject !== 'boolean') {
+    throw new ConfigError(`${where}.readOutsideProject must be true or false`);
+  }
+
+  const writeOutsideProject = raw['writeOutsideProject'] ?? DEFAULT_CONFIG.writeOutsideProject;
+  if (typeof writeOutsideProject !== 'boolean') {
+    throw new ConfigError(`${where}.writeOutsideProject must be true or false`);
+  }
+
   return {
     connections,
     model,
@@ -223,6 +243,8 @@ export function validateConfig(value: unknown, where = 'config'): PlatoConfig {
     compactionThreshold: threshold,
     respectGitignore,
     compactionIdle,
+    readOutsideProject,
+    writeOutsideProject,
   };
 }
 

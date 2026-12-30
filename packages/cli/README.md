@@ -275,7 +275,7 @@ session starts, with no in-chat switching and raw replay in process only.
 Type `@` before a path to attach it. A path inside the project works as before.
 An absolute or UNC path also works, which is how you point at a screenshot on
 the Desktop or a file on a share: an image is sent as bytes, and a text file is
-sent as text. The limits are the same as the desktop chat. An image may be up to
+sent as text. `~/` names your home folder. The limits are the same as the desktop chat. An image may be up to
 20 MB. Before sending it, Plato turns it upright from its orientation and
 scales it down to at most 2,000 pixels on its long edge, then removes its
 metadata. A GIF keeps its animation; Plato removes only its comment and XMP
@@ -287,11 +287,23 @@ incomplete; the file is cut off — download or copy it again". A Word, Excel or
 PowerPoint file is refused with a sentence that says to save it as PDF, or as
 CSV for Excel, and attach that. A protected file is refused by name.
 
-A read that a TOOL asks for, outside the project, asks you first: allow once,
-allow this folder for this session, or deny. A denial is a result the model
-reads, and the run continues. The folder answer lasts until this session ends
-and is never written to your settings. Writes never ask; they stay inside the
-project.
+A read or write that a TOOL asks for, outside the project, asks you first:
+allow once, allow for this session, or deny. A denial is a result the model
+reads, and the run continues. The session answer lasts until this chat ends
+and is never written to your settings.
+
+To allow reads or writes outside the project without that question:
+
+```sh
+plato config set readOutsideProject true
+plato config set writeOutsideProject true
+```
+
+Both are off by default. The normal approval rules still apply: in edit mode a
+write still asks for approval. While a setting is off, a run with no terminal
+to ask refuses that kind of path and names the setting that turns it on. With
+`readOutsideProject` on, `@` completion also lists `/` and `~/` paths as you
+type.
 
 A terminal shows no image thumbnails, and an image pasted into a terminal does
 not arrive as bytes. Plato does not pretend otherwise. A pasted PATH is text,

@@ -37,6 +37,8 @@ Keys
   compactionThreshold   0.5 to 0.95
   respectGitignore      true | false — skip what .gitignore excludes
   compactionIdle        true | false — summarise after an hour idle, off by default
+  readOutsideProject    true | false — read files outside the project, off by default
+  writeOutsideProject   true | false — write files outside the project, off by default
 
   'plato config' also lists the connections, where each one sends, and where
   its key comes from. The key itself is never shown.
@@ -52,7 +54,9 @@ type Key =
   | 'memoryMode'
   | 'compactionThreshold'
   | 'respectGitignore'
-  | 'compactionIdle';
+  | 'compactionIdle'
+  | 'readOutsideProject'
+  | 'writeOutsideProject';
 
 const KEYS: readonly Key[] = [
   'model',
@@ -63,6 +67,8 @@ const KEYS: readonly Key[] = [
   'compactionThreshold',
   'respectGitignore',
   'compactionIdle',
+  'readOutsideProject',
+  'writeOutsideProject',
 ];
 
 function isKey(value: string): value is Key {
@@ -143,6 +149,20 @@ function withValue(
         return { error: 'compactionIdle must be true or false' };
       }
       return { next: { ...config, compactionIdle: parsed } };
+    }
+    case 'readOutsideProject': {
+      const parsed = parseBoolean(value);
+      if (parsed === null) {
+        return { error: 'readOutsideProject must be true or false' };
+      }
+      return { next: { ...config, readOutsideProject: parsed } };
+    }
+    case 'writeOutsideProject': {
+      const parsed = parseBoolean(value);
+      if (parsed === null) {
+        return { error: 'writeOutsideProject must be true or false' };
+      }
+      return { next: { ...config, writeOutsideProject: parsed } };
     }
   }
 }

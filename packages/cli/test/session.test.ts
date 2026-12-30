@@ -1547,6 +1547,50 @@ describe('commands and mode', () => {
     ).toBe(true);
   });
 
+  it('offers absolute @ paths only when readOutsideProject is on (D49iy)', () => {
+    const build = (extra: Partial<PlatoConfig>): Session =>
+      new Session({
+        root: tempDir('plato-cli-session-root-'),
+        config: { ...config('edit'), ...extra },
+        env: environment(),
+        provider: scripted([]),
+        fetchImpl: offline,
+      });
+    expect(build({}).readOutsideProject).toBe(false);
+    expect(build({ writeOutsideProject: true }).readOutsideProject).toBe(false);
+    expect(build({ readOutsideProject: true }).readOutsideProject).toBe(true);
+  });
+
+  it('announces protected files once per conversation, again after /new and /clear (D49ix)', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    writeFileSync(join(root, '.env'), 'TOKEN=1\n');
+    const env = environment();
+    const active = session(
+      root,
+      env,
+      scripted([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' }]),
+    );
+    const notices = () =>
+      active
+        .getSnapshot()
+        .rows.filter((row) => row.kind === 'notice' && row.text.includes('protected file'));
+
+    await active.submit('first');
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]?.text).toBe('Read 1 protected file: .env.');
+
+    await active.submit('second');
+    expect(notices()).toHaveLength(1);
+
+    await active.handleCommand('/new');
+    await active.submit('third');
+    expect(notices()).toHaveLength(1);
+
+    await active.handleCommand('/clear');
+    await active.submit('fourth');
+    expect(notices()).toHaveLength(1);
+  });
+
   it('rejects a model whose connection is not configured', async () => {
     const active = new Session({
       root: tempDir('plato-cli-session-root-'),
@@ -2375,6 +2419,32 @@ describe('conversation parity in the terminal', () => {
           row.text.includes('you allowed outside paths'),
       ),
     ).toBe(false);
+  });
+
+  it('reads outside the project with no card when readOutsideProject is on (D49iy)', async () => {
+    const root = tempDir('plato-cli-outside-root-');
+    const outside = tempDir('plato-cli-outside-file-');
+    const abs = join(outside, 'note.txt');
+    writeFileSync(abs, 'outside-allowed-text');
+    const requests: TurnRequest[] = [];
+    const active = new Session({
+      root,
+      config: { ...config('auto'), readOutsideProject: true },
+      env: environment(),
+      provider: scripted(
+        [
+          { tool: { name: 'read_file', input: { path: abs } } },
+          { text: 'Read it.' },
+        ],
+        (request) => requests.push(request),
+      ),
+      fetchImpl: offline,
+    });
+
+    await active.submit('read the outside file');
+
+    expect(active.getSnapshot().card).toBeNull();
+    expect(JSON.stringify(requests.at(-1))).toContain('outside-allowed-text');
   });
 
   it('names every path in a call that leaves the project', async () => {

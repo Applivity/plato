@@ -202,10 +202,22 @@ export interface RunSink {
   outsidePath?(card: OutsidePathCard): Promise<'once' | 'session' | 'deny'>;
 }
 
+/** D49iy: how the CLI turns an outside-project setting on, named in core's refusal. */
+export const OUTSIDE_READ_HINT =
+  'in the CLI settings: plato config set readOutsideProject true';
+export const OUTSIDE_WRITE_HINT =
+  'in the CLI settings: plato config set writeOutsideProject true';
+
 export interface ExecuteOptions {
   root: string;
   task: string;
   mode: Mode;
+  /**
+   * D49ix: whether the run announces the protected files it read into the
+   * secret map. Default true; the session passes false after the first run of
+   * a conversation so the notice shows once. The vault is seeded every run.
+   */
+  announceProtectedFiles?: boolean;
   /** Injected by tests; the real platform otherwise. */
   platform?: NodeJS.Platform;
   /**
@@ -781,6 +793,19 @@ export async function executeTask(
       askUser: (request) => sink.askUser(request),
       onStuckAsk: (request) => sink.stuck(request),
       respectGitignore: config.respectGitignore,
+      // D49iy: the host's outside-project settings. ON, core allows that kind
+      // of path with no card; OFF, the ask hook or the setting-naming refusal
+      // is unchanged. The hints let a host with no ask hook say where the CLI
+      // turns the setting on.
+      readOutsideProject: config.readOutsideProject === true,
+      writeOutsideProject: config.writeOutsideProject === true,
+      outsideReadHint: OUTSIDE_READ_HINT,
+      outsideWriteHint: OUTSIDE_WRITE_HINT,
+      // D49ix: the protected-files notice shows once per conversation; the
+      // session passes false after its first run.
+      ...(options.announceProtectedFiles === undefined
+        ? {}
+        : { announceProtectedFiles: options.announceProtectedFiles }),
       revealProtected: (rel) => sink.reveal(rel),
       secretVault: vault,
       undoStore: { dir: undoDir(options.root, env) },
@@ -909,7 +934,7 @@ export function createStreamSink(io: RunIo, format: OutputFormat): RunSink {
   // write, until this process ends. Nothing is written to the settings.
   let outsideAllowed = false;
 
-  return {
+  const sink: RunSink = {
     textDelta(soFar) {
       if (format === 'stream-json') {
         if (!soFar.startsWith(shown)) {
@@ -1056,7 +1081,20 @@ export function createStreamSink(io: RunIo, format: OutputFormat): RunSink {
       );
       return answer !== null && /^(y|yes)$/i.test(answer.trim());
     },
-    async outsidePath(card) {
+    notice(text) {
+      io.err(`${text}\n`);
+    },
+    observer(event) {
+      if (event.type === 'done') {
+        io.err(`${event.text}\n`);
+      }
+    },
+  };
+  // D49iy: without a terminal nobody can answer an outside-path card, so the
+  // sink gives no ask hook. Core then refuses the path with the sentence that
+  // names the setting, followed by the CLI's own config command.
+  if (io.prompter !== undefined) {
+    sink.outsidePath = async (card) => {
       // The session answer covers every later outside path, read or write;
       // the card already said so, and later calls are allowed without a repeat notice.
       if (outsideAllowed) {
@@ -1070,10 +1108,6 @@ export function createStreamSink(io: RunIo, format: OutputFormat): RunSink {
       card.answers.forEach((answer, index) => {
         io.err(`  ${index + 1}. ${answer.label} — ${answer.hint}\n`);
       });
-      if (io.prompter === undefined) {
-        io.err('No terminal to ask; the path was refused.\n');
-        return 'deny';
-      }
       const answer = await ask('Choose 1, 2 or 3 [3]: ');
       const pick = answer?.trim();
       if (pick === '1') return 'once';
@@ -1082,16 +1116,9 @@ export function createStreamSink(io: RunIo, format: OutputFormat): RunSink {
         return 'session';
       }
       return 'deny';
-    },
-    notice(text) {
-      io.err(`${text}\n`);
-    },
-    observer(event) {
-      if (event.type === 'done') {
-        io.err(`${event.text}\n`);
-      }
-    },
-  };
+    };
+  }
+  return sink;
 }
 
 export async function runTask(options: TaskOptions): Promise<number> {

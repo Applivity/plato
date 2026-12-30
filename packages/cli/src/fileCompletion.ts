@@ -1,4 +1,7 @@
-import { listWorkspace } from '@applivity/plato-core';
+import { readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { isSecretPath, listWorkspace } from '@applivity/plato-core';
 
 /**
  * `@` completion in the composer (R2-3).
@@ -116,4 +119,98 @@ export function fileMenu(
 /** What a choice puts in the line, and where the cursor goes. */
 export function fileInsertion(choice: FileChoice): string {
   return choice.kind === 'dir' ? `@${choice.path}/` : `@${choice.path} `;
+}
+
+/**
+ * D49iy: an `@` token that names an absolute path — `/…` from the root, or
+ * `~/…` from the home folder. Only a session with `readOutsideProject` on
+ * offers these; with it off the menu stays the workspace alone.
+ */
+export function isAbsoluteQuery(query: string): boolean {
+  return query.startsWith('/') || query.startsWith('~/');
+}
+
+export interface AbsoluteParts {
+  /** The one folder on disk to read, with `~/` expanded to the home folder. */
+  readDir: string;
+  /** The prefix each choice shows: `~/` stays `~/`, `/…` stays absolute. */
+  shownDir: string;
+  /** The typed last segment, matched against entry names. */
+  fragment: string;
+}
+
+/** Splits an absolute query into the folder it names and the typed segment. */
+export function absoluteParts(
+  query: string,
+  home: string = homedir(),
+): AbsoluteParts | null {
+  if (!isAbsoluteQuery(query)) {
+    return null;
+  }
+  if (query.startsWith('~/')) {
+    const rest = query.slice(2);
+    const slash = rest.lastIndexOf('/');
+    const dir = slash < 0 ? '' : rest.slice(0, slash + 1);
+    return {
+      readDir: join(home, dir),
+      shownDir: `~/${dir}`,
+      fragment: rest.slice(slash + 1),
+    };
+  }
+  const slash = query.lastIndexOf('/');
+  const dir = query.slice(0, slash + 1) || '/';
+  return { readDir: dir, shownDir: dir, fragment: query.slice(slash + 1) };
+}
+
+/**
+ * The entries of ONE folder, never a walk: folders first, then files, each in
+ * name order. Dot-names and protected names are left out, so the menu offers
+ * neither `.ssh` nor `.env`.
+ */
+export function readAbsoluteDir(readDir: string, shownDir: string): FileChoice[] {
+  let entries;
+  try {
+    entries = readdirSync(readDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const dirs: string[] = [];
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || isSecretPath(entry.name)) {
+      continue;
+    }
+    if (entry.isDirectory()) {
+      dirs.push(entry.name);
+    } else if (entry.isFile()) {
+      files.push(entry.name);
+    }
+  }
+  dirs.sort();
+  files.sort();
+  return [
+    ...dirs.map((name) => ({ path: `${shownDir}${name}`, kind: 'dir' as const })),
+    ...files.map((name) => ({ path: `${shownDir}${name}`, kind: 'file' as const })),
+  ];
+}
+
+/** The menu for an absolute token: the folder's entries matching the fragment, capped. */
+export function absoluteMenu(
+  entries: readonly FileChoice[],
+  token: FileToken,
+  home: string = homedir(),
+): FileMenuData {
+  const parts = absoluteParts(token.query, home);
+  if (parts === null) {
+    return { token, choices: [], total: 0 };
+  }
+  const fragment = parts.fragment.toLowerCase();
+  const all = entries.filter((entry) =>
+    entry.path.slice(parts.shownDir.length).toLowerCase().startsWith(fragment),
+  );
+  return {
+    token,
+    choices: all.slice(0, FILE_MENU_LIMIT),
+    total: all.length,
+  };
 }

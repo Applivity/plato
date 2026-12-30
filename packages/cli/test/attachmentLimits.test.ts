@@ -129,6 +129,38 @@ describe('the attachment limits', () => {
     expect(copy.equals(Buffer.from(attached.images[0]!.data, 'base64'))).toBe(true);
   });
 
+  it('reads a ~/ mention from the home folder (D49iy)', async () => {
+    const root = tempDir('plato-limits-root-');
+    const home = tempDir('plato-limits-home-');
+    writeFileSync(join(home, 'notes.txt'), 'hello from home\n');
+    writeFileSync(join(home, 'shot.png'), PNG);
+    const previous = process.env['HOME'];
+    process.env['HOME'] = home;
+    try {
+      const attached = await taskAttachments('@~/notes.txt @~/shot.png', root, storeFor(root));
+      expect(attached.rejected).toEqual([]);
+      expect(attached.stored).toHaveLength(2);
+      expect(attached.stored[0]).toMatchObject({
+        kind: 'text',
+        name: 'notes.txt',
+        path: '~/notes.txt',
+        body: 'hello from home\n',
+      });
+      expect(attached.stored[1]).toMatchObject({
+        kind: 'image',
+        name: 'shot.png',
+        sourcePath: '~/shot.png',
+      });
+      expect(attached.task).toContain('[attachment: notes.txt]');
+    } finally {
+      if (previous === undefined) {
+        delete process.env['HOME'];
+      } else {
+        process.env['HOME'] = previous;
+      }
+    }
+  });
+
   it('counts an image by its normalised bytes against the message total', async () => {
     const root = tempDir('plato-limits-root-');
     const path = join(root, 'photo.png');

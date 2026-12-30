@@ -51,6 +51,8 @@ describe('plato config', () => {
     expect(all.out()).toContain('model: stub:test-model');
     expect(all.out()).toContain('respectGitignore: false');
     expect(all.out()).toContain('compactionIdle: false');
+    expect(all.out()).toContain('readOutsideProject: false');
+    expect(all.out()).toContain('writeOutsideProject: false');
     expect(all.out()).toContain('memoryMode: short');
 
     const one = capture();
@@ -86,6 +88,37 @@ describe('plato config', () => {
     expect(await runConfig(['set', 'compactionIdle', 'sometimes'], { env, streams: bad.streams })).toBe(2);
     expect(bad.err()).toContain('compactionIdle must be true or false');
     expect(loadConfig(env).compactionIdle).toBe(true);
+  });
+
+  it('turns outside-project reads and writes on and off, and refuses another word', async () => {
+    const env = seeded();
+    for (const key of ['readOutsideProject', 'writeOutsideProject'] as const) {
+      const on = capture();
+      expect(await runConfig(['set', key, 'on'], { env, streams: on.streams })).toBe(0);
+      expect(loadConfig(env)[key]).toBe(true);
+      expect(on.out()).toContain(`${key}: true`);
+
+      const off = capture();
+      expect(await runConfig(['set', key, 'false'], { env, streams: off.streams })).toBe(0);
+      expect(loadConfig(env)[key]).toBe(false);
+
+      const bad = capture();
+      expect(await runConfig(['set', key, 'sometimes'], { env, streams: bad.streams })).toBe(2);
+      expect(bad.err()).toContain(`${key} must be true or false`);
+      expect(loadConfig(env)[key]).toBe(false);
+    }
+  });
+
+  it('lists both outside-project settings in the help, each ending off by default', async () => {
+    const env = seeded();
+    const help = capture();
+    expect(await runConfig(['--help'], { env, streams: help.streams })).toBe(0);
+    expect(help.out()).toContain(
+      'readOutsideProject    true | false — read files outside the project, off by default',
+    );
+    expect(help.out()).toContain(
+      'writeOutsideProject   true | false — write files outside the project, off by default',
+    );
   });
 
   it('sets the Plato Memory default for new chats and refuses another word', async () => {

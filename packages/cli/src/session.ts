@@ -836,6 +836,8 @@ export class Session {
   private window: Promise<ContextWindowInfo> | null = null;
   /** "Allow for this session" covers every outside path, read or write. */
   private outsideAllowed = false;
+  /** D49ix: the protected-files notice has been shown in this conversation. */
+  private protectedAnnounced = false;
   /** "Stopping after this step." is said once per run, however often asked. */
   private stopNoticed = false;
   /** The pending approval was answered with Esc: deny, and stop the run. */
@@ -877,6 +879,11 @@ export class Session {
   /** The search setting; `@` completion follows the same rule (R2-3). */
   get respectGitignore(): boolean {
     return this.config.respectGitignore;
+  }
+
+  /** D49iy: the `@` menu may complete `/…` and `~/…` when this is on. */
+  get readOutsideProject(): boolean {
+    return this.config.readOutsideProject === true;
   }
 
   constructor(options: SessionOptions) {
@@ -2027,6 +2034,9 @@ export class Session {
       root: this.base.root,
       task,
       mode: this.mode,
+      // D49ix: the protected-files notice shows once per conversation; the
+      // vault is still seeded on every run.
+      announceProtectedFiles: !this.protectedAnnounced,
       // The loop reads this at every tool call, so a mode the user approves on
       // the card reaches the very next one in the SAME run (D49cb).
       getMode: () => this.mode,
@@ -2071,6 +2081,7 @@ export class Session {
 
     try {
       const result = await executeTask(options, this.sink(), controller);
+      this.protectedAnnounced = true;
       this.overheadTokens = result.overheadTokens;
       this.runContextTokens = undefined;
       if (this.memoryMode === 'full') {
@@ -2821,6 +2832,7 @@ export class Session {
     this.window = sameModel ? this.window : null;
     this.openTool = null;
     this.outsideAllowed = false;
+    this.protectedAnnounced = false;
     this.modeRequestsThisRun = 0;
     const overhead = overheadFor(this.log, stored.overheadTokens, knownWindow);
     const raw = rawHistoryForMode(this.memoryMode, this.rawMessages);
@@ -3022,6 +3034,8 @@ export class Session {
         this.idleFold.cancel();
         // A new conversation asks about outside paths again.
         this.outsideAllowed = false;
+        // D49ix: and announces its protected files again on the next run.
+        this.protectedAnnounced = false;
         // Box 2: grants belong to the conversation they were given in.
         this.skillGrants = createSkillGrantStore();
         // Box 3: so does hook consent.
