@@ -7470,11 +7470,14 @@ export function chatHtml(
           const p = String(e.path || '');
           if (!p) { continue; }
           pathInfo.set(p, e);
-          if (!e.thumb || pathThumbFailed.has(p)) { continue; }
           const nodes = log.querySelectorAll('[data-path]');
           for (const n of nodes) {
             if (n.classList.contains('md-thumb')) { continue; }
-            if (n.getAttribute('data-path') === p) { decorateThumb(n, e); }
+            if (n.getAttribute('data-path') !== p) { continue; }
+            // D49if: the hover shows the whole path the host resolved; the
+            // text in the reply may be workspace-relative.
+            if (e.abs) { n.title = String(e.abs); }
+            if (e.thumb && !pathThumbFailed.has(p)) { decorateThumb(n, e); }
           }
         }
         break;
@@ -8485,7 +8488,10 @@ export function chatHtml(
     img.setAttribute('data-path', path);
     img.setAttribute('role', 'link');
     img.setAttribute('tabindex', '0');
-    img.title = name ? 'Open ' + name : 'Open the image';
+    // D49if: the hover names the whole path the host resolved, not only the
+    // file's name — the same tip a text path shows.
+    const full = String(info.abs || '');
+    img.title = full || (name ? 'Open ' + name : 'Open the image');
     img.alt = name || 'image';
     img.loading = 'lazy';
     // A blocked img-src, a file the host probed and something removed, or a URI
@@ -8515,8 +8521,12 @@ export function chatHtml(
       const p = n.getAttribute('data-path');
       if (!p) { continue; }
       const known = pathInfo.get(p);
-      if (known !== undefined && known.thumb && !pathThumbFailed.has(p)) {
-        decorateThumb(n, known); continue;
+      if (known !== undefined) {
+        // D49if: a re-rendered path reuses the host's answer, so its hover
+        // tip survives a streaming re-render without a second question.
+        if (known.abs) { n.title = String(known.abs); }
+        if (known.thumb && !pathThumbFailed.has(p)) { decorateThumb(n, known); }
+        continue;
       }
       if (!pathAsked.has(p)) { pathAsked.add(p); ask.push(p); }
     }
@@ -8532,6 +8542,17 @@ export function chatHtml(
   }
 
   log.addEventListener('click', (ev) => {
+    // D49if: every http(s) link opens through the host, in both shells — a
+    // plain click and Ctrl/Cmd+click alike. The page never navigates itself.
+    const link = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (link) {
+      const href = String(link.getAttribute('href') || '');
+      if (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) {
+        ev.preventDefault();
+        vsapi.postMessage({ type: 'open-external', url: href });
+      }
+      return;
+    }
     const p = pathAt(ev.target);
     if (p) { vsapi.postMessage({ type: 'open-path', path: p }); }
   });

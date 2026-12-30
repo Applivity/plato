@@ -67,6 +67,53 @@ describe('renderMarkdown', () => {
     expect(bad).not.toContain('href="javascript');
   });
 
+  it('a markdown link carries the URL as its hover title (D49if)', () => {
+    const out = renderMarkdown('[site](https://example.com/x)');
+    expect(out).toContain('title="https://example.com/x"');
+  });
+
+  it('a bare http(s) URL becomes a link with its URL as the title (D49if)', () => {
+    const out = renderMarkdown('open https://example.com/docs now');
+    expect(out).toContain(
+      '<a href="https://example.com/docs" title="https://example.com/docs" rel="noopener noreferrer" target="_blank">https://example.com/docs</a>',
+    );
+    expect(out).toContain('open <a');
+    expect(out).toContain('</a> now');
+  });
+
+  it('a bare URL leaves trailing punctuation and quotes outside the link (D49if)', () => {
+    expect(renderMarkdown('see https://example.com/a.')).toContain('href="https://example.com/a"');
+    expect(renderMarkdown('see https://example.com/a.')).toContain('</a>.');
+    expect(renderMarkdown('(https://example.com/a)')).toContain('href="https://example.com/a"');
+    expect(renderMarkdown('(https://example.com/a)')).toContain('(<a');
+    expect(renderMarkdown('wrote "https://example.com/a" here')).toContain(
+      'href="https://example.com/a"',
+    );
+    expect(renderMarkdown('wrote "https://example.com/a" here')).not.toContain(
+      'href="https://example.com/a&quot;',
+    );
+  });
+
+  it('a bare URL keeps balanced brackets and query strings (D49if)', () => {
+    const wiki = renderMarkdown('https://en.wikipedia.org/wiki/Foo_(bar)');
+    expect(wiki).toContain('href="https://en.wikipedia.org/wiki/Foo_(bar)"');
+    const query = renderMarkdown('https://example.com/s?a=1&b=2');
+    expect(query).toContain('href="https://example.com/s?a=1&amp;b=2"');
+  });
+
+  it('a URL in code or a fence stays code (D49if)', () => {
+    const inline = renderMarkdown('run `https://example.com/a` now');
+    expect(inline).not.toContain('<a ');
+    expect(inline).toContain('<code>https://example.com/a</code>');
+    const fence = renderMarkdown('```\nhttps://example.com/a\n```');
+    expect(fence).not.toContain('<a ');
+  });
+
+  it('other schemes stay plain text after a bare URL check (D49if)', () => {
+    const out = renderMarkdown('ftp://example.com/a and javascript:alert(1)');
+    expect(out).not.toContain('<a ');
+  });
+
   it('joins soft-wrapped lines with <br>, splits on blank lines', () => {
     const out = renderMarkdown('one\ntwo\n\nthree');
     expect((out.match(/<p>/g) ?? []).length).toBe(2);

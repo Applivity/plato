@@ -6,7 +6,8 @@
  * through. Supported subset: fenced code blocks, `inline code`, **bold**,
  * *italic*, #-headings (up to ####), -/* and 1. lists, > blockquotes,
  * GFM pipe tables (with :-- alignment), thematic breaks (---, ***, ___),
- * paragraphs with soft breaks, and http(s)-only links. No dependencies.
+ * paragraphs with soft breaks, and http(s)-only links (markdown links and
+ * bare URLs). No dependencies.
  */
 
 export function escapeHtml(s: string): string {
@@ -143,6 +144,31 @@ function delimiterAligns(line: string): ('left' | 'center' | 'right')[] | null {
   return aligns;
 }
 
+/**
+ * D49if: a markdown link `[text](https://…)` or a bare `https://…` URL in
+ * escaped prose. The bare shape stops at whitespace or a tag; quotes are text
+ * entities in escaped prose, so they are trimmed after the match.
+ */
+const LINK_OR_URL = /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"']+)/g;
+
+/** Sentence punctuation, a closing entity and unbalanced brackets are not part of a bare URL. */
+function trimBareUrl(raw: string): string {
+  let s = raw;
+  for (;;) {
+    const before = s;
+    s = s.replace(/(?:&quot;|&#39;|&gt;|&lt;)$/, '');
+    s = s.replace(/[.,;:!?]+$/, '');
+    const last = s.charAt(s.length - 1);
+    const open = last === ')' ? '(' : last === ']' ? '[' : last === '}' ? '{' : '';
+    if (open.length > 0) {
+      const opens = s.split(open).length - 1;
+      const closes = s.split(last).length - 1;
+      if (closes > opens) s = s.slice(0, -1);
+    }
+    if (s === before) return s;
+  }
+}
+
 export function renderMarkdown(src: string): string {
   // 1) Pull fenced code blocks out first; they must not be transformed.
   const fences: string[] = [];
@@ -180,10 +206,21 @@ export function renderMarkdown(src: string): string {
   work = linkifyPaths(work)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(
-      /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,
-      '<a href="$2" rel="noopener noreferrer" target="_blank">$1</a>',
-    );
+    // D49if: a bare http(s) URL is a link too, not only `[text](url)`. The
+    // two shapes are one pass so a markdown link is never re-read as a bare
+    // URL inside its own href. `title` carries the URL for the hover tip.
+    .replace(LINK_OR_URL, (_m: string, label: string | undefined, mdUrl: string | undefined, bare: string | undefined) => {
+      if (mdUrl !== undefined) {
+        return `<a href="${mdUrl}" title="${mdUrl}" rel="noopener noreferrer" target="_blank">${label ?? mdUrl}</a>`;
+      }
+      const url = trimBareUrl(bare ?? '');
+      // Nothing but the scheme left after trimming: stay plain text.
+      if (!/^https?:\/\/./.test(url)) {
+        return bare ?? '';
+      }
+      const rest = (bare ?? '').slice(url.length);
+      return `<a href="${url}" title="${url}" rel="noopener noreferrer" target="_blank">${url}</a>${rest}`;
+    });
 
   // 5) Block pass: headings, lists, quotes, paragraphs, code sentinels.
   const out: string[] = [];

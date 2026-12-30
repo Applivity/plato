@@ -3453,6 +3453,12 @@ class ChatHost {
           await this.openLocalPath(m.path);
           return;
         }
+        // D49if: an http(s) link in a reply, clicked. Both shells open it
+        // through the host, so the page never navigates away from the chat.
+        if (m.type === 'open-external' && typeof m.url === 'string') {
+          await this.openExternalUrl(m.url);
+          return;
+        }
         if (m.type === 'check-paths' && Array.isArray(m.paths)) {
           await this.sendPathInfo(m.paths.map(String));
           return;
@@ -5075,30 +5081,65 @@ class ChatHost {
    * else the path stays a link, and clicking it still opens the file.
    */
   private async sendPathInfo(paths: string[]): Promise<void> {
-    const entries: { path: string; name?: string; thumb?: string }[] = [];
+    const entries: { path: string; abs?: string; name?: string; thumb?: string }[] = [];
     for (const raw of paths.slice(0, 50)) {
       const abs = this.resolveLocalPath(raw);
+      // D49if: the answer carries the whole path the host resolved, so the
+      // page's hover tip can show it even when the reply wrote it relative.
+      const withAbs = abs === null ? { path: raw } : { path: raw, abs };
       if (abs === null) {
-        entries.push({ path: raw });
+        entries.push(withAbs);
         continue;
       }
       const name = this.baseNameOf(abs);
       if (!looksLikeImage(name) || !this.insideWorkspace(abs)) {
-        entries.push({ path: raw });
+        entries.push(withAbs);
         continue;
       }
       const probe = await probeImageFile(abs, MAX_IMAGE_BYTES);
       if (!probe.ok) {
-        entries.push({ path: raw });
+        entries.push(withAbs);
         continue;
       }
       entries.push({
-        path: raw,
+        ...withAbs,
         name,
         thumb: this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString(),
       });
     }
     void this.panel.webview.postMessage({ type: 'path-info', entries });
+  }
+
+  /**
+   * D49if: open a web link from a reply in the system browser. Only http and
+   * https are accepted — the renderer makes no other scheme a link, and this
+   * is the second check. The shell's own opener is used: VS Code's
+   * `env.openExternal`; a host without it (the Visual Studio shim, until its
+   * shell adds one) says so instead of failing silently.
+   */
+  private async openExternalUrl(raw: string): Promise<void> {
+    const url = raw.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      return;
+    }
+    const env = (
+      vscode as unknown as {
+        env?: { openExternal?: (uri: vscode.Uri) => Thenable<boolean> };
+      }
+    ).env;
+    if (env === undefined || typeof env.openExternal !== 'function') {
+      this.send('notice', 'Could not open the link — this editor did not accept it.');
+      return;
+    }
+    let ok = false;
+    try {
+      ok = await env.openExternal(vscode.Uri.parse(url));
+    } catch {
+      ok = false;
+    }
+    if (ok === false) {
+      this.send('notice', 'Could not open the link — no browser accepted it.');
+    }
   }
 
   /**

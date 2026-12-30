@@ -13463,3 +13463,29 @@ model and lists workspace files. Files: `packages/vscode/src/webview.ts`,
 - **Verification.** New `at-completion.test.mjs`: page assertions (token,
   insertion as text only, tab rows, one ask per open menu) and host `file-list`
   (lists nested workspace paths, never `.env`); VS Code suite 71 passed.
+
+**D49if — links in replies: bare URLs are links, hover shows the full path, the host opens the browser (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+Core's markdown renderer now turns a bare http(s) URL into a link as well as
+`[text](url)`; trailing sentence punctuation, closing quote entities and
+unbalanced brackets stay outside the link, balanced brackets and query strings
+stay inside. Both shapes carry the URL as `title`. The page intercepts every
+`a[href]` click in the log and posts `{ type: 'open-external', url }` instead
+of navigating; plain click and Ctrl/Cmd+click both work. The host accepts only
+`http://` and `https://` and opens through `vscode.env.openExternal`; a host
+without an opener (the Visual Studio shim until its shell adds one) says so in
+the chat in one sentence. For file links the host's path-info answer now
+carries `abs`, the absolute path `resolveLocalPath` computed, and the page puts
+it on the path's hover title (and a thumbnail's title); the reply text stays
+as the model wrote it. Core dist rebuilt (`tsc -b`). Files:
+`packages/core/src/format/markdown.ts`, `packages/core/test/markdown.test.ts`,
+`packages/vscode/src/webview.ts`, `packages/vscode/src/extension.ts`,
+`test/links.test.mjs`.
+
+- **Why.** Founder observation 2 (2026-12-30).
+- **Visual Studio lane.** The shim needs `env.openExternal(uri)` (launch the
+  system browser); the page already routes every link through the host, and
+  WebView2 should cancel any stray navigation.
+- **Verification.** Core `markdown.test.ts` 45 passed (6 new cases);
+  `links.test.mjs` (path-info `abs`, scheme guard, opener notice under the
+  shim); VS Code suite 71 passed.
