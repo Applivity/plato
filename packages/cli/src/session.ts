@@ -3009,7 +3009,8 @@ export class Session {
         this.append('notice', autocompactNotice(threshold, midRun));
         return 'handled';
       }
-      case '/new': {
+      case '/new':
+      case '/clear': {
         this.log = [];
         this.rawMessages = undefined;
         this.runContextTokens = undefined;

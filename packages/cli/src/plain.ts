@@ -617,6 +617,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           break;
         }
         case '/new':
+        case '/clear':
           log = [];
           rawMessages = undefined;
           memoryMode = config.memoryMode === 'full' ? 'full' : 'short';

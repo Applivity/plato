@@ -135,8 +135,8 @@ In the interactive terminal:
 | `↑` / `↓` | prompt history |
 
 Slash commands: `/mode`, `/model`, `/memory`, `/team`, `/gitignore`, `/compact`,
-`/autocompact`, `/title`, `/continue`, `/queue`, `/resume`, `/undo`, `/new`,
-`/sessions`, `/skills`, `/help`, `/exit`.
+`/autocompact`, `/title`, `/continue`, `/queue`, `/resume`, `/undo`, `/new`
+(`/clear` is the same), `/sessions`, `/skills`, `/help`, `/exit`.
 
 Type `/` to list them. Typing after the slash filters the list, `↑`/`↓` move,
 `Tab` fills the command in, and `Enter` runs a command that takes no
@@ -340,7 +340,7 @@ command; on Windows, shell grants do nothing.
 `hooks` is a consent, not a grant. A skill that lists hooks draws one card when
 it loads, in plan, edit and auto: Allow this time, Allow for this session, or
 Do not run them. Allow this time covers the run that loaded the skill. Allow
-for this session is kept in memory; `/new` and `/resume` clear it, and
+for this session is kept in memory; `/new` (or `/clear`) and `/resume` clear it, and
 `/skills` takes it back with Stop running them. A hook can stop one tool call
 or add a note for the model, and nothing else. If it cannot run, the call
 continues and Plato says so. On Windows Plato uses Git Bash first, then

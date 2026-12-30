@@ -13362,3 +13362,21 @@ are separate names: the dispatcher matches the whole name.
   (parse range and refusals, 50 and 95 accepted, persisted value read back,
   notice text, no argument sets 0.8, mid-run notice, help listing); CLI suite
   42 files / 589 passed.
+
+**D49ic — `/clear` is the same command as `/new` in the terminal (not yet released; CLI; Capability; 2026-12-30).**
+
+The editors accept both names for the same action. The CLI now does too:
+`/clear` maps to the same path as `/new` in the interactive session
+(`session.ts`) and in the plain renderer (`plain.ts`). It starts an empty
+conversation with a new id, clears the skill grants and hook consents, and is
+refused during a run with "Finish or stop the run first.", as `/new` is. It
+has its own row in the shared command table (`completion.ts`), so it appears in
+the `/` menu and in `/help` with the summary "Start a new conversation (same
+as /new)", and it is listed in the CLI README. A skill can no longer use the
+name `clear`.
+
+- **Why.** The editors accept `/clear` as an alias of `/new`; a user who knows
+  one name can type it in the terminal too.
+- **Verification.** `tsc -b` clean; two new session cases (`/clear` starts a
+  new conversation like `/new`; `/clear` is refused mid-run) and the menu
+  filter case; CLI suite 42 files / 591 passed.

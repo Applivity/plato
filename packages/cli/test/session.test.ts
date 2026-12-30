@@ -1576,6 +1576,35 @@ describe('commands and mode', () => {
     expect(active.history).toEqual([]);
   });
 
+  it('treats /clear as the same command as /new', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const env = environment();
+    const active = session(root, env, scripted([{ text: 'Hello.' }]));
+    await active.submit('first conversation');
+    const firstId = active.sessionId;
+    expect(active.getSnapshot().rows.length).toBeGreaterThan(0);
+    expect(active.history.length).toBeGreaterThan(0);
+
+    expect(await active.handleCommand('/clear')).toBe('handled');
+    expect(active.getSnapshot().rows).toEqual([]);
+    expect(active.history).toEqual([]);
+    expect(active.sessionId).not.toBe(firstId);
+  });
+
+  it('refuses /clear during a run, as it refuses /new', async () => {
+    const root = tempDir('plato-cli-session-root-');
+    const provider = recordingProvider();
+    const active = session(root, environment(), provider, 'auto');
+    const done = active.submit('first task');
+    await waitUntil(() => provider.calls === 1, 'the first request');
+    expect(await active.handleCommand('/clear')).toBe('refused');
+    expect(
+      active.getSnapshot().rows.some((row) => row.text === 'Finish or stop the run first.'),
+    ).toBe(true);
+    active.cancel();
+    await done;
+  });
+
   it('keeps an empty new conversation out of the saved list', async () => {
     const root = tempDir('plato-cli-session-root-');
     const env = environment();

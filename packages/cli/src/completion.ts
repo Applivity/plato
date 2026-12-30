@@ -86,6 +86,7 @@ export const COMMANDS: readonly SlashCommand[] = [
     freeText: true,
   },
   { name: 'new', summary: 'Start a new conversation' },
+  { name: 'clear', summary: 'Start a new conversation (same as /new)' },
   {
     name: 'continue',
     summary: 'Resume a paused run (/continue <text> steers it)',

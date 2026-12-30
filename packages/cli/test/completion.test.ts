@@ -50,6 +50,8 @@ describe('the command menu', () => {
     expect(suggest('a').map((command) => command.name)).toEqual(['autocompact']);
     expect(suggest('auto').map((command) => command.name)).toEqual(['autocompact']);
     expect(suggest('compact').map((command) => command.name)).toEqual(['compact']);
+    // /clear is listed as its own row, an alias of /new.
+    expect(suggest('cl').map((command) => command.name)).toEqual(['clear']);
   });
 
   it('never draws more rows than the cap, and scrolls with the selection', () => {
