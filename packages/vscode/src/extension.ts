@@ -1702,6 +1702,13 @@ type Entry =
    */
   | { k: 'msg'; cls: string; who: string; text: string;
       /**
+       * D49je: `cls: 'work'` is working notes — the model's narration from a
+       * turn that also calls tools. It is TRANSCRIPT-ONLY: core's
+       * `isMessageRow` accepts only `you`, `bot` and `in`, so the row stays in
+       * the chat, the archive and History, and never reaches the model. The
+       * view draws consecutive work rows as one collapsed block.
+       */
+      /**
        * 2026-12-08: on an `answer` row, the question the person answered.
        * `text` is the answer alone, and the view draws the question muted
        * above it. A row written before this field keeps the whole exchange in
@@ -4003,7 +4010,8 @@ class ChatHost {
 
   /** Message rows, for the History page's per-tab count. */
   get messageCount(): number {
-    return this.log.filter((e) => e.k === 'msg').length;
+    // D49je: working notes are transcript-only and are not counted.
+    return this.log.filter((e) => e.k === 'msg' && e.cls !== 'work').length;
   }
 
   /** The editor tab label follows the conversation title. */
@@ -6572,7 +6580,7 @@ class ChatHost {
     const items = chats.map((s) => {
       const when = new Date(s.ts);
       const whenLabel = Number.isNaN(when.getTime()) ? s.ts : when.toLocaleString();
-      const msgs = s.log.filter((e) => e.k === 'msg').length;
+      const msgs = s.log.filter((e) => e.k === 'msg' && e.cls !== 'work').length;
       return {
         label: s.title && s.title.trim().length > 0 ? s.title : 'Untitled chat',
         description: whenLabel + ' · ' + msgs + ' messages',
@@ -9694,7 +9702,8 @@ class ChatHost {
 
   /** The History page's payload. Sent on open, and re-sent after a deletion. */
   private sendHistory(): void {
-    const curMsgs = this.log.filter((e) => e.k === 'msg').length;
+    // D49je: working notes are transcript-only and are not counted.
+    const curMsgs = this.log.filter((e) => e.k === 'msg' && e.cls !== 'work').length;
     const chats: {
       id: string;
       title: string;
@@ -9710,7 +9719,7 @@ class ChatHost {
         id: s.id,
         title: s.title,
         ts: s.ts,
-        count: s.log.filter((e) => e.k === 'msg').length,
+        count: s.log.filter((e) => e.k === 'msg' && e.cls !== 'work').length,
       }));
     // This conversation, then the saved ones. Open conversations are editor
     // tabs now, and that is where they are switched between: a History page
@@ -9918,7 +9927,9 @@ class ChatHost {
       // is unchanged, so the model's memory keeps the expanded text.
       if (display !== undefined) row['text'] = display;
       if (att !== undefined && att.length > 0) row['att'] = att.map(shownAtt);
-      if (e.cls === 'bot') row['html'] = renderMarkdown(e.text);
+      // D49je: working notes replay as rendered markdown inside the collapsed
+      // block, like a bot row inside its own.
+      if (e.cls === 'bot' || e.cls === 'work') row['html'] = renderMarkdown(e.text);
       return row;
     });
   }
@@ -11758,13 +11769,31 @@ class ChatHost {
           this.streamPreview = soFar;
           this.postStreamSoon();
         },
-        onText: (t) => {
+        onText: (t: string, working?: boolean) => {
           // D49j: a committed block is authoritative, so it SUPERSEDES the
           // preview instead of following it — keeping both would show the
           // turn's text twice.
           this.streamPreview = '';
           this.cancelStreamTimer();
           if (t.trim().length > 0) {
+            if (working === true) {
+              // D49je: working notes — the model's narration from a turn that
+              // also calls tools (or a degenerate reply the loop stopped). It
+              // is committed at once, before the turn's tool rows, as `cls:
+              // 'work'`: the page folds it into the collapsed Working notes
+              // block, and core's isMessageRow ignores it, so it never goes
+              // back to the model as an assistant message.
+              const text = this.replyBuffer + t;
+              this.replyBuffer = '';
+              this.push({ k: 'msg', cls: 'work', who: 'Plato', text });
+              void this.panel.webview.postMessage({
+                type: 'work',
+                text,
+                html: renderMarkdown(text),
+                t: Date.now(),
+              });
+              return;
+            }
             this.replyBuffer += t;
             // Host renders cumulative markdown once per turn (D25a).
             this.send('md', renderMarkdown(this.replyBuffer));

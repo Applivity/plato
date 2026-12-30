@@ -1396,6 +1396,31 @@ export function chatHtml(
   /* D49fj: room under a reply for its copy control, and the air the answers
      were missing. The person's own turn keeps its measured bubble spacing. */
   .msg.bot { position:relative; margin:18px 0 14px; padding-bottom:20px; }
+  /* D49je: Working notes. The model's narration while it works is muted and
+     collapsed to one quiet line, like a tool chain; a click opens the same
+     rendered markdown, smaller and muted, so it never competes with the
+     person's messages, the final answer, the tool lines or the notices. */
+  .work-block { margin:0 0 12px; }
+  .msg.work-summary { color:var(--pl-muted); font-size:10.5px; line-height:1.6;
+                      font-family:var(--vscode-editor-font-family, monospace);
+                      background:none; border:0; padding:1px 0; margin:0;
+                      display:block; width:100%; text-align:left; cursor:pointer; }
+  .msg.work-summary .chev { display:inline-flex; align-items:center;
+                            justify-content:center; width:13px; height:13px;
+                            margin-right:5px; vertical-align:-3px; opacity:.75; }
+  .msg.work-summary .chev svg { display:block; width:13px; height:13px;
+                                transition:transform .12s ease; }
+  .work-block.open .msg.work-summary .chev svg { transform:rotate(90deg); }
+  .msg.work-summary:hover .chev,
+  .msg.work-summary:focus-visible .chev { color:var(--pl-accent); opacity:1; }
+  .msg.work-summary:focus-visible { outline:1px solid var(--pl-accent);
+                                    outline-offset:2px; }
+  .work-body { margin:4px 0 0 13px; padding:1px 0 1px 10px;
+               border-left:1px solid var(--pl-border); }
+  .work-body[hidden] { display:none; }
+  .msg.bot.work-note { color:var(--pl-muted); font-size:12px; line-height:1.55;
+                       margin:0 0 8px; padding:0; border-left:0; opacity:.95; }
+  .msg.bot.work-note:last-child { margin-bottom:0; }
   .md-table { margin:.6em 0; overflow-x:auto; }
   .md-table table { border-collapse:collapse; font-size:12px; }
   .md-table th, .md-table td { border:1px solid var(--pl-border);
@@ -7303,6 +7328,8 @@ export function chatHtml(
   /** The chain on screen: its line, the calls behind it, and its detail block. */
   let chain = null;
   let chainCounts = new Map();
+  // D49je: the Working notes block the next consecutive work row joins.
+  let openWorkBlock = null;
 
   /** 400ms, 1.2s, 2m 05s: a duration a person reads without converting it. */
   function spent(ms) {
@@ -7450,6 +7477,79 @@ export function chatHtml(
     chain.line.title = 'Show the ' + (calls.length === 1 ? 'call' : 'calls')
       + ' behind this line';
     drawChain();
+    scroll();
+  }
+
+  /**
+   * D49je: non-empty lines across the notes of a block, counted from the text.
+   * fromCharCode(10), not an escape: this page is a template literal, so a
+   * backslash sequence here reaches the shipped script decoded (D49ja).
+   */
+  function workLineCount(text) {
+    return String(text || '').split(String.fromCharCode(10))
+      .filter((l) => l.trim().length > 0).length;
+  }
+
+  function paintWorkHead(wrap) {
+    const line = wrap.querySelector('.msg.work-summary');
+    const n = Number(wrap.dataset.lines || 0);
+    line.textContent = '';
+    const chev = document.createElement('span');
+    chev.className = 'chev';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"'
+      + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>';
+    line.appendChild(chev);
+    line.appendChild(document.createTextNode(
+      'Working notes' + (n > 0 ? ' \u00b7 ' + n + (n === 1 ? ' line' : ' lines') : '')));
+  }
+
+  /**
+   * D49je: one working-notes row. Consecutive rows share ONE block, collapsed
+   * by default; any other entry (a tool call, a notice, the answer) ends the
+   * run and the next work row starts a new block. The same rule holds live
+   * and on replay: pending tool rows are flushed first, so the block can join
+   * the previous one only when that block is still the last thing on screen.
+   */
+  function addWorkItem(html, text, at) {
+    flushToolBuffer();
+    let wrap = openWorkBlock;
+    if (wrap === null || log.lastElementChild !== wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'work-block';
+      wrap.dataset.lines = '0';
+      const line = document.createElement('button');
+      line.type = 'button';
+      line.className = 'msg work-summary';
+      line.setAttribute('aria-expanded', 'false');
+      line.title = 'Show working notes';
+      const body = document.createElement('div');
+      body.className = 'work-body';
+      body.hidden = true;
+      wrap.appendChild(line);
+      wrap.appendChild(body);
+      // The handler closes over ITS OWN block, so an earlier block still opens
+      // itself after a newer one has started.
+      line.addEventListener('click', () => {
+        const opening = body.hidden;
+        body.hidden = !opening;
+        wrap.classList.toggle('open', opening);
+        line.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        scroll();
+      });
+      log.appendChild(wrap);
+    }
+    openWorkBlock = wrap;
+    const body = wrap.querySelector('.work-body');
+    const note = document.createElement('div');
+    note.className = 'msg bot work-note';
+    note.innerHTML = html; // host-built, escape-first (D25a)
+    body.appendChild(note);
+    wrap.dataset.lines = String(Number(wrap.dataset.lines || 0) + workLineCount(text));
+    paintWorkHead(wrap);
+    scanPaths(note);
+    decorateCopy(note);
     scroll();
   }
 
@@ -7757,6 +7857,18 @@ export function chatHtml(
         break;
       }
       case 'md': flushToolBuffer(); streamHtml(String(m.text || '')); refreshChip(); setStatus('writing'); break;
+      // D49je: working notes from a turn that also calls tools. The text was
+      // streamed live like an answer; the moment the turn ends, it folds into
+      // the collapsed Working notes block instead of staying as an answer.
+      case 'work': {
+        const el = document.getElementById('streaming');
+        if (el) { el.remove(); }
+        streaming = false;
+        addWorkItem(String(m.html || ''), String(m.text || ''), m.t);
+        refreshChip();
+        setStatus('Plato is thinking');
+        break;
+      }
       case 'turn': {
         // Turn boundary: commit the ongoing stream into a finished block so
         // the next turn and any intervening notices/logos land in order.
@@ -8053,6 +8165,7 @@ export function chatHtml(
 
   function render(entries) {
     log.textContent = '';
+    openWorkBlock = null;
     stick = true;
     clearStatus();
     for (let i = 0; i < entries.length; i += 1) {
@@ -8093,6 +8206,12 @@ export function chatHtml(
     if (t.k !== 'tool') { flushToolBuffer(); }
     switch (t.k) {
       case 'msg': {
+        // D49je: working notes replay as the collapsed block they collapsed
+        // into live; the host sent their rendered markdown with the row.
+        if (t.cls === 'work') {
+          addWorkItem(String(t.html || ''), String(t.text || ''), t.t);
+          break;
+        }
         if (t.cls === 'bot' && t.html) {
           addMsg('bot', t.who, String(t.html), true, t.t, t.att, t.quotes);
           break;

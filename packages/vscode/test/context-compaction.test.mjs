@@ -157,7 +157,17 @@ try {
 
   /* 1b. no double fold: a huge finished log that would auto-fold is skipped */
   {
-    const host = await startSeeded([]);
+    // D49je: working narration is stored as `cls: 'work'` and is no longer a
+    // message row, so one run adds only the task row and the final answer —
+    // the newest exchange, which a fold never drops. A prior exchange gives
+    // the finished log rows a fold WOULD cover, so a non-null plan still
+    // proves the post-run auto-fold was skipped and not merely a no-op.
+    const host = await startSeeded([
+      { k: 'msg', cls: 'you', who: 'You', text: 'Earlier question one.' },
+      { k: 'msg', cls: 'bot', who: 'Plato', text: 'Earlier answer one.' },
+      { k: 'msg', cls: 'you', who: 'You', text: 'Earlier question two.' },
+      { k: 'msg', cls: 'bot', who: 'Plato', text: 'Earlier answer two.' },
+    ]);
     await setScript(
       [
         {
