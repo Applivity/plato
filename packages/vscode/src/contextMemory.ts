@@ -12,6 +12,7 @@ import {
   ACTIVITY_LABEL,
   CONVERSATION_SUMMARY_PREFIX,
   DEFAULT_CONTEXT_WINDOW,
+  CORE_FIXED_PROMPT,
   DEFAULT_PLATO_BODY,
   DOCUMENT_TOKENS,
   IMAGE_TOKENS,
@@ -36,10 +37,14 @@ const FALLBACK_TOOLS = toolDeclarations({
   sendToSession: true,
 });
 
-export const FALLBACK_BASE_PROMPT_TOKENS = estimateTokens(DEFAULT_PLATO_BODY);
+// D49jh/D49jj: the worker system prompt is the fixed core prompt followed by
+// the bundled guidance (joined with a blank line; the user's files are not
+// known here). Counting the bundled body alone left the fixed layer out.
+const FALLBACK_BASE_PROMPT = CORE_FIXED_PROMPT + '\n\n' + DEFAULT_PLATO_BODY;
+export const FALLBACK_BASE_PROMPT_TOKENS = estimateTokens(FALLBACK_BASE_PROMPT);
 export const FALLBACK_TOOL_DEFS_TOKENS = FALLBACK_TOOLS.length * TOOL_DEF_TOKENS;
 export const FALLBACK_OVERHEAD_TOKENS = fixedOverheadTokens(
-  DEFAULT_PLATO_BODY,
+  FALLBACK_BASE_PROMPT,
   FALLBACK_TOOLS,
 );
 
