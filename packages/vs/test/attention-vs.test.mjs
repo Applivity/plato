@@ -425,7 +425,8 @@ try {
     'the tool window listens for attention',
   );
   assert.ok(
-    toolWindow.includes('"Show chat"') && toolWindow.includes('Frame?.Show()'),
+    toolWindow.includes('"Show chat"') &&
+      toolWindow.includes('(Frame as IVsWindowFrame)?.Show()'),
     'the notice offers Show chat and reveals the frame',
   );
   assert.ok(

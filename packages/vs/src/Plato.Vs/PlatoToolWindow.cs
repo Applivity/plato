@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using EnvDTE;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
@@ -122,7 +123,9 @@ namespace Plato.Vs
             ThreadHelper.ThrowIfNotOnUIThread();
             try
             {
-                Frame?.Show();
+                // ToolWindowPane.Frame is typed object; the runtime value is
+                // the pane's IVsWindowFrame.
+                (Frame as IVsWindowFrame)?.Show();
             }
             catch (Exception error)
             {
@@ -133,26 +136,34 @@ namespace Plato.Vs
         /// <summary>
         /// D49ik: flashes the Visual Studio main window's taskbar button
         /// until the window comes to the foreground. The shell names its main
-        /// window; the tool window frame is the fallback.
+        /// window; the DTE main window handle is the fallback.
         /// </summary>
         private void FlashTaskbar()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            var handle = IntPtr.Zero;
             if (ServiceProvider.GlobalProvider.GetService(typeof(SVsUIShell)) is IVsUIShell shell
-                && shell.GetDialogOwnerHwnd(out var main) == VSConstants.S_OK
-                && main != IntPtr.Zero)
+                && shell.GetDialogOwnerHwnd(out var main) == VSConstants.S_OK)
             {
-                Notices.FlashTaskbar(main);
-                return;
+                handle = main;
             }
 
-            var frame = Frame;
-            if (frame != null
-                && frame.GetProperty((int)__VSFPROPID.VSFPROPID_Hwnd, out var value) == VSConstants.S_OK)
+            if (handle == IntPtr.Zero
+                && ServiceProvider.GlobalProvider.GetService(typeof(DTE)) is DTE dte)
             {
-                var handle = value is IntPtr pointer
-                    ? pointer
-                    : value is int bits ? new IntPtr(bits) : IntPtr.Zero;
+                try
+                {
+                    // EnvDTE.Window.HWnd is an IntPtr in this SDK.
+                    handle = dte.MainWindow.HWnd;
+                }
+                catch (Exception)
+                {
+                    handle = IntPtr.Zero;
+                }
+            }
+
+            if (handle != IntPtr.Zero)
+            {
                 Notices.FlashTaskbar(handle);
             }
         }
