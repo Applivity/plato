@@ -10,7 +10,9 @@
  *       table is sent with it;
  *     - /queue holds message and advances run; bare /queue gives guidance notice;
  *     - /compact mid-run requests compaction; idle folds conversation;
- *     - /system-prompt opens/creates PLATO.md in workspace root;
+ *     - /system-prompt opens the read-only Worker prompt view ({type:'system-prompt', view})
+ *       and writes nothing; 'Edit my PLATO.md' ({type:'plato-edit'}) creates
+ *       PLATO.md from the short starter (not the bundled default);
  *     - /history triggers history import;
  *     - unknown / command reports honest notice ("Unknown command: /<id>");
  *   - Plan and todos:
@@ -20,12 +22,18 @@
  *     - fully completed plan produces no unfinished note;
  *     - todo cards persist in the chat log (restore);
  *   - Open-file actions:
- *     - /system-prompt opens PLATO.md via editor.open;
+ *     - 'Edit my PLATO.md' creates PLATO.md from the short starter and opens it via editor.open;
  *     - Settings' Open mcp.json opens ~/.plato/mcp.json via editor.open;
  *     - Settings' Open DUO.yaml opens ~/.plato/DUO.yaml via editor.open;
  *     - Settings' Open ACADEMY.yaml opens ~/.plato/ACADEMY.yaml via editor.open;
  *     - History's openRun posts { type: 'run', file, events } with rendered markdown;
- *   - Diagnostics after a write (the documented gap):
+ *   - Working notes and dead answers (D49je/D49jc):
+ *     - narration from a turn with tool calls is stored cls 'work' and posted
+ *       {type:'work'}, the final answer stays cls 'bot';
+ *     - a repeated-line reply with no tool call stops as stuck with the closing
+ *       note "Stopped — the reply repeated itself and made no tool call.", both
+ *       replies are work rows and neither is the answer;
+ *   - Diagnostics after a write (documented gap):
  *     - after a write, editorDiag.collect reports "not checked — no language server reported on it";
  *     - the notice is emitted on the bus and posted to the chat;
  *     - the transcript records the diagnostic notice honestly.
@@ -43,7 +51,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { chatValue } from './chat-state.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..', '..', '..');
@@ -365,20 +374,58 @@ try {
   /* ================================================================== */
   requests.length = 0; // Clear recorded editor requests
 
-  // 3a. /system-prompt opens PLATO.md
+  // 3a. /system-prompt opens the read-only Worker prompt view and writes nothing.
+  // D49jj: the view replaces writing PLATO.md; nothing on disk changes until
+  // the user asks for 'Edit my PLATO.md' (message {type:'plato-edit'}).
   mark = posts.length;
   host.receive({ type: 'slash-run', id: 'system-prompt', text: '' });
+  const viewPost = await waitPost(
+    (m) => m.type === 'system-prompt' && m.view !== undefined,
+    'Worker prompt view',
+    mark,
+  );
+  assert.deepEqual(
+    viewPost.view.sections.map((s) => s.title),
+    ['1 · Core prompt', '2 · Built-in guidance', '3 · Your files', 'Host paragraphs'],
+    'the view lists the prompt sections in send order',
+  );
+  assert.ok(
+    typeof viewPost.view.total?.chars === 'number' && viewPost.view.total.chars > 0,
+    'the view reports the total prompt size',
+  );
+  await settle();
+  assert.ok(
+    !existsSync(join(ROOT, 'PLATO.md')),
+    'opening /system-prompt wrote no PLATO.md',
+  );
+  assert.ok(
+    !requests.some(
+      (r) => r.method === 'editor.open' && r.params.path === join(ROOT, 'PLATO.md'),
+    ),
+    'opening /system-prompt opened no editor',
+  );
+
+  // 'Edit my PLATO.md' creates the file from the short starter and opens it.
+  const { PLATO_MD_STARTER, DEFAULT_PLATO_BODY } = await import(
+    pathToFileURL(join(REPO, 'packages/core/dist/src/index.js')).href
+  );
+  mark = posts.length;
+  host.receive({ type: 'plato-edit' });
   await waitPost(
     (m) =>
       m.type === 'notice' &&
-      m.text.includes('Created PLATO.md from the bundled default'),
-    'PLATO.md creation notice',
+      m.text.includes('PLATO.md created from the short starter'),
+    'PLATO.md starter notice',
     mark,
   );
   assert.ok(
     existsSync(join(ROOT, 'PLATO.md')),
     'PLATO.md was created in the workspace root',
   );
+  const created = readFileSync(join(ROOT, 'PLATO.md'), 'utf8');
+  assert.equal(created, PLATO_MD_STARTER, 'PLATO.md holds the short starter');
+  assert.notEqual(created, DEFAULT_PLATO_BODY, 'PLATO.md is not the bundled default');
+  await settle();
   assert.ok(
     requests.some(
       (r) =>
@@ -592,6 +639,88 @@ try {
     (r.toolResults ?? []).some((t) => String(t.head ?? '').includes('deliberate shim error')),
   );
   assert.ok(reachedModel, 'the editor-reported error reached the model in the tool result');
+
+  /* ================================================================== */
+  /* 6. Working notes and the dead-answer stop (D49je / D49jc)           */
+  /* ================================================================== */
+  const storedLog = () =>
+    chatValue(
+      JSON.parse(readFileSync(join(STATE, 'workspace-state.json'), 'utf8')),
+      'log',
+    );
+
+  // A turn that narrates and calls a tool: the narration is a work row, never
+  // the answer; the final text-only turn is the answer.
+  await setScript([
+    {
+      text: 'Let me look at diag-probe.txt first.',
+      calls: [{ tool: 'read_file', args: { path: 'diag-probe.txt' } }],
+    },
+    { text: 'All done.' },
+  ]);
+  mark = posts.length;
+  const notesDone = await runToEnd(host, 'Read diag-probe.txt and report.', mark);
+  assert.equal(notesDone.type, 'done', JSON.stringify(notesDone));
+  await settle();
+  const workPosts = posts
+    .slice(mark)
+    .filter((m) => m.type === 'work')
+    .map((m) => String(m.text ?? ''));
+  assert.ok(
+    workPosts.some((t) => t.includes('Let me look at diag-probe.txt first.')),
+    `the narration was posted as a working note (got: ${JSON.stringify(workPosts)})`,
+  );
+  const logAfterNotes = storedLog();
+  const workRows = logAfterNotes.filter((e) => e.k === 'msg' && e.cls === 'work');
+  assert.ok(
+    workRows.length === 1 &&
+      workRows[0].text.includes('Let me look at diag-probe.txt first.'),
+    'the narration is stored as one work row',
+  );
+  assert.ok(
+    logAfterNotes.some((e) => e.k === 'msg' && e.cls === 'bot' && e.text === 'All done.'),
+    'the final answer is the bot row',
+  );
+
+  // A dead answer: the same repeated-line reply twice, zero tool calls. The
+  // guard nudges once, then stops the run as stuck; the repeated text is never
+  // the answer.
+  const deadReply = Array(10).fill('Let me read.').join('\n');
+  await setScript([{ text: deadReply }, { text: deadReply }, { text: 'never asked.' }]);
+  mark = posts.length;
+  const deadDone = await runToEnd(host, 'Do the stuck thing.', mark);
+  assert.equal(deadDone.type, 'done', JSON.stringify(deadDone));
+  assert.ok(
+    String(deadDone.text?.note ?? '').includes(
+      'Stopped — the reply repeated itself and made no tool call.',
+    ),
+    `the closing note says the run stopped: ${JSON.stringify(deadDone.text?.note)}`,
+  );
+  assert.equal(deadDone.text?.tools, 0, 'no tool call was made');
+  await settle();
+  assert.ok(
+    !posts.slice(mark).some((m) => m.type === 'error'),
+    'no error line was posted for the dead answer',
+  );
+  const logAfterDead = storedLog();
+  const deadWork = logAfterDead.filter((e) => e.k === 'msg' && e.cls === 'work');
+  assert.equal(
+    deadWork.length,
+    workRows.length + 2,
+    'the two dead replies joined the work rows',
+  );
+  assert.ok(
+    deadWork.slice(-2).every((e) => e.text === deadReply) &&
+      logAfterDead.indexOf(deadWork[deadWork.length - 1]) ===
+        logAfterDead.indexOf(deadWork[deadWork.length - 2]) + 1,
+    'the two dead replies are consecutive work rows, so the page draws one block',
+  );
+  assert.ok(
+    !logAfterDead.some(
+      (e) => e.k === 'msg' && e.cls === 'bot' && String(e.text ?? '').includes('Let me read.'),
+    ),
+    'the repeated text is not stored as the answer',
+  );
 
   console.log('PASS M4b editor/interaction: slash commands, todos, open-file actions, diagnostics gap');
   console.log(`  posts: ${posts.length}`);

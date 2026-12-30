@@ -64,7 +64,7 @@ const stub = spawn(
     env: {
       ...process.env,
       PLATO_STUB_PORT: String(port),
-      PLATO_STUB_CONTEXT: '8192',
+      PLATO_STUB_CONTEXT: '10240',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   },
@@ -108,7 +108,7 @@ const settings = {
       models: ['stub-model'],
       // Set before the first run refreshes the pool from /models; the stub
       // advertises the same number, so the two can never disagree.
-      pool: [{ id: 'stub-model', maxContext: 8192 }],
+      pool: [{ id: 'stub-model', maxContext: 10240 }],
     },
   ],
   'plato.model': 'stub:stub-model',
@@ -226,10 +226,17 @@ try {
   host.receive({ type: 'mode', value: 'auto' });
   await settle();
   // D44d amended: the fold is measured, not counted — it runs once the history
-  // reaches the threshold (95% of 8,192 tokens here) and keeps a quarter of the
+  // reaches the threshold (95% of the window) and keeps a quarter of the
   // window. Fourteen two-word runs make ~240 tokens, so the filler carries real
-  // text: the conversation must outgrow the keep budget (2,048 tokens) for
+  // text: the conversation must outgrow the keep budget (2,560 tokens here) for
   // `/compact` to have something older to summarise.
+  // D49jh/D49jl: the additive worker prompt added ~470 tokens of fixed overhead
+  // (base prompt 2,870 + tool definitions 2,160 = 5,030). At 8,192 tokens the
+  // filler then tripped the in-run auto-compaction at filler run 10, leaving a
+  // small tail that made the later manual `/compact` a no-op. A 10,240-token
+  // window keeps auto-compaction out (95% = 9,728; the last filler request is
+  // about 9.3k) while the finished history (~3,180 tokens) still outgrows the
+  // 2,560-token keep budget.
   const filler = 'the quick brown fox jumps over the lazy dog '.repeat(10);
   await setScript(
     Array.from({ length: 14 }, (_, i) => ({ text: `filler ${i + 1} ${filler}` })),
