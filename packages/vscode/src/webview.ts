@@ -993,6 +993,8 @@ export function chatHtml(
   .duo .fld > label .ccount.is-warn { color:var(--vscode-charts-yellow,#cca700); }
   .duo .fld > label .ccount.is-full { color:var(--vscode-testing-iconFailed,#f14c4c); }
   .duo .beh { display:inline-flex; align-items:center; gap:6px; }
+  /* D49it: a column of switches (Context section): one per line, with air. */
+  .duo .behs { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
   .duo .toggles { display:flex; gap:14px; flex-wrap:wrap; }
   /* Member cards (D47f): the SAME card is used by Duo and Academy — header is
      the identity line (colour dot + display name + Remove), body is
@@ -5272,9 +5274,12 @@ export function chatHtml(
     secCtxDet.appendChild(ctxBody);
     wrap.appendChild(secCtxDet);
     ctxBody.appendChild(el('p', 'shelp',
-      'Plato compacts automatically once the conversation outgrows the threshold. /compact, or the ring Compact-now button, forces it whenever you want.'));
+      "Plato summarises older messages automatically when the conversation reaches this share of the model's context window. You can also summarise at any time with /compact."));
     // D47i: the header bar names the section; no nested .sblock (see Orchestration).
-    const ctxBlock = ctxBody;
+    // D49it: the threshold and the two switches share one .duo block, like the
+    // Others section, so the switches use Plato's own toggle (beh()) instead
+    // of the browser's checkbox.
+    const ctxBlock = el('div', 'duo');
     const thrRow = el('div', 'row');
     const thrInput = el('input');
     thrInput.type = 'range';
@@ -5294,39 +5299,31 @@ export function chatHtml(
         value: Number(thrInput.value),
       });
     });
-    thrRow.appendChild(el('label', null, 'Auto threshold'));
+    thrRow.appendChild(el('label', null, 'Summarise at'));
     thrRow.appendChild(thrInput);
     thrRow.appendChild(thrLive);
     ctxBlock.appendChild(thrRow);
-    // D49dl / D49dm: two boolean preferences beside the threshold. Each posts
-    // its own setting; the page does not keep a copy.
-    const prefRow = (labelText, checked, type, help) => {
-      const row = el('div', 'row');
-      const box = el('input');
-      box.type = 'checkbox';
-      box.checked = checked;
-      box.addEventListener('change', () => {
-        vsapi.postMessage({ type: type, value: box.checked });
-      });
-      row.appendChild(box);
-      row.appendChild(el('label', null, labelText));
-      ctxBlock.appendChild(row);
-      ctxBlock.appendChild(el('p', 'shelp', help));
-    };
-    prefRow(
-      'Compact while idle',
+    // D49dl / D49dm / D49it: two boolean preferences beside the threshold.
+    // Each posts its own setting; the page does not keep a copy. D49it: the
+    // same beh() switch as Others (square Web checkbox was the founder's
+    // complaint), with the explanation behind the '?' button.
+    const ctxSw = el('div', 'behs');
+    ctxSw.appendChild(beh(
       ctxInfo.idle === true,
-      'set-compaction-idle',
-      'After an hour of no activity, and at 200,000 tokens, Plato summarises the earlier messages. Off unless you choose it.',
-    );
-    prefRow(
-      'Hide messages above the latest summary',
+      'Compact while idle',
+      'After an hour with no activity, once the chat holds at least 200,000 tokens, Plato summarises the earlier messages. Off by default.',
+      (v) => vsapi.postMessage({ type: 'set-compaction-idle', value: v }),
+    ));
+    ctxSw.appendChild(beh(
       ctxInfo.hideBeforeSummary !== false,
-      'set-hide-before-summary',
-      'The transcript keeps every message. The divider can show them again for this chat, and a reload goes back to this setting.',
-    );
-    // (D47j: no ctxBody.appendChild(ctxBlock) here — ctxBlock IS ctxBody, so
-    // that appendChild threw the same "contains the parent" error.)
+      'Hide earlier messages',
+      'Once Plato has summarised a chat, the messages before the summary are hidden and the summary line stays in their place. Nothing is deleted. Click Show earlier messages on that line to read them in this chat; after a reload they are hidden again.',
+      (v) => vsapi.postMessage({ type: 'set-hide-before-summary', value: v }),
+    ));
+    ctxBlock.appendChild(ctxSw);
+    ctxBody.appendChild(ctxBlock);
+    // (D47j: the old ctxBlock IS ctxBody trapped this appendChild — ctxBlock
+    // is now its own .duo box, so the section body is appended to once.)
 
     // ---- 4. Protected files (D49bc, collapsed) ----
     //

@@ -13931,3 +13931,34 @@ The CLI side of D49ix.
   write with only read ON returned the write refusal and wrote nothing; write
   ON created the file. `plato config --help`, get, set and refusal checked on
   the built bundle.
+
+**D49it — the Context (compaction) settings section uses Plato's own switches and plain copy (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+
+Founder review of the preview window, item 3: the compaction text was cryptic
+and the two checkboxes were the browser's, not Plato's.
+
+- **Switches.** The threshold row and the two preferences sit in one `.duo`
+  box. Idle compaction and hide-before-summary use `beh()` — the same toggle
+  switch as the Others `.gitignore` switch — with the explanation behind the
+  '?' button; `.duo .behs` stacks the two switches.
+- **Copy.** Intro: "Plato summarises older messages automatically when the
+  conversation reaches this share of the model's context window. You can also
+  summarise at any time with /compact." Slider label "Summarise at" (was "Auto
+  threshold"); the live value is unchanged. Idle help: "After an hour with no
+  activity, once the chat holds at least 200,000 tokens, Plato summarises the
+  earlier messages. Off by default." Hide label "Hide earlier messages" (was
+  "Hide messages above the latest summary", which wrapped); help: "Once Plato
+  has summarised a chat, the messages before the summary are hidden and the
+  summary line stays in their place. Nothing is deleted. Click Show earlier
+  messages on that line to read them in this chat; after a reload they are
+  hidden again." (Changing the switch on this page applies to the open chat at
+  once; a change in the editor's Settings editor applies on reload.)
+- Files: `packages/vscode/src/webview.ts`,
+  `packages/vscode/test/compaction-settings.test.mjs`,
+  `scripts/render/compaction.mjs`, `scripts/render/run.mjs` (new suite added to
+  `SUITES`).
+- **Why.** Founder review of the preview window (2026-12-30).
+- **Verification.** `compaction-settings.test.mjs` 17 checks; render suite
+  `compaction` PASS (switches, hover tips, posted messages, stored values, no
+  label wrap at 300px); `tsc -b` and esbuild clean.
+
