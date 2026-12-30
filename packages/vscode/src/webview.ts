@@ -1342,6 +1342,10 @@ export function chatHtml(
                   font-family:var(--vscode-editor-font-family,monospace);
                   font-size:12px; padding:1px 4px; border-radius:3px; }
   .msg.bot a { color:var(--vscode-textLink-foreground); }
+  /* D49is: a web link behaves like a Word link — the plain arrow/text cursor
+     until Ctrl (Windows/Linux) or Cmd (macOS) is held, then the hand. */
+  #log a[href] { cursor:auto; }
+  body.linkmod #log a[href] { cursor:pointer; }
   .md-code { margin:.7em 0; border:1px solid var(--pl-border);
              border-radius:5px; overflow:hidden; position:relative; }
   /* D49fj: the bar is a row, and the copy control lives at its right end — so
@@ -1968,7 +1972,7 @@ export function chatHtml(
   }
 </style>
 </head>
-<body data-plato-tabs="${caps.tabs}" data-plato-relay="${caps.relay}" data-plato-noun="${caps.noun}" data-plato-new="${caps.newChat !== false}" data-plato-newtab="${caps.newChatTab === true}">
+<body data-plato-tabs="${caps.tabs}" data-plato-relay="${caps.relay}" data-plato-noun="${caps.noun}" data-plato-new="${caps.newChat !== false}" data-plato-newtab="${caps.newChatTab === true}" data-plato-native-links="${(caps.host ?? 'vscode') === 'vscode'}">
 <header>
   <div class="hrow htop">
     <span class="brand">Plato</span>
@@ -2227,8 +2231,23 @@ export function chatHtml(
     noun: capAttr('data-plato-noun', 'tab') === 'window' ? 'window' : 'tab',
     newChat: capAttr('data-plato-new', 'true') === 'true',
     newChatTab: capAttr('data-plato-newtab', 'false') === 'true',
+    nativeLinks: capAttr('data-plato-native-links', 'false') === 'true',
   };
   window.__platoCaps = CAPS;
+  // D49is: web links behave like Word links — Ctrl (Windows/Linux) or Cmd
+  // (macOS) held turns the cursor into a hand and makes a click open the
+  // browser. A plain click does nothing. The hover title carries the URL and
+  // the platform's hint.
+  const IS_MAC = /Mac|iPhone|iPad|iPod/.test(
+    String(navigator.platform || '') + ' ' + String(navigator.userAgent || ''));
+  const LINK_HINT = IS_MAC ? 'Cmd+click to open' : 'Ctrl+click to open';
+  const linkModHeld = (e) => Boolean(e && (IS_MAC ? e.metaKey : e.ctrlKey));
+  const syncLinkMod = (e) => {
+    document.body.classList.toggle('linkmod', linkModHeld(e));
+  };
+  window.addEventListener('keydown', syncLinkMod);
+  window.addEventListener('keyup', syncLinkMod);
+  window.addEventListener('blur', () => syncLinkMod(null));
   const log = document.getElementById('log');
   const q = document.getElementById('q');
   // D49ak: edit replaced act as the default — it is the middle mode.
@@ -8579,15 +8598,31 @@ export function chatHtml(
     return p ? p : null;
   }
 
+  log.addEventListener('mouseover', (ev) => {
+    // D49is: the hover tip names the URL and how to open it. Set here rather
+    // than at render: the hint depends on the platform the page runs on.
+    const link = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!link) { return; }
+    const href = String(link.getAttribute('href') || '');
+    if (href.indexOf('http://') !== 0 && href.indexOf('https://') !== 0) { return; }
+    link.title = href + '\\n' + LINK_HINT;
+  });
   log.addEventListener('click', (ev) => {
-    // D49if: every http(s) link opens through the host, in both shells — a
-    // plain click and Ctrl/Cmd+click alike. The page never navigates itself.
+    // D49is: a web link behaves like a Word link — a plain click does nothing;
+    // Ctrl (Windows/Linux) or Cmd (macOS) + click opens it. In VS Code the
+    // modifier click is left to the editor's own webview link flow (D49is):
+    // that opens the system browser without the trusted-domain prompt in a
+    // trusted workspace, and still asks when the editor's link protection says
+    // so. Other shells get the host's open-external message.
     const link = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
     if (link) {
       const href = String(link.getAttribute('href') || '');
       if (href.indexOf('http://') === 0 || href.indexOf('https://') === 0) {
+        const held = linkModHeld(ev);
+        if (held && CAPS.nativeLinks) { return; }
         ev.preventDefault();
-        vsapi.postMessage({ type: 'open-external', url: href });
+        ev.stopPropagation();
+        if (held) { vsapi.postMessage({ type: 'open-external', url: href }); }
       }
       return;
     }

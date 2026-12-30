@@ -1,14 +1,21 @@
 /**
- * D49if: links in a reply — both kinds.
+ * D49if + D49is: links in a reply — both kinds.
  *
- * Web links: a bare http(s) URL is a link (core markdown), it carries the URL
- * as its hover title, and a click in the page opens it through the host's
- * `open-external` message rather than navigating the chat away. Only http and
- * https are accepted by the host.
+ * Web links: a bare http(s) URL is a link (core markdown). D49is made them
+ * behave like Word links: the cursor is not a hand by default, it turns into
+ * one while Ctrl (Windows/Linux) or Cmd (macOS) is held; the hover title is
+ * the URL plus the platform's hint ("Ctrl+click to open" / "Cmd+click to
+ * open"); and only that modifier click opens the browser — a plain click does
+ * nothing. In VS Code's own webview the modifier click is left to the editor's
+ * link flow, which opens the browser without the trusted-domain prompt in a
+ * trusted workspace (and still asks when the editor's link protection says
+ * so). Other shells get the host's `open-external` message, which accepts only
+ * http and https.
  *
- * File links: the host's path-info answer now carries the absolute path it
+ * File links: the host's path-info answer carries the absolute path it
  * resolved, and the page puts that on the path's hover title (and on a
- * thumbnail's). The reply text itself may be workspace-relative.
+ * thumbnail's). The reply text itself may be workspace-relative. Direct click
+ * is unchanged.
  *
  * The page assertions read the page both hosts render (`chatHtml()`); the host
  * assertions drive this package's compiled host through the shared harness.
@@ -27,22 +34,83 @@ const { chatHtml } = createRequire(import.meta.url)(OUT);
 
 const html = chatHtml();
 const script = html.slice(html.indexOf('<script'));
+// The Visual Studio shell renders the same page with host 'vs'.
+const vsHtml = chatHtml({ tabs: true, relay: true, noun: 'window', host: 'vs' });
 
 /* ------------------------------------------------------------ the page */
 
+// D49is: no hand cursor until the modifier is held; a class on the body
+// toggled by the keyboard listeners switches it on and off.
 assert.match(
-  script,
-  /ev\.target\.closest \? ev\.target\.closest\('a\[href\]'\) : null/,
-  'the log click handler looks for a link',
+  html,
+  /#log a\[href\] \{ cursor:auto; \}/,
+  'a web link has no hand cursor by default',
+);
+assert.match(
+  html,
+  /body\.linkmod #log a\[href\] \{ cursor:pointer; \}/,
+  'holding Ctrl/Cmd turns the link cursor into a hand',
 );
 assert.match(
   script,
-  /vsapi\.postMessage\(\{ type: 'open-external', url: href \}\);/,
-  'a web link opens through the host message, never by navigation',
+  /const LINK_HINT = IS_MAC \? 'Cmd\+click to open' : 'Ctrl\+click to open';/,
+  'the hint names Cmd on macOS and Ctrl elsewhere',
 );
-assert.ok(
-  script.indexOf("type: 'open-external'") > script.indexOf("closest('a[href]')"),
-  'the open-external post sits inside the link branch',
+assert.match(
+  script,
+  /document\.body\.classList\.toggle\('linkmod', linkModHeld\(e\)\);/,
+  'the modifier state toggles the link cursor class',
+);
+for (const ev of ['keydown', 'keyup']) {
+  assert.match(
+    script,
+    new RegExp(`window\\.addEventListener\\('${ev}', syncLinkMod\\);`),
+    `${ev} keeps the cursor class in step with the held key`,
+  );
+}
+assert.match(
+  script,
+  /log\.addEventListener\('mouseover', \(ev\) => \{/,
+  'hovering a link sets its title',
+);
+assert.match(
+  script,
+  /link\.title = href \+ '\\n' \+ LINK_HINT;/,
+  'the hover title is the URL plus the platform hint',
+);
+
+// D49is: plain click does nothing; the modifier click opens. VS Code's own
+// webview gets the native link flow (return without preventing the event);
+// other shells get the host message.
+assert.match(
+  script,
+  /const held = linkModHeld\(ev\);/,
+  'the click handler reads the platform modifier',
+);
+assert.match(
+  script,
+  /if \(held && CAPS\.nativeLinks\) \{ return; \}/,
+  'in VS Code the modifier click is left to the editor link flow',
+);
+assert.match(
+  script,
+  /ev\.preventDefault\(\);\s+ev\.stopPropagation\(\);\s+if \(held\) \{ vsapi\.postMessage\(\{ type: 'open-external', url: href \}\); \}/,
+  'a plain click is swallowed; other shells open through the host on the modifier click',
+);
+assert.equal(
+  script.includes("ev.preventDefault();\n        vsapi.postMessage({ type: 'open-external', url: href });"),
+  false,
+  'the old plain-click open is gone',
+);
+assert.match(
+  html,
+  /data-plato-native-links="true"/,
+  'the VS Code page is marked as having native link handling',
+);
+assert.match(
+  vsHtml,
+  /data-plato-native-links="false"/,
+  'the Visual Studio page is not — its clicks go through the host message',
 );
 assert.match(
   script,

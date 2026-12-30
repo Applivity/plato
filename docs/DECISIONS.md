@@ -13778,6 +13778,57 @@ HEAD. Files: `packages/vs/test/m3b.test.mjs`,
   `e8127822d8699fe327cd6323a1259149f2d708bc88dd3b65828ccfec69d876fd`
   (2,162,423 B).
 
+**D49is — web links open with Ctrl/Cmd+click, Word-style, and VS Code's external-site prompt is understood and respected (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+Founder review of the preview window, items 1 and 2.
+
+- **Word-like web links (item 1).** A web link in a reply no longer opens on a
+  plain click and no longer shows the hand cursor by default. The cursor is
+  `auto` (arrow/text) over `#log a[href]`; while Ctrl (Windows/Linux) or Cmd
+  (macOS) is held, a `linkmod` class on the body turns it into the hand
+  (`keydown`/`keyup`, plus `blur` so the class never sticks). On hover the
+  title is the URL plus the platform hint on a second line: "Ctrl+click to
+  open" or "Cmd+click to open" (`IS_MAC`, `LINK_HINT`). A plain click is
+  `preventDefault` + `stopPropagation` and does nothing. A Ctrl/Cmd+click in a
+  VS Code page (`data-plato-native-links="true"` on the body; `CAPS.nativeLinks`
+  is false for host `vs`) is left unprevented so VS Code's own webview link
+  flow opens it; other shells keep the host `open-external` message
+  (`PostMessage` with the URL, only http/https). File links are unchanged: a
+  direct click opens the file, the hover title is the absolute path.
+- **The VS Code modal (item 2) — findings.** The modal "Do you want Code to
+  open the external website?" comes from VS Code's link-protection validator
+  (`validateLink` in the workbench bundle; strings "Do you want {0} to open the
+  external website?", "Configure Trusted Domains", "Trust {0}"). It prompts for
+  every http(s) URI opened through the opener service unless the domain is on
+  `workbench.trustedDomains`, or the open was made with `fromWorkspace: true`
+  in a trusted workspace while `workbench.trustedDomains.promptInTrustedWorkspace`
+  is false (the default). `vscode.env.openExternal` reaches the opener as
+  `MainThreadWindow.$openUri` → `openerService.open(uri, { openExternal: true,
+  … })` with no `fromWorkspace`, so it prompts. A plain anchor click inside a
+  webview goes through the webview preload (`handleInnerClick` →
+  `did-click-link`) to `onDidClickLink`, which calls `openerService.open(uri,
+  { fromUserGesture: true, allowContributedOpeners: true, allowCommands,
+  fromWorkspace: true })` — so in a trusted workspace with default settings it
+  opens the system browser without a prompt; in Restricted Mode or with
+  `promptInTrustedWorkspace` it still asks. Other extensions: Cline's
+  `openExternal` hostbridge and Continue's GUI link rule both call
+  `vscode.env.openExternal` (the same prompt); the Claude Code extension is
+  closed source.
+- **What was implemented.** In VS Code the Ctrl/Cmd+click is left to the
+  webview's own link flow, so the browser opens without the prompt in a
+  trusted workspace and VS Code's protection still asks when it wants to. The
+  host keeps `env.openExternal` for the Visual Studio shell and any host that
+  is not VS Code; nothing opens through a shell command. Files:
+  `packages/vscode/src/webview.ts`, `packages/vscode/test/links.test.mjs`.
+- **Why.** Founder review of the preview window (2026-12-30): URL links should
+  behave like Word links, and VS Code's confirmation appeared when they did
+  not expect it.
+- **Verification.** `links.test.mjs` (cursor rules, hint strings, key
+  listeners, title on hover, plain click swallowed, native vs host path, VS
+  page marked false); VS Code suite 73 passed; render suites `secrets` and
+  `compaction` pass.
+
+
 **D49ix — outside-project policy settings and the protected-files notice (not yet released; Core; Capability; 2026-12-30).**
 
 Founder approved two settings for all surfaces, both OFF by default: "Read files
