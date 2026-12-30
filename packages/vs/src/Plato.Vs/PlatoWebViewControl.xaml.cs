@@ -1239,6 +1239,17 @@ namespace Plato.Vs
             if (ReferenceEquals(sender, _webView?.CoreWebView2))
             {
                 _navigationId = e.NavigationId;
+                // D49ij: the page sends every link through open-external, so
+                // the chat page never navigates. This is the backstop for a
+                // stray web navigation: cancel it and hand the address to the
+                // browser. The page itself is NavigateToString (about:blank).
+                if (Links.IsWeb(e.Uri))
+                {
+                    e.Cancel = true;
+                    _sidecar.LogNote("navigation cancelled (web link handed to the browser)");
+                    var url = e.Uri;
+                    _ = Task.Run(() => Links.Open(url));
+                }
             }
         }
 

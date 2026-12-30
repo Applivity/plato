@@ -561,6 +561,9 @@ namespace Plato.Vs.Bridge
                 case "editor.closeActive":
                     HandleEditor(id, method, parameters);
                     return;
+                case "env.openExternal":
+                    HandleExternal(id, method, parameters);
+                    return;
                 case "copilot.listModels":
                 case "copilot.send":
                 case "copilot.cancel":
@@ -768,6 +771,39 @@ namespace Plato.Vs.Bridge
                     if (requestId != null)
                     {
                         await RespondAsync(requestId.Value, new { ok = true }).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception error)
+                {
+                    Log(method + ": " + error.Message);
+                    if (requestId != null)
+                    {
+                        await RespondErrorAsync(requestId.Value, -32000, error.Message).ConfigureAwait(false);
+                    }
+                }
+            });
+        }
+
+        /// <summary>
+        /// D49ij: opens an http(s) link from a reply in the system browser.
+        /// The shared host accepts http and https only and this is the second
+        /// gate (Links.Open). The reply says whether the shell started the
+        /// browser; the host then tells the chat if it did not.
+        /// </summary>
+        private void HandleExternal(long? id, string method, JObject parameters)
+        {
+            var requestId = id;
+            _ = _jtf.RunAsync(async () =>
+            {
+                try
+                {
+                    await _jtf.SwitchToMainThreadAsync();
+                    var url = parameters.Value<string>("url");
+                    var opened = Links.Open(url);
+                    Log("env.openExternal: " + (opened ? "opened" : "refused"));
+                    if (requestId != null)
+                    {
+                        await RespondAsync(requestId.Value, new { ok = opened }).ConfigureAwait(false);
                     }
                 }
                 catch (Exception error)

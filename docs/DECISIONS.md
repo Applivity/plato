@@ -13556,3 +13556,33 @@ in prose with no figure; reviewed and left as written.
   its token count and no `cost`; `copilot-host.test.mjs` updated to assert the
   price field is absent for a Copilot run and a keyed run alike; VS Code suite
   71 passed.
+
+**D49ij — Visual Studio opens web links in the system browser (not yet released; Visual Studio; Capability; 2026-12-30).**
+
+The Visual Studio shim now has the opener the shared host already calls:
+`env.openExternal(uri)` answers a `vscode.Uri` from `Uri.parse` and forwards the
+address to the shell as `env.openExternal` `{ url }`; the C# shell
+(`SidecarHost.HandleExternal` → `Native/Links.Open`) accepts `http` and
+`https` only — the shared host's own check is the first gate, this is the
+second — and starts the system browser with `Process.Start` (`UseShellExecute`)
+and answers `{ ok }`. The shim's `Uri` now keeps the authority, query and
+fragment and leaves a web path percent-encoded, so the address the shell gets
+is the one the reply gave. When the shell could not open it (`ok` false or an
+error) the chat shows the host's one sentence, "Could not open the link — no
+browser accepted it." As a backstop, WebView2 cancels a stray `http(s)`
+navigation of the chat page and hands the address to the same opener; the page
+already posts `open-external` for every link. Files:
+`packages/vs/host/shim/vscode.ts`, `packages/vs/src/Plato.Vs/Bridge/SidecarHost.cs`,
+`packages/vs/src/Plato.Vs/Native/Links.cs`,
+`packages/vs/src/Plato.Vs/PlatoWebViewControl.xaml.cs`,
+`test/open-url.test.mjs`.
+
+- **Why.** D49if's Visual Studio lane: the shim had no `env`, so every link
+  in a Visual Studio reply answered "this editor did not accept it".
+- **Verification.** `open-url.test.mjs` through the real sidecar bundle: the
+  whole address (host, port, query, fragment) reaches the shell as
+  `env.openExternal`; `javascript:`, `file:` and `mailto:` reach nothing and
+  say nothing; an upper-case scheme opens as `https`; a refused or failed
+  opener puts one notice in the chat; the C# handler, opener and navigation
+  backstop are present. Visual Studio's own browser launch is a field check.
+  VS host suite on macOS: 34 files, 0 failed.

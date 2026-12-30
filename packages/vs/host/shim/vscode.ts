@@ -178,6 +178,7 @@ export class Uri {
     readonly path: string,
     readonly query = '',
     readonly fragment = '',
+    readonly authority = '',
   ) {}
 
   get fsPath(): string {
@@ -185,9 +186,14 @@ export class Uri {
   }
 
   toString(): string {
-    return this.scheme === 'file'
-      ? pathToFileURL(this.path).toString()
-      : `${this.scheme}://${this.path}`;
+    if (this.scheme === 'file') {
+      return pathToFileURL(this.path).toString();
+    }
+    // D49ij: a web URI keeps its host, query and fragment, so the address the
+    // host parsed for env.openExternal is the one the reply gave.
+    const query = this.query.length > 0 ? `?${this.query}` : '';
+    const fragment = this.fragment.length > 0 ? `#${this.fragment}` : '';
+    return `${this.scheme}://${this.authority}${this.path}${query}${fragment}`;
   }
 
   with(change: {
@@ -195,12 +201,14 @@ export class Uri {
     path?: string;
     query?: string;
     fragment?: string;
+    authority?: string;
   }): Uri {
     return new Uri(
       change.scheme ?? this.scheme,
       change.path ?? this.path,
       change.query ?? this.query,
       change.fragment ?? this.fragment,
+      change.authority ?? this.authority,
     );
   }
 
@@ -214,11 +222,15 @@ export class Uri {
 
   static parse(value: string): Uri {
     const url = new URL(value);
+    const scheme = url.protocol.replace(/:$/, '');
     return new Uri(
-      url.protocol.replace(/:$/, ''),
-      decodeURIComponent(url.pathname),
+      scheme,
+      // A file URI carries a file path the shim reads from disk; a web URI's
+      // path stays as written (still percent-encoded), as VS Code's does.
+      scheme === 'file' ? decodeURIComponent(url.pathname) : url.pathname,
       url.search.replace(/^\?/, ''),
       url.hash.replace(/^#/, ''),
+      url.host,
     );
   }
 }
@@ -1441,6 +1453,33 @@ export const commands: any = {
     }
     const callback = commandMap.get(id);
     return callback === undefined ? undefined : await callback(...args);
+  },
+};
+
+/* -------------------------------------------------------------------- env */
+
+export interface EnvApi {
+  /**
+   * D49ij: opens a web link in the system browser. The shared host accepts
+   * http and https only and calls this with a parsed Uri; the shim forwards
+   * the address to the shell, which opens it and answers whether it did.
+   */
+  openExternal(uri: Uri): Promise<boolean>;
+}
+
+export const env: EnvApi = {
+  async openExternal(uri: Uri): Promise<boolean> {
+    if (uri.scheme !== 'http' && uri.scheme !== 'https') {
+      return false;
+    }
+    const url = uri.toString();
+    if (url.length === 0) {
+      return false;
+    }
+    const result = (await uiRequest('env.openExternal', { url })) as
+      | { ok?: unknown }
+      | undefined;
+    return result?.ok === true;
   },
 };
 
