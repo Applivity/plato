@@ -223,6 +223,16 @@
           "default": false,
           "scope": "resource",
           "markdownDescription": "Skip the files that your `.gitignore` file lists when Plato searches. **Off by default.** When off, Plato searches all files and marks the files that `.gitignore` lists. When on, Plato does not search these files. A file that you name is always read and edited. A change applies to the next run."
+        },
+        "plato.outside.read": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let Plato read files outside the project without asking. Off by default."
+        },
+        "plato.outside.write": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let Plato write files outside the project without asking. Off by default."
         }
       }
     },

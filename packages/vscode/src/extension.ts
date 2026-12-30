@@ -335,6 +335,7 @@ import {
   selectionLabel,
 } from './selections';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chooseSurface } from './targeting';
@@ -2120,6 +2121,13 @@ class ChatHost {
    */
   private attentionShown = false;
   /**
+   * D49iw (founder 2026-12-30): the protected-files notice has been shown in
+   * this conversation. Runs after the first pass announce=false to core — the
+   * vault is still seeded every run, only the announcement stops. Cleared when
+   * a fresh conversation begins (discardCurrentChat).
+   */
+  private protectedNoticeShown = false;
+  /**
    * D49cg: the open card's own words, kept so its CLOSE can be written into the
    * log. A `card-open` row with no record of how the card ended is what made a
    * spent card look live when the log was replayed after a fold.
@@ -2967,6 +2975,15 @@ class ChatHost {
           await this.setRespectGitignore(m.value === true);
           return;
         }
+        // D49iw: the two outside-project switches in Others.
+        if (m.type === 'settings-outside-read') {
+          await this.setOutsideSetting('read', m.value === true);
+          return;
+        }
+        if (m.type === 'settings-outside-write') {
+          await this.setOutsideSetting('write', m.value === true);
+          return;
+        }
         if (m.type === 'settings-fetch' && typeof m.connId === 'string') {
           void this.fetchAndStoreModels(m.connId);
           return;
@@ -3577,6 +3594,16 @@ class ChatHost {
         // D49ie: the composer's @ menu asks for the file list when it opens.
         if (m.type === 'file-list') {
           this.sendFileList();
+          return;
+        }
+        // D49iw: an absolute @ path ( /… or ~/… ) while "Read files outside the
+        // project" is ON — one folder is listed, never a walk of the disk.
+        if (
+          m.type === 'path-list' &&
+          typeof m.dir === 'string' &&
+          typeof m.fragment === 'string'
+        ) {
+          this.sendPathList(m.dir, m.fragment);
           return;
         }
         if (m.type === 'queue-remove' && typeof m.index === 'number') {
@@ -5252,7 +5279,69 @@ class ChatHost {
       type: 'file-list',
       tabs,
       files: files.filter((f) => !seen.has(f)),
+      // D49iw: with "Read files outside the project" ON, the @ menu may also
+      // complete an absolute path (`@/…`, `@~/…`) one folder at a time.
+      outsideRead: this.outsideSetting('read'),
     });
+  }
+
+  /**
+   * D49iw: one folder of an absolute @ path, while "Read files outside the
+   * project" is ON. The page sends the shown directory prefix (`/…` or `~/…`,
+   * ending in `/`) and the typed fragment after it; the host reads that ONE
+   * folder (never a walk of the disk), skips dot-names and protected names,
+   * and answers folders first, then files, each in name order, capped at the
+   * menu limit (50). Off or not an absolute prefix: an empty answer.
+   */
+  private sendPathList(shownDir: string, fragment: string): void {
+    const reply = (
+      entries: Array<{ path: string; kind: 'dir' | 'file' }>,
+    ): void => {
+      void this.panel.webview.postMessage({
+        type: 'path-list',
+        dir: shownDir,
+        fragment,
+        entries,
+      });
+    };
+    const readOn = this.outsideSetting('read');
+    const shownOk =
+      shownDir.length > 0 &&
+      shownDir.endsWith('/') &&
+      (shownDir.startsWith('/') || shownDir.startsWith('~/'));
+    if (!readOn || !shownOk || /[\0\r\n]/.test(shownDir + fragment)) {
+      reply([]);
+      return;
+    }
+    const absDir = shownDir.startsWith('~/')
+      ? join(homedir(), shownDir.slice(2))
+      : shownDir;
+    const want = fragment.toLowerCase();
+    const dirs: string[] = [];
+    const files: string[] = [];
+    try {
+      for (const ent of readdirSync(absDir, { withFileTypes: true })) {
+        const name = String(ent.name);
+        if (name.startsWith('.') || isSecretPath(name)) continue;
+        if (!name.toLowerCase().startsWith(want)) continue;
+        if (ent.isDirectory()) dirs.push(name);
+        else if (ent.isFile()) files.push(name);
+      }
+    } catch {
+      // a missing or unreadable folder offers nothing
+    }
+    dirs.sort();
+    files.sort();
+    const entries: Array<{ path: string; kind: 'dir' | 'file' }> = [];
+    for (const name of dirs) {
+      if (entries.length >= 50) break;
+      entries.push({ path: shownDir + name, kind: 'dir' });
+    }
+    for (const name of files) {
+      if (entries.length >= 50) break;
+      entries.push({ path: shownDir + name, kind: 'file' });
+    }
+    reply(entries);
   }
 
   /**
@@ -7225,6 +7314,59 @@ class ChatHost {
     void this.sendSettings();
   }
 
+  /** D49iw: one of the two outside-project settings; false unless set true. */
+  private outsideSetting(kind: 'read' | 'write'): boolean {
+    return (
+      vscode.workspace
+        .getConfiguration('plato')
+        .get<boolean>(kind === 'read' ? 'outside.read' : 'outside.write', false) ===
+      true
+    );
+  }
+
+  /**
+   * D49iw: writes one of the outside-project switches ("Read files outside the
+   * project" / "Write files outside the project") to the target that already
+   * holds a value — the same rule as the .gitignore switch above.
+   */
+  private async setOutsideSetting(
+    kind: 'read' | 'write',
+    value: boolean,
+  ): Promise<void> {
+    const key = kind === 'read' ? 'outside.read' : 'outside.write';
+    const cfg = vscode.workspace.getConfiguration('plato');
+    const current = cfg.inspect<boolean>(key);
+    const hasFolder = (vscode.workspace.workspaceFolders ?? []).length > 0;
+    const target =
+      current?.workspaceFolderValue !== undefined && hasFolder
+        ? vscode.ConfigurationTarget.WorkspaceFolder
+        : current?.workspaceValue !== undefined
+          ? vscode.ConfigurationTarget.Workspace
+          : vscode.ConfigurationTarget.Global;
+    const applied = new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        sub.dispose();
+        resolve();
+      };
+      const sub = vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('plato.' + key)) done();
+      });
+      const timer = setTimeout(done, 1000);
+    });
+    try {
+      await cfg.update(key, value, target);
+    } catch (e) {
+      void this.sendSettings(
+        'Could not save the setting — ' +
+          (e instanceof Error ? e.message : String(e)),
+      );
+      return;
+    }
+    await applied;
+    void this.sendSettings();
+  }
+
   /**
    * Push the Settings page.
    *
@@ -7422,6 +7564,11 @@ class ChatHost {
       respectGitignore: vscode.workspace
         .getConfiguration('plato')
         .get<boolean>('search.respectGitignore', false),
+      // D49iw: the two outside-project switches in Others, off by default.
+      outside: {
+        read: this.outsideSetting('read'),
+        write: this.outsideSetting('write'),
+      },
       presets: PROVIDER_PRESETS.map((p) => ({
         value: p.id,
         label: p.label,
@@ -9855,6 +10002,7 @@ class ChatHost {
     this.pendingApproval = null;
     this.pendingApprovalCard = null;
     this.attentionShown = false;
+    this.protectedNoticeShown = false;
     this.pendingStuck = null;
     this.pendingReveal = null;
     // D49dk: a fresh chat is a new session, so a folder allowed in the old one
@@ -11488,6 +11636,18 @@ class ChatHost {
         // moment the model tries. The host decides whether to ask; core only
         // offers.
         outsidePath: (req) => this.outsidePath(req),
+        // D49iw (founder 2026-12-30): the two outside-project settings, off by
+        // default and read per run so a toggle applies to the next run. With
+        // the matching setting ON, core allows the path with no card; with it
+        // OFF the card (read) or refusal (write) is unchanged and the refusal
+        // names the setting, located "in Settings".
+        readOutsideProject: this.outsideSetting('read'),
+        writeOutsideProject: this.outsideSetting('write'),
+        outsideReadHint: 'in Settings',
+        outsideWriteHint: 'in Settings',
+        // D49iw: the protected-files notice shows once per conversation; later
+        // runs still seed the vault, silently.
+        announceProtectedFiles: !this.protectedNoticeShown,
         getMode: () => this.mode,
         // D49cb: the model can ask; the user's card is what changes anything.
         requestMode: (req) => this.requestMode(req),
@@ -11734,6 +11894,9 @@ class ChatHost {
           return block.length > 0 ? block : undefined;
         },
       });
+      // D49iw: this conversation has had its first run, so the protected-files
+      // notice is silent from the next one on.
+      this.protectedNoticeShown = true;
       ended = result.reason;
       // D49cd: one line per language that was never checked, now that the count
       // is known. Emitted before the writer closes, so the run record holds it —

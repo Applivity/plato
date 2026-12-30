@@ -14035,3 +14035,69 @@ the chat tab.
   group; not-open file goes to the regular group while the chat group is
   active; active regular group preferred; only the chat group → explicit
   column; open copy in the chat's own group; no tab-group API → plain call).
+
+**D49iw — outside-project settings, absolute @ completion, and the protected-files notice once per conversation (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+Founder-agreed item 5, plus the founder's decision on the protected-files
+notice. Core's policy and copy are D49ix; the CLI's terminal half is D49iy.
+
+- **Settings.** `plato.outside.read` and `plato.outside.write` are booleans,
+  both off by default, described plainly: "Let Plato read files outside the
+  project without asking. Off by default." / "Let Plato write files outside
+  the project without asking. Off by default." In the Others section they are
+  two more `beh()` switches beside the `.gitignore` switch (ids `outside-read`
+  / `outside-write`), each with a '?' tip: Read — "Let Plato read files
+  outside the project without asking. Off by default. When on, the @ menu also
+  completes absolute paths such as /Users/… and ~/…."; Write — "Let Plato
+  write files outside the project without asking. Off by default." The Others
+  intro now covers both. The page posts `settings-outside-read` /
+  `settings-outside-write`; the host writes the setting at the target that
+  already holds a value (global by default) and re-pushes the payload, which
+  now carries `outside: { read, write }`. Off keeps today's behaviour: a read
+  outside asks, a write outside is refused by core and the refusal names the
+  setting.
+- **Run options.** `runAgentLoop` receives `readOutsideProject` /
+  `writeOutsideProject` (read per run, so a toggle applies to the next run),
+  `outsideReadHint` / `outsideWriteHint` `'in Settings'` (core's refusal reads
+  `read_file: Plato does not read files outside the project. To allow it, turn
+  on "Read files outside the project" in Settings.`), and
+  `announceProtectedFiles: !protectedNoticeShown`. The flag is set after the
+  first run in the conversation; `discardCurrentChat` clears it (/new, /clear,
+  header New chat, deleting the current chat from History). Later runs still
+  seed the vault; only the notice stops. The notice text is core's ("Read 1
+  protected file: .env.").
+- **Absolute @ completion (read ON).** The `file-list` answer carries
+  `outsideRead`. Typing `@/…` or `@~/…` posts `{ type: 'path-list', dir,
+  fragment }`; the host reads ONE folder (no disk walk), skips dot-names and
+  protected names (`isSecretPath`), filters by the fragment prefix, sorts
+  folders then files by name, caps at 50, and answers `{ type: 'path-list',
+  dir, fragment, entries: [{ path, kind }] }` with paths in the typed form
+  (`~/…` stays `~/…`, `/…` stays absolute). The page shows open tabs matching
+  anywhere first, then those entries; a pick inserts `@path/` (dir) or
+  `@path ` (file). With read OFF the page never asks and the host answers an
+  empty list; open tabs still match as before. Also fixed `slashTokenAt`: a
+  `/` inside an @ mention no longer opens the slash command menu (typing `@/`
+  did), which had been resetting the @ menu.
+- **For the Visual Studio lane.** (a) Protected-files picker:
+  `{ type: 'secrets-pick-allow' }` handled by the shared host with
+  `vscode.window.showOpenDialog`; the shim's `showOpenDialog` already exists
+  (same call as the attachment picker), so no new shim method is needed. (b)
+  Outside settings: `{ type: 'settings-outside-read', value: boolean }` and
+  `{ type: 'settings-outside-write', value: boolean }` write
+  `plato.outside.read` / `plato.outside.write` through
+  `workspace.getConfiguration('plato').update(...)`; VS only needs to store
+  and return those two keys. (c) `path-list` is answered with node fs and
+  `os.homedir()` in the shared host; no shim API.
+- Files: `packages/vscode/package.json`, `packages/vscode/src/extension.ts`,
+  `packages/vscode/src/webview.ts`,
+  `packages/vscode/test/outside-settings.test.mjs`,
+  `scripts/render/settingsoutside.mjs`, `scripts/render/run.mjs`.
+- **Why.** Founder decision 2026-12-30 (item 5 and the notice).
+- **Verification.** `outside-settings.test.mjs` 33 checks (payload defaults;
+  read off → empty listing and file list flag; read on → `~/` listing order
+  and exclusions, fragment filter, absolute listing, 50 cap, missing/relative
+  empty, toggle off again; write toggle; notice on first run "Read 1 protected
+  file: .env.", silent on the second run, announced again after a new chat);
+  render suite `settingsoutside` PASS (three switches, tips, posted messages,
+  absolute @ menu with read on and off, folder pick); full VS Code suite 76
+  passed.

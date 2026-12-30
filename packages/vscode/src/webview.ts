@@ -5527,7 +5527,7 @@ export function chatHtml(
     sec6Det.appendChild(othersBody);
     wrap.appendChild(sec6Det);
     othersBody.appendChild(el('p', 'shelp',
-      'How Plato searches the workspace. A change applies to the next run.'));
+      'How Plato searches the workspace and which files it may use outside it. A change applies to the next run.'));
 
     // The .duo wrapper is required for the same reason the MCP section needs
     // it: beh() returns a div.beh and its CSS is scoped to .duo.
@@ -5541,15 +5541,40 @@ export function chatHtml(
       + 'A change applies to the next run.',
       (v) => vsapi.postMessage({ type: 'settings-respect-gitignore', value: v }),
     );
-    // A stable handle for the field harness, which drives this switch the way a
-    // person does. It is also the control's accessible name.
-    const gitIgnoreBox = gitIgnoreInput.querySelector('input');
-    if (gitIgnoreBox) {
-      gitIgnoreBox.id = 'respect-gitignore';
-      gitIgnoreBox.setAttribute('aria-label',
-        'Skip files that .gitignore lists when searching');
-    }
-    othersBox.appendChild(gitIgnoreInput);
+    // D49iw (founder 2026-12-30): two outside-project switches, both off by
+    // default. While off, Plato behaves exactly as before (a read outside the
+    // project asks, a write outside is refused and names the setting).
+    const outsideReadInput = beh(
+      d.outside && d.outside.read === true,
+      'Read files outside the project',
+      'Let Plato read files outside the project without asking. Off by default. '
+      + 'When on, the @ menu also completes absolute paths such as /Users/… and ~/….',
+      (v) => vsapi.postMessage({ type: 'settings-outside-read', value: v }),
+    );
+    const outsideWriteInput = beh(
+      d.outside && d.outside.write === true,
+      'Write files outside the project',
+      'Let Plato write files outside the project without asking. Off by default.',
+      (v) => vsapi.postMessage({ type: 'settings-outside-write', value: v }),
+    );
+    // A stable handle for the field harness, which drives these switches the
+    // way a person does. It is also each control's accessible name.
+    const nameSwitch = (box, id, label) => {
+      const input = box.querySelector('input');
+      if (input) {
+        input.id = id;
+        input.setAttribute('aria-label', label);
+      }
+    };
+    nameSwitch(gitIgnoreInput, 'respect-gitignore',
+      'Skip files that .gitignore lists when searching');
+    nameSwitch(outsideReadInput, 'outside-read', 'Read files outside the project');
+    nameSwitch(outsideWriteInput, 'outside-write', 'Write files outside the project');
+    const othersSw = el('div', 'behs');
+    othersSw.appendChild(gitIgnoreInput);
+    othersSw.appendChild(outsideReadInput);
+    othersSw.appendChild(outsideWriteInput);
+    othersBox.appendChild(othersSw);
     othersBody.appendChild(othersBox);
 
     // D47j/D47k: restore what the user had open, then their scroll position, so
@@ -6252,6 +6277,10 @@ export function chatHtml(
     ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
      (ch >= '0' && ch <= '9') || ch === '-' || ch === ':');
   function slashTokenAt() {
+    // D49iw: a '/' inside an @ mention (@/path, @~/path) is part of that path,
+    // never a command token — without this, typing @/ opened the command menu
+    // and reset the @ menu.
+    if (fileTokenAt() !== null) { return null; }
     const up = q.value.slice(0, q.selectionStart);
     const nxt = q.value[q.selectionStart];
     if (nxt && /[A-Za-z0-9]/.test(nxt)) { return null; } // caret mid-word
@@ -6443,6 +6472,13 @@ export function chatHtml(
   // D49im: the token Escape dismissed. The keyup after the keydown asks for
   // the menu again with the same text; this keeps it closed until new typing.
   let fileEscapedKey = null;
+  // D49iw: absolute @ paths ( /… or ~/… ) while "Read files outside the
+  // project" is ON. The host lists ONE folder per request; answers are kept per
+  // directory prefix + typed fragment until the menu closes.
+  let absData = {};
+  let absAsked = {};
+  const isAbsQuery = (s) => s.indexOf('/') === 0 || s.indexOf('~/') === 0;
+  const absKey = (dir, fragment) => JSON.stringify([dir, fragment]);
   const isGap = (ch) => ch === ' ' || ch === '\\t' || ch === '\\n' || ch === '\\r';
   function fileTokenAt() {
     const caret = q.selectionStart;
@@ -6461,7 +6497,31 @@ export function chatHtml(
   // Tabs first (matching anywhere in the path), then the immediate entries
   // under the query's directory, dirs before files in name order — the same
   // rule the CLI's @ menu applies.
+  // D49iw: choices for an absolute query — open tabs matching anywhere (also
+  // outside the workspace), then the host's listing of the typed folder
+  // (folders, then files), capped at the menu limit.
+  function absChoicesFor(query) {
+    const out = [];
+    const ql = query.toLowerCase();
+    const tabSet = {};
+    for (const t of (fileData && fileData.tabs) || []) {
+      tabSet[t] = true;
+      if (t.toLowerCase().indexOf(ql) >= 0) { out.push({ path: t, kind: 'tab' }); }
+    }
+    const cut = query.lastIndexOf('/');
+    const dir = query.slice(0, cut + 1);
+    const list = absData[absKey(dir, query.slice(cut + 1))] || [];
+    for (const e of list) {
+      if (out.length >= FILE_MENU_LIMIT) { break; }
+      if (tabSet[e.path]) { continue; }
+      out.push({ path: e.path, kind: e.kind === 'dir' ? 'dir' : 'file' });
+    }
+    return out;
+  }
   function fileChoicesFor(query) {
+    if (isAbsQuery(query) && fileData !== null && fileData.outsideRead === true) {
+      return absChoicesFor(query);
+    }
     const out = [];
     if (fileData === null) { return out; }
     const ql = query.toLowerCase();
@@ -6551,6 +6611,8 @@ export function chatHtml(
     closeFilePop();
     fileData = null;
     fileAsked = false;
+    absData = {};
+    absAsked = {};
   }
   function cycleFile(dir) {
     if (fileRows.length === 0) { return; }
@@ -6591,6 +6653,27 @@ export function chatHtml(
     if (fileData === null) {
       if (!fileAsked) { fileAsked = true; vsapi.postMessage({ type: 'file-list' }); }
       return;
+    }
+    // D49iw: an absolute path asks the host for that ONE folder as the user
+    // types. Until the answer is back, no rows are shown, so Enter cannot pick
+    // a row from an earlier folder.
+    if (isAbsQuery(tok.query) && fileData.outsideRead === true) {
+      const cut = tok.query.lastIndexOf('/');
+      const dir = tok.query.slice(0, cut + 1);
+      const fragment = tok.query.slice(cut + 1);
+      const key = absKey(dir, fragment);
+      if (!(key in absData)) {
+        if (!absAsked[key]) {
+          absAsked[key] = true;
+          fileRendered = null;
+          fileShown = [];
+          fileRows = [];
+          fileActiveIdx = -1;
+          if (filePop.classList.contains('open')) { closePopover(filePop); }
+          vsapi.postMessage({ type: 'path-list', dir: dir, fragment: fragment });
+        }
+        return;
+      }
     }
     if (filePop.classList.contains('open') && fileRendered === tok.query) { return; }
     fileRendered = tok.query;
@@ -7528,7 +7611,15 @@ export function chatHtml(
         fileData = {
           tabs: Array.isArray(m.tabs) ? m.tabs.map(String) : [],
           files: Array.isArray(m.files) ? m.files.map(String) : [],
+          outsideRead: m.outsideRead === true,
         };
+        syncFilePop();
+        break;
+      }
+      // D49iw: one folder of an absolute @ path, from the host.
+      case 'path-list': {
+        absData[absKey(String(m.dir || ''), String(m.fragment || ''))] =
+          Array.isArray(m.entries) ? m.entries : [];
         syncFilePop();
         break;
       }
