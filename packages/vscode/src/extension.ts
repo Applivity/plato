@@ -574,6 +574,12 @@ interface ChatSurface {
   readonly active: boolean;
   reveal(preserveFocus?: boolean): void;
   /**
+   * D49ih: the shell's own signal that a hidden tab needs the person (a
+   * Visual Studio shell hook). Optional: VS Code answers with a window
+   * notification instead, and a shell without the hook ignores the call.
+   */
+  attention?(message: string): void;
+  /**
    * The listener's return value is passed back: the Visual Studio shim awaits
    * it. The Visual Studio shim passes `{ keepState: true }` when the IDE shuts
    * the window down and `{ keepState: false }` on a pane close; VS Code's
@@ -600,6 +606,15 @@ function tabSurface(panel: vscode.WebviewPanel): ChatSurface {
     },
     reveal(preserveFocus?: boolean): void {
       panel.reveal(undefined, preserveFocus);
+    },
+    // D49ih: the Visual Studio shim's panel may carry `notifyAttention`; the
+    // shell then flashes its own surface. A VS Code panel has no such method,
+    // and a shim that has not added one yet is a no-op.
+    attention(message: string): void {
+      const notify = (
+        panel as unknown as { notifyAttention?: (m: string) => void }
+      ).notifyAttention;
+      if (typeof notify === 'function') notify.call(panel, message);
     },
     onDispose(
       fn: (options?: { keepState?: boolean }) => void | Promise<void>,
@@ -2100,6 +2115,11 @@ class ChatHost {
   private controller = new RunController();
   private pendingApproval: PendingResolve | null = null;
   /**
+   * D49ih: a notification was shown for the card now pending. One per
+   * pending card; cleared when the card is answered or released.
+   */
+  private attentionShown = false;
+  /**
    * D49cg: the open card's own words, kept so its CLOSE can be written into the
    * log. A `card-open` row with no record of how the card ended is what made a
    * spent card look live when the log was replayed after a fold.
@@ -2660,6 +2680,7 @@ class ChatHost {
           this.pendingApproval = null;
           this.pendingApprovalCard = null;
           this.pendingApprovalNote = null;
+          this.attentionShown = false;
           const ok = m.value === 'yes';
           resolve(ok);
           if (card !== null) {
@@ -2696,6 +2717,7 @@ class ChatHost {
           this.pendingApproval = null;
           this.pendingApprovalCard = null;
           this.pendingApprovalNote = null;
+          this.attentionShown = false;
           resolve(true);
           if (card !== null) {
             this.push({
@@ -3372,6 +3394,7 @@ class ChatHost {
           if (resolve === null) return;
           this.pendingQuestion = null;
           this.pendingQuestionCount = 0;
+          this.attentionShown = false;
           const answers = m.answers.map(String);
           // D49bg: the question and the answer are part of the conversation, so
           // they go into the log rather than living only in the view. A reload
@@ -6875,6 +6898,7 @@ class ChatHost {
     const card = this.pendingApprovalCard;
     this.pendingApproval = null;
     this.pendingApprovalCard = null;
+    this.attentionShown = false;
     r?.(false);
     // D49cg: the card is CLOSED on screen and in the log, as the question card
     // already is. Cancel used to release the resolver and leave the buttons
@@ -6950,6 +6974,40 @@ class ChatHost {
     this.send('skills-hooks-done');
   }
 
+  /**
+   * D49ih: an approval or a question card is now waiting in this chat. If the
+   * tab is not on screen, or the window is not focused, say once that Plato
+   * needs an answer — and offer a click that brings the tab back. Never for a
+   * plain notice: only the two cards that block a run.
+   *
+   * VS Code shows a window notification whose "Show chat" button reveals this
+   * tab. The Visual Studio shim's information message is a modal dialog, so
+   * there the shell is asked through its own attention hook instead.
+   */
+  private notifyAttention(): void {
+    if (this.attentionShown) return;
+    const state = (
+      vscode.window as unknown as { state?: { focused?: boolean } }
+    ).state;
+    const focused = state === undefined || state.focused !== false;
+    if (this.panel.active && focused) return;
+    this.attentionShown = true;
+    const title = this.chatTitle.trim();
+    const message =
+      title.length > 0
+        ? `Plato needs your answer in \u201c${title}\u201d.`
+        : 'Plato needs your answer.';
+    if (this.opts.capabilities.host === 'vscode') {
+      void vscode.window
+        .showInformationMessage(message, 'Show chat')
+        .then((pick) => {
+          if (pick === 'Show chat') this.panel.reveal();
+        });
+      return;
+    }
+    this.panel.attention?.(message);
+  }
+
   /** D34: ask_user — posts stacked question cards (one per question). */
   private askUser(req: { questions: AskQuestion[] }): Promise<string[]> {
     // D49bg: the row is written BEFORE the promise, as the stuck card's is, so a
@@ -6964,6 +7022,7 @@ class ChatHost {
         type: 'user-question',
         questions: req.questions,
       });
+      this.notifyAttention();
     });
   }
   /**
@@ -9652,6 +9711,7 @@ class ChatHost {
     this.pendingHistory = null;
     this.pendingApproval = null;
     this.pendingApprovalCard = null;
+    this.attentionShown = false;
     this.pendingStuck = null;
     this.pendingReveal = null;
     // D49dk: a fresh chat is a new session, so a folder allowed in the old one
@@ -12092,6 +12152,7 @@ class ChatHost {
         ...(req.host !== undefined ? { host: req.host } : {}),
         preview,
       });
+      this.notifyAttention();
     });
   }
 }

@@ -441,6 +441,59 @@ export async function startKeepStateHost(options = {}) {
   return host;
 }
 
+/* --------------------------------------- the VS Code-like attention shim */
+
+const ATTENTION_SHIM = join(HERE, 'attention-shim.ts');
+let attentionStart;
+
+async function attentionHostStarter() {
+  if (attentionStart === undefined) {
+    assert.ok(existsSync(ATTENTION_SHIM), `${ATTENTION_SHIM} is missing`);
+    const attentionBundle = join(BUILD, 'host-attention.cjs');
+    await esbuild.build({
+      entryPoints: [HOST_ENTRY],
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'cjs',
+      outfile: attentionBundle,
+      logLevel: 'silent',
+      define: { 'import.meta.url': '"file:///"' },
+      plugins: [
+        {
+          name: 'vscode-attention-shim',
+          setup(build_) {
+            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: ATTENTION_SHIM }));
+          },
+        },
+      ],
+    });
+    attentionStart = createRequire(import.meta.url)(attentionBundle).start;
+  }
+  return attentionStart;
+}
+
+/**
+ * D49ih: the host under a VS Code-like shell. The test seeds
+ * `globalThis.__attention` ({ active, focused, host, notices, reveals,
+ * answer }); the shim reads it live. Returns the host like startHost.
+ */
+export async function startAttentionHost(options = {}) {
+  const startAttention = await attentionHostStarter();
+  const from = posts.length;
+  const host = startAttention({
+    root: options.root ?? ROOT,
+    stateDir: options.stateDir ?? STATE,
+    settings: options.settings ?? settings,
+    secrets: { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /** Every event written to this project's run record(s) so far. */
 export function readRunEvents() {
   if (!existsSync(RUNS_DIR)) return [];

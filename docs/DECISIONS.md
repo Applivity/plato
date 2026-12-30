@@ -13506,3 +13506,32 @@ terminal's `/clear` alias is D49ic (CLI). Files:
 - **Verification.** `new-command.test.mjs`: slash-meta row and alias; a
   `slash-run` for `new` posts a blank restore and no `ui.message` dialog; VS
   Code suite 71 passed.
+
+**D49ih — a hidden chat tab that needs an answer says so once (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+When an approval card or a question card is posted to a chat whose tab is not
+active, or whose window is not focused (`window.state.focused`), the host shows
+one notification: "Plato needs your answer in “<chat title>”." (or "Plato needs
+your answer." before a title exists) with a "Show chat" button that reveals the
+tab. One notification per pending card: a flag set when shown, cleared when the
+card is answered or released (approve, approve-all, user-answer,
+releaseParkedCards, discardCurrentChat); the next card notifies again. Never
+for an active, focused tab, never for a plain notice. VS Code answers through
+`vscode.window.showInformationMessage`; the Visual Studio shim's information
+message is a modal dialog, so there the host calls `panel.notifyAttention(message)`
+when the shim provides it (feature-detected on the surface), and the VS shell
+owns the flash/toast. Files: `packages/vscode/src/extension.ts`,
+`test/attention-shim.ts`, `test/host-harness.mjs` (`startAttentionHost`),
+`test/attention-toast.test.mjs`.
+
+- **Why.** Founder observation 5 (2026-12-30): a question or permission in a
+  hidden tab had no signal.
+- **Visual Studio lane.** `ChatSurface.attention` calls
+  `panel.notifyAttention(message: string)` on the shim's WebviewPanelImpl when
+  present; the sidecar/C# should flash the taskbar or tool window and reveal
+  the panel on click.
+- **Verification.** `attention-toast.test.mjs` under a VS Code-like shim:
+  active and focused gives none; a hidden tab gives one notice with the title
+  and button and the click reveals the tab; the next card notifies again; a
+  question card notifies; a blurred window counts as unfocused; a plain notice
+  never notifies. VS Code suite 71 passed.
