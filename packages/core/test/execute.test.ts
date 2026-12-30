@@ -1229,3 +1229,21 @@ describe('the shell description says how Windows runs the command (D49jd, D49jh 
     expect(mac!.description).toContain('Run a shell command inside the workspace root.');
   });
 });
+
+describe('an exit-0 shell command that printed nothing says so (D49jh H6 / D49ji)', () => {
+  it('returns "exited 0 with no output" instead of an empty string', async () => {
+    const root = tempRoot();
+    const r = await executeTool(root, 'shell', { command: nodeCommand('') });
+    expect(r).toEqual({ ok: true, output: 'exited 0 with no output' });
+  });
+
+  it('leaves real output alone and still reports a failing command plainly', async () => {
+    const root = tempRoot();
+    const withOut = await executeTool(root, 'shell', { command: nodeCommand("console.log('hi')") });
+    expect(withOut.ok).toBe(true);
+    expect(withOut.output).toContain('hi');
+    expect(withOut.output).not.toContain('exited 0 with no output');
+    const failed = await executeTool(root, 'shell', { command: nodeCommand('process.exit(1)') });
+    expect(failed).toEqual({ ok: false, output: 'command failed' });
+  });
+});

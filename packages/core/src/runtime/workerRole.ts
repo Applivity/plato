@@ -42,9 +42,10 @@ const TRUNCATED_MARKER = '\n\n[…truncated…]';
  * CLAUDE.md, then the tool-specific `.claude` one — so a later section is the
  * more specific and "nearest wins" holds without a directory walk. All paths
  * are relative to the workspace root, so containment is by construction; a
- * user-level `~/.claude/CLAUDE.md` is NOT among them.
+ * user-level `~/.claude/CLAUDE.md` is NOT among them. Exported (D49ji) so the
+ * host's /system-prompt view names absent agents files from the same list.
  */
-const AGENT_FILE_CANDIDATES = [
+export const AGENT_FILE_CANDIDATES = [
   'AGENTS.md',
   '.github/AGENTS.md',
   'CLAUDE.md',

@@ -28,7 +28,7 @@ import { normaliseImage } from '../runtime/imageNormalise.js';
 import { officeRefusalReason } from '../runtime/office.js';
 import type { ImageMime } from '../providers/types.js';
 import { isGitignored, listWorkspace, type WorkspaceListing } from './files.js';
-import { shellInvocation } from './shellPlatform.js';
+import { SHELL_EMPTY_OUTPUT_NOTE, shellInvocation } from './shellPlatform.js';
 import { applyBlocks, parseDiffBlocks } from './diff.js';
 import { matchGlob } from './glob.js';
 import { htmlToText, isPrivateHostname, isTextualContentType } from './web.js';
@@ -899,6 +899,11 @@ async function shellTool(
         let out = stdout.toString().slice(0, 8000);
         if (stderr.toString().length > 0) {
           out += `\n[stderr]\n${stderr.toString().slice(0, 2000)}`;
+        }
+        // D49ji (H6): a command that exited 0 and printed nothing says so, so
+        // an empty result is never read as a command that failed to run.
+        if (err === null && out.trim().length === 0) {
+          out = SHELL_EMPTY_OUTPUT_NOTE;
         }
         resolve({ ok: err === null, output: out, ...timeoutFlag });
       },

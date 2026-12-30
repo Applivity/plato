@@ -17,6 +17,13 @@ import { delimiter, extname, join } from 'node:path';
 export type Platform = NodeJS.Platform;
 export type Env = Record<string, string | undefined>;
 
+/**
+ * D49ji (H6): what a foreground shell command that exited 0 and printed
+ * nothing returns, so empty output is never read as a failed or missing
+ * command. The observer treats this note as no output evidence.
+ */
+export const SHELL_EMPTY_OUTPUT_NOTE = 'exited 0 with no output';
+
 export interface Invocation {
   file: string;
   args: string[];

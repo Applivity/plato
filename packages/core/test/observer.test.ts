@@ -22,6 +22,7 @@ import {
   changeEvidence,
   clipCommandLine,
   clipPathLine,
+  countToolCalls,
   toolDigestLine,
   commandContextNote,
   commandOutputEvidence,
@@ -33,7 +34,7 @@ import {
   guidanceHistoryNote,
   noopEditLabel,
 } from '../src/runtime/observer.js';
-import type { ObserverGuidanceEntry } from '../src/runtime/observer.js';
+import type { DigestEntry, ObserverGuidanceEntry } from '../src/runtime/observer.js';
 import type { ChatProvider, TurnRequest, TurnResponse } from '../src/providers/types.js';
 
 function fakeProvider(reply: string | Error): ChatProvider {
@@ -1190,7 +1191,7 @@ describe('shared guidance history across philosophers (change D)', () => {
 });
 
 describe('final-answer review prompt (change E)', () => {
-  it('asks the four review questions and keeps the action format and guidance-only rules', async () => {
+  it('asks the five review questions and keeps the action format and guidance-only rules', async () => {
     let system = '';
     const o = new ObserverAgent(
       {
@@ -1210,7 +1211,20 @@ describe('final-answer review prompt (change E)', () => {
     expect(system).toMatch(/\(1\) does the diff modify or delete\s+existing tests/);
     expect(system).toMatch(/\(2\) does the diff change behaviour the task did not ask\s+for/);
     expect(system).toMatch(/\(3\) is every claim in the final answer backed by a command run after\s+the last edit/);
-    expect(system).toMatch(/\(4\) if DETERMINISTIC COMPLETION CHECK FLAGS are shown, are\s+they addressed\?/);
+    expect(system).toMatch(/\(4\) if DETERMINISTIC COMPLETION CHECK FLAGS are shown, are\s+they addressed;/);
+    // D49ji (P10): the fifth check names the fabricated-answer shape.
+    expect(system).toMatch(
+      /\(5\) does the final answer say that a command ran, a file\s+was read, or a result was observed when the tool calls of this run do not\s+show it\?/,
+    );
+    expect(system).toContain('An answer that reports results from a run with no tool calls is fabricated');
+    expect(system).toContain('name the claim that has no tool call behind it');
+    // D49ji (P10): the live rule for a repeated or markup reply.
+    expect(system.replace(/\s+/g, ' ')).toContain(
+      "Intervene at once when the coder's latest reply repeats one sentence several times, or contains a tool call written as markup instead of made as a call: tell it to make the call in the same reply.",
+    );
+    expect(system.replace(/\s+/g, ' ')).toContain(
+      'Check that answer against the working-tree diff, the tool calls of this run, and the latest command output',
+    );
     // Output format and action schema are unchanged.
     expect(system).toContain('Answer with EXACTLY one line of');
     expect(system).toContain('{"action":"noop"}');
@@ -1484,5 +1498,69 @@ describe('the observer is told to guide early giving up (D49jd)', () => {
     expect(system.replace(/\s+/g, ' ')).toContain(
       'Early giving up, or asking the user to do what a tool could do, is a reason to send guidance.',
     );
+  });
+});
+
+/**
+ * D49ji (2026-12-30, P10): the final-answer digest shows the run's tool-call
+ * count, so the observer's fifth check can see a final answer that reports
+ * work a run with no tool calls never did.
+ */
+describe('the final-answer digest shows the run tool-call count (D49ji)', () => {
+  const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
+
+  it('counts calls from the tool digest entries: requested opens, allowed and done continue', () => {
+    const entries: DigestEntry[] = [
+      { kind: 'tool', text: 'read_file src/a.ts requested' },
+      { kind: 'tool', text: 'read_file src/a.ts allowed' },
+      { kind: 'tool', text: 'read_file src/a.ts done' },
+      { kind: 'tool', text: 'shell npm test requested' },
+      { kind: 'tool', text: 'shell npm test allowed' },
+      { kind: 'tool', text: 'shell npm test done (error)' },
+      { kind: 'note', text: '[guidance] carry on' },
+    ];
+    expect(countToolCalls(entries)).toBe(2);
+    // Refused, denied and standalone declined are one call each; a declined
+    // right after requested answers that same call.
+    expect(
+      countToolCalls([
+        { kind: 'tool', text: 'read_file C:\\x.txt refused' },
+        { kind: 'tool', text: 'shell ls denied' },
+        { kind: 'tool', text: 'write_file out requested' },
+        { kind: 'tool', text: 'write_file out declined' },
+        { kind: 'tool', text: 'read_file C:\\y.txt declined' },
+      ]),
+    ).toBe(4);
+    expect(countToolCalls([])).toBe(0);
+  });
+
+  it('shows 0 tool calls in the final-answer digest and names what that means', () => {
+    const d = o.digest('t', [], undefined, 'n', 'Results, observed:');
+    expect(d).toContain('FINAL ANSWER REVIEW');
+    expect(d).toContain(
+      'TOOL CALLS IN THIS RUN: 0 — no tool call was made, so nothing was read, run, or observed in this run.',
+    );
+    expect(d.indexOf('TOOL CALLS IN THIS RUN')).toBeLessThan(d.indexOf('Results, observed:'));
+  });
+
+  it('shows the run count when calls were made, counting past the 40-entry window', () => {
+    const many: DigestEntry[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      many.push({ kind: 'tool', text: `shell step ${i} requested` });
+      many.push({ kind: 'tool', text: `shell step ${i} allowed` });
+      many.push({ kind: 'tool', text: `shell step ${i} done` });
+    }
+    const d = o.digest('t', many, undefined, 'n', 'All done.');
+    expect(d).toContain('TOOL CALLS IN THIS RUN: 30.');
+    expect(d).not.toContain('no tool call was made');
+  });
+});
+
+describe('an exit-0 no-output shell note is not observer output evidence (D49ji H6)', () => {
+  it('returns null for the H6 note and a block for real output', () => {
+    expect(
+      commandOutputEvidence('shell', { command: 'node -e "1"' }, 'exited 0 with no output'),
+    ).toBeNull();
+    expect(commandOutputEvidence('shell', { command: 'echo hi' }, 'hi\n')).toContain('hi');
   });
 });

@@ -14,6 +14,7 @@ import {
   type StashEvidence,
 } from './completion-check.js';
 import { estimateCost, type ModelPrice } from './cost.js';
+import { SHELL_EMPTY_OUTPUT_NOTE } from '../tools/shellPlatform.js';
 
 export type ObserverAction =
   | { action: 'noop' }
@@ -793,6 +794,11 @@ export function commandOutputEvidence(
   if (typeof output !== 'string' || output.trim().length === 0) {
     return null;
   }
+  // D49ji (H6): the shell's note for an exit-0 command that printed nothing is
+  // not output evidence; the observer digest stays as quiet as before.
+  if (tool === 'shell' && output.trim() === SHELL_EMPTY_OUTPUT_NOTE) {
+    return null;
+  }
   if (tool === 'bash_output') {
     const trimmed = output.trim();
     const lines = trimmed.split('\n');
@@ -1110,6 +1116,10 @@ const SYSTEM =
   'and must stop after the current tool call. Be ' +
   'conservative: intervene only when clearly warranted; never try to ' +
   'approve or execute anything yourself. ' +
+  // D49ji (P10): a degenerate live reply is acted on at once.
+  "Intervene at once when the coder's latest reply repeats one sentence " +
+  'several times, or contains a tool call written as markup instead of made ' +
+  'as a call: tell it to make the call in the same reply. ' +
   'Early giving up, or asking the user to do what a tool could do, is a ' +
   'reason to send guidance. ' +
   'Trust the actual working-tree diff and command output when they are shown ' +
@@ -1140,18 +1150,56 @@ const SYSTEM =
   'a check to make the coder defend the same point again. ' +
   'When the digest says FINAL ANSWER REVIEW, the coder has produced its final ' +
   'answer and the run will finish unless you object. Check that answer ' +
-  'against the working-tree diff and the latest command output: intervene ' +
-  'only for a material gap or a claim the shown diff or output contradicts. ' +
-  'In that review, check four things: (1) does the diff modify or delete ' +
+  'against the working-tree diff, the tool calls of this run, and the latest ' +
+  'command output: intervene for a material gap, a claim the shown diff or ' +
+  'output contradicts, or a claim that no tool call in this run supports. ' +
+  'In that review, check five things: (1) does the diff modify or delete ' +
   'existing tests; (2) does the diff change behaviour the task did not ask ' +
   'for; (3) is every claim in the final answer backed by a command run after ' +
   'the last edit; (4) if DETERMINISTIC COMPLETION CHECK FLAGS are shown, are ' +
-  'they addressed? ' +
+  'they addressed; (5) does the final answer say that a command ran, a file ' +
+  'was read, or a result was observed when the tool calls of this run do not ' +
+  'show it? An answer that reports results from a run with no tool calls is ' +
+  'fabricated: object, and name the claim that has no tool call behind it. ' +
   'The message on a pause or a cancel is read by the user exactly as you ' +
   'write it, with no other explanation, so it must say what you saw in the ' +
   'run and what the user should check or do next, in one plain sentence. ' +
   'Do not describe yourself or the rules you follow, and never name a file, ' +
   'command, or secret the digest does not show.';
+
+/** D49ji: the phase word that ends a tool digest entry (toolDigestLine). */
+const TOOL_PHASE_SUFFIX = / (requested|allowed|done|refused|denied|declined)( \(error\))?$/;
+
+/**
+ * D49ji: how many tool calls the run made, counted from the digest entries the
+ * host fed from the run's tool events (one entry per event; its last word is
+ * the phase). A call opens with `requested`; `allowed` and `done` continue it,
+ * and a `declined` right after `requested` answers it. `refused`, `denied` and
+ * a standalone `declined` (an outside path turned down before any request) are
+ * one call each. Pass the WHOLE entries array: the digest shows only the last
+ * 40, but the count must cover the run.
+ */
+export function countToolCalls(entries: readonly DigestEntry[]): number {
+  let calls = 0;
+  let lastPhase = '';
+  for (const e of entries) {
+    if (e.kind !== 'tool') continue;
+    const m = TOOL_PHASE_SUFFIX.exec(e.text);
+    if (m === null) continue;
+    const phase = m[1]!;
+    if (phase === 'allowed' || phase === 'done') {
+      lastPhase = phase;
+      continue;
+    }
+    if (phase === 'declined' && lastPhase === 'requested') {
+      lastPhase = phase;
+      continue;
+    }
+    calls += 1;
+    lastPhase = phase;
+  }
+  return calls;
+}
 
 /**
  * The only home for the default philosopher budget: how many interventions
@@ -1311,6 +1359,15 @@ export class ObserverAgent {
       lines.push(
         'FINAL ANSWER REVIEW — the coder states this final answer and the run ' +
           'will finish unless you object (truncated):',
+      );
+      // D49ji: the run's tool-call count, so check (5) can see a final answer
+      // that reports work a run with no tool calls never did. Counted from the
+      // whole entries array, not the 40 shown below.
+      const toolCalls = countToolCalls(entries);
+      lines.push(
+        toolCalls === 0
+          ? 'TOOL CALLS IN THIS RUN: 0 — no tool call was made, so nothing was read, run, or observed in this run.'
+          : `TOOL CALLS IN THIS RUN: ${toolCalls}.`,
       );
       lines.push(clipMiddle(final, EVIDENCE_FINAL_ANSWER_MAX_CHARS));
       const flagBlock = formatCompletionFlags(evidence?.completionFlags ?? []);
