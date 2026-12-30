@@ -11,7 +11,10 @@
  *   - a shell that could not open the link (ok false, or an error) puts one
  *     notice in the chat;
  *   - the C# shell carries the `env.openExternal` handler, the opener accepts
- *     only http and https, and WebView2 cancels a stray web navigation.
+ *     only http and https, and WebView2 cancels a stray web navigation;
+ *   - D49is: the VS page is not VS Code's native-link flow — a plain click is
+ *     prevented, Ctrl/Cmd+click posts open-external, and the hover tip names
+ *     the platform modifier.
  *
  * Visual Studio itself — the system browser that opens — is a field check,
  * not this test. The fake host answers the bridge methods the C# shell
@@ -181,7 +184,27 @@ try {
   });
   await waitFor((m) => m.id === 1, 'init');
   send(child, { id: 2, method: 'command', params: { command: 'plato.openChat' } });
-  await waitFor((m) => m.method === 'webview.html', 'chat HTML');
+  const htmlNote = await waitFor((m) => m.method === 'webview.html', 'chat HTML');
+  // D49is: web links open on Ctrl/Cmd+click (Word-style). The Visual Studio
+  // page is NOT VS Code's native-link flow: a plain click is prevented and
+  // does nothing; a Ctrl/Cmd+click posts open-external to the host.
+  const pageHtml = String(htmlNote.params?.html ?? '');
+  assert.ok(
+    pageHtml.includes('data-plato-native-links="false"'),
+    'the VS page leaves web links to the host, not the webview native link flow',
+  );
+  assert.ok(
+    pageHtml.includes('if (held && CAPS.nativeLinks) { return; }') &&
+      pageHtml.includes(
+        "if (held) { vsapi.postMessage({ type: 'open-external', url: href }); }",
+      ),
+    'Ctrl/Cmd+click posts open-external; a plain click is prevented and does nothing',
+  );
+  assert.ok(
+    pageHtml.includes("'Ctrl+click to open'") &&
+      pageHtml.includes("'Cmd+click to open'"),
+    'the hover tip carries the platform modifier hint',
+  );
   await waitFor((m) => m.id === 2, 'openChat');
 
   // ---- an https link: the whole address reaches the shell ---------------

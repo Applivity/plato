@@ -13,5 +13,7 @@ export const DEFAULTS: Record<string, unknown> = {
   "plato.chat.hideBeforeSummary": true,
   "plato.secrets.protect": [],
   "plato.secrets.allow": [],
-  "plato.search.respectGitignore": false
+  "plato.search.respectGitignore": false,
+  "plato.outside.read": false,
+  "plato.outside.write": false
 };
