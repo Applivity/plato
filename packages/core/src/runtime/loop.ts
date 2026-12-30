@@ -38,6 +38,8 @@ import {
   OUTSIDE_WRITE_TOOLS,
 } from '../security/paths.js';
 import { outsidePathDeclined, outsideSettingRefusal } from './outsideReadCopy.js';
+import { detectDeadAnswer } from './deadAnswer.js';
+import { deadAnswerNudge, deadAnswerStopNote } from './deadAnswerCopy.js';
 import { maskText, type SecretVault } from '../security/mask.js';
 import { isSecretPath, mentionsSecretPath } from '../security/secrets.js';
 import { seedVault } from './seedVault.js';
@@ -1194,6 +1196,8 @@ async function runLoop(
   /** Lines queued for the model's next turn — a nudge, or a "keep going". */
   const stuckNotes: string[] = [];
   let stuckNote: string | undefined;
+  /** D49jc: the one dead-answer nudge a run may send; a second trip stops it. */
+  let deadAnswerNudged = false;
   const judge = (
     tool: string,
     args: ToolArgs,
@@ -2374,6 +2378,18 @@ async function runLoop(
     // run together, and a reader — or the model, given it back as history —
     // cannot tell where one turn ended. Blocks within a turn are one message,
     // so they still join as the provider wrote them.
+    // D49jc (2026-12-30): a final-answer turn is judged before its blocks are
+    // emitted, because a degenerate reply — a line repeated over and over, or
+    // a raw tool call written as text — must go out as working text and never
+    // as the answer. A turn that calls tools is already working text.
+    let replyText = '';
+    if (toolUses.length === 0) {
+      for (const block of res.content) {
+        if (block.type === 'text') replyText += block.text;
+      }
+    }
+    const dead = replyText.trim().length > 0 ? detectDeadAnswer(replyText) : null;
+
     let wroteTextThisTurn = false;
     let turnText = '';
     for (const block of res.content) {
@@ -2397,7 +2413,7 @@ async function runLoop(
           type: 'text',
           runId,
           text: block.text,
-          ...(toolUses.length > 0 ? { working: true as const } : {}),
+          ...(toolUses.length > 0 || dead !== null ? { working: true as const } : {}),
         });
       }
     }
@@ -2421,6 +2437,28 @@ async function runLoop(
           {
             role: 'user',
             content: pausedGuidance.map(guidanceBlock),
+          },
+          lastHostAnchor(),
+        );
+        continue;
+      }
+      // D49jc (2026-12-30): a degenerate final reply — a line repeated over
+      // and over with no tool call, or a tool call written as text — is not
+      // an answer. Its text was emitted above as working text, so no host
+      // shows it as one. The first trip nudges the model ONCE (a user turn,
+      // like the stuck nudge) and the run continues; a second trip ends the
+      // run as stuck, never as complete.
+      if (dead !== null) {
+        if (deadAnswerNudged) {
+          reason = 'stuck';
+          stuckNote = deadAnswerStopNote(dead.kind);
+          break;
+        }
+        deadAnswerNudged = true;
+        pushMessage(
+          {
+            role: 'user',
+            content: [{ type: 'text', text: deadAnswerNudge(dead.kind) }],
           },
           lastHostAnchor(),
         );

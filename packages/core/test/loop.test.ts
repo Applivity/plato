@@ -4098,3 +4098,180 @@ describe('working text is marked apart from the answer (D49jb)', () => {
     expect(events).toEqual([{ text: 'First paragraph.' }, { text: 'Second paragraph.' }]);
   });
 });
+
+/**
+ * D49jc (2026-12-30): the dead-answer guard. A text-only reply that repeats
+ * one line, or writes a tool call as text, is not an answer: it is emitted as
+ * working text, the model gets one nudge, and a second trip ends the run as
+ * stuck — never as complete.
+ */
+describe('a dead-answer reply is nudged once, then ends the run as stuck (D49jc)', () => {
+  const deadText = Array.from({ length: 12 }, () => 'Let me read.').join('\n\n');
+  const deadReply = (text = deadText): TurnResponse => ({
+    content: [{ type: 'text', text }],
+    usage: { inputTokens: 1, outputTokens: 1 },
+    stopReason: 'stop',
+  });
+  const toolTurn = (): TurnResponse => ({
+    content: [
+      { type: 'text', text: 'Let me look again.' },
+      { type: 'tool_use', id: 'call-1', name: 'read_file', input: { path: 'a.txt' } },
+    ],
+    usage: { inputTokens: 1, outputTokens: 1 },
+    stopReason: 'tool_use',
+  });
+  const answer = (text: string): TurnResponse => ({
+    content: [{ type: 'text', text }],
+    usage: { inputTokens: 1, outputTokens: 1 },
+    stopReason: 'stop',
+  });
+
+  function scripted(turns: TurnResponse[]): {
+    p: ChatProvider;
+    requests: TurnRequest[];
+    served: () => number;
+  } {
+    const requests: TurnRequest[] = [];
+    let served = 0;
+    return {
+      requests,
+      served: () => served,
+      p: {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          requests.push({
+            ...req,
+            messages: req.messages.map((m) => ({
+              ...m,
+              content: m.content.map((b) => ({ ...b })),
+            })),
+          });
+          const next = turns[served];
+          served += 1;
+          if (next === undefined) throw new Error('unexpected extra turn');
+          return next;
+        },
+      },
+    };
+  }
+
+  function textSeen(req: TurnRequest): string {
+    return req.messages
+      .map((m) =>
+        m.content
+          .map((b) => (b.type === 'text' ? b.text : b.type === 'tool_result' ? b.content : ''))
+          .join('\n'),
+      )
+      .join('\n');
+  }
+
+  it('nudges the model once, the model calls a tool, and the run completes', async () => {
+    const { p, requests, served } = scripted([deadReply(), toolTurn(), answer('It is a helper class.')]);
+    const bus = new AgentBus();
+    const texts: Array<{ text: string; working?: true }> = [];
+    bus.on((e) => {
+      if (e.type === 'text') {
+        texts.push({ text: e.text, ...(e.working !== undefined ? { working: e.working } : {}) });
+      }
+    });
+    const r = await runAgentLoop({ ...BASE, provider: p, bus });
+    expect(r.reason).toBe('complete');
+    expect(served()).toBe(3);
+    // The nudge reaches the model as a user turn after the degenerate reply.
+    const nudged = requests[1]!.messages[requests[1]!.messages.length - 1]!;
+    expect(nudged.role).toBe('user');
+    expect(textSeen(requests[1]!)).toContain(
+      '[plato] Your last reply repeated itself and did not call a tool. Do not repeat it. Call a tool now and continue the task.',
+    );
+    // The degenerate reply went out as working text, so no host shows it as
+    // the answer; the answer turn's text carries no working flag.
+    expect(texts).toEqual([
+      { text: deadText, working: true },
+      { text: 'Let me look again.', working: true },
+      { text: 'It is a helper class.' },
+    ]);
+    expect(r.finalText).toBe(`${deadText}\nLet me look again.\nIt is a helper class.`);
+  });
+
+  it('ends the run as stuck when the reply trips again after the one nudge', async () => {
+    const second = Array.from({ length: 9 }, () => 'Let me check.').join('\n\n');
+    const { p, requests, served } = scripted([deadReply(), deadReply(second)]);
+    const bus = new AgentBus();
+    const texts: Array<{ text: string; working?: true }> = [];
+    bus.on((e) => {
+      if (e.type === 'text') {
+        texts.push({ text: e.text, ...(e.working !== undefined ? { working: e.working } : {}) });
+      }
+    });
+    const r = await runAgentLoop({ ...BASE, provider: p, bus });
+    expect(r.reason).toBe('stuck');
+    expect(r.stuckNote).toBe(
+      'Stopped — the reply repeated itself and made no tool call. Nothing was lost — tell Plato what to do differently, or rephrase your request.',
+    );
+    expect(served()).toBe(2);
+    // At most one nudge: the second turn saw the first nudge, and no second
+    // nudge was added after its own reply.
+    expect(textSeen(requests[1]!)).toContain('Your last reply repeated itself');
+    expect(r.turns).toBe(2);
+    // Both replies are working text; neither is ever shown as an answer.
+    expect(texts).toEqual([
+      { text: deadText, working: true },
+      { text: second, working: true },
+    ]);
+  });
+
+  it('nudges a raw tool-call markup reply, and stops on a second one', async () => {
+    const markupText =
+      'Let me check git status.\n\n<invoke name="shell">\n<parameter name="command">git status --porcelain</parameter>\n</invoke>';
+    const first = scripted([
+      deadReply(markupText),
+      answer('All done.'),
+    ]);
+    const saved = await runAgentLoop({ ...BASE, provider: first.p });
+    expect(saved.reason).toBe('complete');
+    expect(textSeen(first.requests[1]!)).toContain(
+      '[plato] Your last reply contained tool-call text instead of a tool call. It was not run. Call the tool now and continue the task.',
+    );
+
+    const twice = scripted([deadReply(markupText), deadReply(markupText)]);
+    const stopped = await runAgentLoop({ ...BASE, provider: twice.p });
+    expect(stopped.reason).toBe('stuck');
+    expect(stopped.stuckNote).toBe(
+      'Stopped — the reply wrote a tool call as text instead of making the call. Nothing was lost — tell Plato what to do differently, or rephrase your request.',
+    );
+    expect(twice.served()).toBe(2);
+  });
+
+  it('leaves a normal text-only answer alone: no nudge, no working flag', async () => {
+    const { p, requests, served } = scripted([answer('All done.')]);
+    const bus = new AgentBus();
+    const texts: Array<{ text: string; working?: true }> = [];
+    bus.on((e) => {
+      if (e.type === 'text') {
+        texts.push({ text: e.text, ...(e.working !== undefined ? { working: e.working } : {}) });
+      }
+    });
+    const r = await runAgentLoop({ ...BASE, provider: p, bus });
+    expect(r.reason).toBe('complete');
+    expect(served()).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(texts).toEqual([{ text: 'All done.' }]);
+  });
+
+  it('does not review a dead reply as a completion (finalAnswerReview is not called)', async () => {
+    let reviews = 0;
+    const stops: string[] = [];
+    const { p } = scripted([deadReply(), deadReply()]);
+    const r = await runAgentLoop({
+      ...BASE,
+      provider: p,
+      finalAnswerReview: async () => {
+        reviews += 1;
+        stops.push('review');
+      },
+    });
+    expect(r.reason).toBe('stuck');
+    expect(reviews).toBe(0);
+    expect(stops).toEqual([]);
+  });
+});
