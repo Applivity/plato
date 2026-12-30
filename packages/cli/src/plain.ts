@@ -24,6 +24,11 @@ import {
   type Mode,
 } from '@applivity/plato-core';
 import { saveConfig, type MemoryMode } from './config.js';
+import {
+  AUTOCOMPACT_INVALID,
+  autocompactNotice,
+  parseAutocompact,
+} from './autocompact.js';
 import { createStreamSink, executeTask, summary, undoDir, type RunSink } from './host.js';
 import { replayAttachments } from './attachments.js';
 import { platoHome, projectKey } from './paths.js';
@@ -598,6 +603,17 @@ export async function runPlain(options: PlainOptions): Promise<number> {
             active.requestCompact();
             process.stdout.write('Compaction requested.\n');
           }
+          break;
+        }
+        case '/autocompact': {
+          const threshold = parseAutocompact(argument);
+          if (threshold === null) {
+            process.stdout.write(`${AUTOCOMPACT_INVALID}\n`);
+            break;
+          }
+          config = { ...config, compactionThreshold: threshold };
+          saveConfig(config, options.env);
+          process.stdout.write(`${autocompactNotice(threshold)}\n`);
           break;
         }
         case '/new':

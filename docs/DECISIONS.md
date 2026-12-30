@@ -13328,3 +13328,37 @@ NOT yet run:** the lab box (10.0.10.110) was unreachable on 2026-12-30; the
 ready-to-run check is `plato-artifacts/d49ia-qwen-paid-check.mjs` (two cent-scale
 calls with the same prefix extended, then the tool-result-last case, with a
 system-block fallback only if last-block placement reports no cached tokens).
+
+**D49ib — `/autocompact [percent]` sets the auto-compaction threshold from the terminal (not yet released; CLI; Capability; 2026-12-30).**
+
+The terminal had no way to change when older messages are folded into a
+summary. `compactionThreshold` in the config file (0.5 to 0.95, default 0.8)
+could only be changed with `plato config set` or with the editors' slider. The
+new slash command sets the same value:
+
+- `/autocompact` with no argument sets the config default, 80%.
+- `/autocompact <percent>` accepts a whole percentage from 50 to 95
+  (`/autocompact 70` sets 0.7). An out-of-range value, a fraction, or a word is
+  refused with one sentence — "Use a whole percentage from 50 to 95, for
+  example /autocompact 70." — and nothing changes.
+- The value is saved to the CLI config at once (`saveConfig`), like the
+  editors' slider persists, and it takes effect in the current session at
+  once: the status ring and the run-end fold read it.
+- Mid-run it is allowed. The run in flight keeps the threshold it started
+  with, because the loop takes its `compact.threshold` when the run starts.
+  The notice therefore says "Applies when this run ends.": the fold at that
+  run's end and every later run use the new value. The success notice is
+  "Auto-compaction set to 70%." (or the value set).
+
+The command is registered in the shared command table (`completion.ts`),
+which feeds the composer menu, `/help` and the reserved skill names; in the
+session dispatcher and its run-safe whitelist (`session.ts`); in the plain
+renderer (`plain.ts`); and in the CLI README. `/autocompact` and `/compact`
+are separate names: the dispatcher matches the whole name.
+
+- **Why.** The editors have the slider; a terminal user could not change the
+  threshold without leaving the session.
+- **Verification.** `tsc -b` clean; new `autocompact.test.ts` 8 passed
+  (parse range and refusals, 50 and 95 accepted, persisted value read back,
+  notice text, no argument sets 0.8, mid-run notice, help listing); CLI suite
+  42 files / 589 passed.

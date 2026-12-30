@@ -110,6 +110,11 @@ import {
 } from './compaction.js';
 import { COMMANDS, slashText } from './completion.js';
 import {
+  AUTOCOMPACT_INVALID,
+  autocompactNotice,
+  parseAutocompact,
+} from './autocompact.js';
+import {
   loadConfig,
   saveConfig,
   type ConnectionConfig,
@@ -570,7 +575,14 @@ const TITLE_MAX = 60;
  * accident — it must not put files back while the run is writing them, and
  * `/resume` must not switch the conversation out from under the run.
  */
-const RUN_SAFE_COMMANDS = new Set(['/help', '/queue', '/sessions', '/compact', '/memory']);
+const RUN_SAFE_COMMANDS = new Set([
+  '/help',
+  '/queue',
+  '/sessions',
+  '/compact',
+  '/autocompact',
+  '/memory',
+]);
 export const SESSION_HELP = [
   'Commands',
   ...COMMANDS.map(
@@ -2982,6 +2994,21 @@ export class Session {
           this.append('notice', 'Compaction requested.');
         }
         return 'handled';
+      case '/autocompact': {
+        const threshold = parseAutocompact(argument);
+        if (threshold === null) {
+          this.append('error', AUTOCOMPACT_INVALID);
+          return 'handled';
+        }
+        // The run in flight keeps the threshold it started with; the new one
+        // governs the fold at run end and every run after it.
+        const midRun = this.state.running || this.controller !== null;
+        this.config = { ...this.config, compactionThreshold: threshold };
+        this.update({ status: this.statusFor() });
+        this.persist();
+        this.append('notice', autocompactNotice(threshold, midRun));
+        return 'handled';
+      }
       case '/new': {
         this.log = [];
         this.rawMessages = undefined;

@@ -135,8 +135,8 @@ In the interactive terminal:
 | `↑` / `↓` | prompt history |
 
 Slash commands: `/mode`, `/model`, `/memory`, `/team`, `/gitignore`, `/compact`,
-`/title`, `/continue`, `/queue`, `/resume`, `/undo`, `/new`, `/sessions`,
-`/skills`, `/help`, `/exit`.
+`/autocompact`, `/title`, `/continue`, `/queue`, `/resume`, `/undo`, `/new`,
+`/sessions`, `/skills`, `/help`, `/exit`.
 
 Type `/` to list them. Typing after the slash filters the list, `↑`/`↓` move,
 `Tab` fills the command in, and `Enter` runs a command that takes no
@@ -160,8 +160,9 @@ never resumes. Two Esc presses within about 1.5 s stop a paused run; a later
 press does nothing. Ctrl+C stops in one press. An approval card takes Esc first:
 there it denies the action and stops the run.
 
-While a run is live, only `/help`, `/queue`, `/sessions`, `/compact`, `/memory`
-and `/continue` (when a pause is in effect) act. Any other command is refused with
+While a run is live, only `/help`, `/queue`, `/sessions`, `/compact`,
+`/autocompact`, `/memory` and `/continue` (when a pause is in effect) act. Any
+other command is refused with
 one line — "Finish or stop the run first." — and stays in the composer, so you
 can send it after the run. It is not queued.
 
@@ -210,6 +211,11 @@ does the same when you ask, and takes an instruction about what to keep:
 `/compact keep the failing test names`. The notice names the cause and says that
 nothing was removed from the transcript, because nothing is: a fold changes what
 is sent, not what you can scroll.
+
+`/autocompact 70` sets the threshold to 70% of the window; any whole percentage
+from 50 to 95 is accepted, and `/autocompact` alone sets 80%, the default. The
+value is saved to your config. A change made during a run applies when that run
+ends; the run in flight keeps the threshold it started with.
 
 Every later run sends the summary and the recent tail. After a summary exists,
 Plato also receives the current content of up to five files the conversation

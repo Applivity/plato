@@ -76,6 +76,11 @@ export const COMMANDS: readonly SlashCommand[] = [
     freeText: true,
   },
   {
+    name: 'autocompact',
+    summary: 'Set when auto-compaction starts (50–95%; alone, 80%)',
+    freeText: true,
+  },
+  {
     name: 'title',
     summary: 'Rename this conversation (/title alone shows the name)',
     freeText: true,

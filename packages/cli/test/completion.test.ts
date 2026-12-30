@@ -46,6 +46,10 @@ describe('the command menu', () => {
     expect(suggest('m').map((command) => command.name)).toEqual(['mode', 'model', 'memory']);
     expect(suggest('MO')).toEqual(suggest('mo'));
     expect(suggest('zzz')).toEqual([]);
+    // /autocompact is its own command; it never matches /compact's name.
+    expect(suggest('a').map((command) => command.name)).toEqual(['autocompact']);
+    expect(suggest('auto').map((command) => command.name)).toEqual(['autocompact']);
+    expect(suggest('compact').map((command) => command.name)).toEqual(['compact']);
   });
 
   it('never draws more rows than the cap, and scrolls with the selection', () => {
