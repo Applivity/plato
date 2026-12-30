@@ -328,11 +328,11 @@ export function formatCount(value: number): string {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+/** The run's closing line: turns and tokens. Cost stays in the run record, never on the line. */
 export function summary(result: LoopResult): string {
-  const cost = result.costUsd > 0 ? ` · $${result.costUsd.toFixed(4)}` : '';
   return `${result.turns} ${result.turns === 1 ? 'turn' : 'turns'} · ${formatCount(
     result.inputTokens,
-  )} in · ${formatCount(result.outputTokens)} out${cost}`;
+  )} in · ${formatCount(result.outputTokens)} out`;
 }
 
 export function reasonText(reason: RunEndReason): string {

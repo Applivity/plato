@@ -13380,3 +13380,29 @@ name `clear`.
 - **Verification.** `tsc -b` clean; two new session cases (`/clear` starts a
   new conversation like `/new`; `/clear` is refused mid-run) and the menu
   filter case; CLI suite 42 files / 591 passed.
+
+**D49id — the terminal no longer shows prices (not yet released; CLI; Repairs; 2026-12-30).**
+
+The founder asked for all pricing information to leave the CLI's user-facing
+text. Two places showed a dollar amount:
+
+- The run's closing line (`summary()` in `host.ts`), shown after every run in
+  the terminal, the plain renderer and `plato -p`: it ended with
+  " · $0.0123" when the cost was above zero. It now reads
+  "2 turns · 1,234 in · 567 out".
+- The observers' closing line (`observerSummary()` in `team.ts`): it ended
+  with " · ≈$0.0003 watching". It now ends with the token count
+  ("observer 1 check · 0 interventions · 2 tok").
+
+Token counts and the rest of each line are unchanged. `costUsd` is still
+computed and kept in the run records, the JSON result (`costUsd`, and the
+`observer` block's `costUsd`), the observer totals and the session status;
+nothing displays it. The CLI README had no dollar text. The Solo description
+still says "lowest cost" (no amount; left to the Docs lane).
+
+- **Why.** Founder decision 2026-12-30: the CLI shows no pricing; cost stays
+  recorded, not displayed.
+- **Verification.** `tsc -b` clean; `host.test.ts` case asserts the closing
+  line with a non-zero cost carries tokens and no `$`; `team.test.ts` asserts
+  the observer line is exactly the token line while the metered `costUsd`
+  stays 0.0003; CLI suite 42 files / 592 passed.

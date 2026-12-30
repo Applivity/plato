@@ -770,7 +770,7 @@ export function observerTotals(handles: readonly ObserverHandle[]): ObserverTota
   };
 }
 
-/** The closing line: checks, interventions, tokens, and the health extras. */
+/** The closing line: checks, interventions, tokens, and the health extras. Cost stays in the totals and the run record, never on the line. */
 export function observerSummary(handles: readonly ObserverHandle[]): string | undefined {
   const totals = observerTotals(handles);
   if (totals === undefined) {
@@ -792,9 +792,6 @@ export function observerSummary(handles: readonly ObserverHandle[]): string | un
   const tokens = totals.inputTokens + totals.outputTokens;
   if (tokens > 0) {
     parts.push(`${tokens.toLocaleString('en-US')} tok`);
-  }
-  if (totals.costUsd > 0) {
-    parts.push(`≈$${totals.costUsd.toFixed(4)} watching`);
   }
   return parts.join(' · ');
 }

@@ -13,6 +13,7 @@ import {
   runsDir,
   runTask,
   shortTarget,
+  summary,
   toolLine,
   type OutputFormat,
   type RunSink,
@@ -220,6 +221,19 @@ describe('one-shot host', () => {
     expect(result.err).toContain('✓ reading a file');
     expect(result.err).toContain('✓ running a command');
     expect(result.err).toContain('4 turns');
+  });
+
+  it('closes the run with turns and tokens only, never a price', () => {
+    const result = {
+      turns: 2,
+      inputTokens: 1234,
+      outputTokens: 567,
+      costUsd: 0.0123,
+    } as unknown as Parameters<typeof summary>[0];
+    const line = summary(result);
+    expect(line).toBe('2 turns · 1,234 in · 567 out');
+    expect(line).not.toContain('$');
+    expect(line.endsWith(' out')).toBe(true);
   });
 
   it('writes a transcript in the extension schema, without file content', async () => {

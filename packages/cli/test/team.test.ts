@@ -1173,7 +1173,10 @@ describe('philosopher context (D49hd)', () => {
     );
     await handles[0]!.agent.observe('t', []);
     expect(handles[0]!.agent.costUsd).toBeCloseTo(0.0003, 9);
-    expect(observerSummary(handles)).toContain('≈$0.0003 watching');
+    // The price is metered into the totals and the record, never shown.
+    const line = observerSummary(handles) ?? '';
+    expect(line).toBe('observer 1 check · 0 interventions · 2 tok');
+    expect(line).not.toContain('$');
   });
 });
 
