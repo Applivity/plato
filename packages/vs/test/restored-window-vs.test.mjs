@@ -62,6 +62,21 @@ try {
     'the frame is bound to the new root and remembered in its mapping',
   );
 
+  const restore = pkg.slice(
+    pkg.indexOf('private WindowSlot RestoreWindowSlot(int id)'),
+    pkg.indexOf('internal WindowSlot ClaimWindowSlot()'),
+  );
+  assert.ok(
+    !pkg.includes('WorkspaceStateHasChat') &&
+      restore.includes('skipAutoOpen: false)') &&
+      !restore.slice(restore.indexOf('if (record != null)')).includes('skipAutoOpen: true'),
+    'a restored pane with a known root opens its chat (saved conversation or a live page), never blank',
+  );
+  assert.ok(
+    pkg.includes('skipAutoOpen: string.IsNullOrEmpty(root));'),
+    'a pane constructed without a pending slot opens too when a root is known',
+  );
+
   const window = readFileSync(join(SRC, 'PlatoToolWindow.cs'), 'utf8');
   assert.ok(
     window.includes('rootPending: Slot.Root == null && Slot.InstanceId >= 0') &&

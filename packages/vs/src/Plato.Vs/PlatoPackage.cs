@@ -235,7 +235,9 @@ namespace Plato.Vs
             var root = Solutions?.GetRoot();
             if (string.IsNullOrEmpty(root))
             {
-                // No solution or folder: behave as before, and open no blank chat.
+                // No solution or folder yet: the mapping cannot be read. Keep a
+                // provisional identity and wait; RecoverRestoredWindow opens
+                // the pane when the root arrives (D49jw).
                 return new WindowSlot(id, NewStateId(), ++_windowNumber, null, skipAutoOpen: true);
             }
 
@@ -248,6 +250,9 @@ namespace Plato.Vs
                 }
             }
 
+            // D49jw: a restored pane with a known root always opens its chat:
+            // the saved conversation when its state has one, a live page
+            // otherwise. It no longer sits blank waiting for an explicit open.
             if (record != null)
             {
                 return new WindowSlot(
@@ -255,7 +260,7 @@ namespace Plato.Vs
                     record.StateId,
                     record.Number,
                     root,
-                    skipAutoOpen: !WorkspaceStateHasChat(root!, record.StateId));
+                    skipAutoOpen: false);
             }
 
             var slot = new WindowSlot(
@@ -263,7 +268,7 @@ namespace Plato.Vs
                 NewStateId(),
                 NextNumber(root),
                 root,
-                skipAutoOpen: true);
+                skipAutoOpen: false);
             RememberWindow(slot);
             return slot;
         }
@@ -301,7 +306,7 @@ namespace Plato.Vs
                 NewStateId(),
                 ++_windowNumber,
                 string.IsNullOrEmpty(root) ? null : root,
-                skipAutoOpen: true);
+                skipAutoOpen: string.IsNullOrEmpty(root));
         }
 
         private WindowSlot AllocateSlot(int instanceId)
@@ -625,41 +630,6 @@ namespace Plato.Vs
                     }
                 }
             }
-        }
-
-        private static bool WorkspaceStateHasChat(string root, string stateId)
-        {
-            try
-            {
-                var path = PlatoPaths.WorkspaceStateFile(root, stateId);
-                if (!File.Exists(path))
-                {
-                    return false;
-                }
-
-                var state = JObject.Parse(File.ReadAllText(path));
-                if (state["plato.chat.tabIndex"] is JArray index && index.Count > 0)
-                {
-                    return true;
-                }
-
-                foreach (var property in state.Properties())
-                {
-                    if (property.Name.StartsWith("plato.chat.", StringComparison.Ordinal)
-                        && property.Name.EndsWith(".log", StringComparison.Ordinal)
-                        && property.Value is JArray log
-                        && log.Count > 0)
-                    {
-                        return true;
-                    }
-                }
-            }
-            catch (Exception)
-            {
-                // An unreadable state file has no conversation to restore.
-            }
-
-            return false;
         }
 
         private static string NewStateId() =>

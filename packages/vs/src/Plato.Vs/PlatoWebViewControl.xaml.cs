@@ -194,7 +194,7 @@ namespace Plato.Vs
                     // no root yet; the package opens it when the root arrives.
                     _sidecar.LogNote(_rootPending
                         ? "restored pane is waiting for its solution root"
-                        : "restored pane has no saved conversation; waiting for an explicit open");
+                        : "restored pane is waiting for an explicit open");
                 }
                 else
                 {
