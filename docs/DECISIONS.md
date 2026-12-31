@@ -14855,6 +14855,12 @@ Founder UI feedback on the working-notes block (D49je):
 - **Verification.** VS Code suite 78/78, render 47/47; the Visual Studio
   bundle carries the same page (D49jw/D49kc real window).
 
+- **Dated addition (2026-12-31).** D49ki (`7317b8b`) changes the look after
+  the founder's review of a real run: no background tint and no italics, no
+  line count; the header reads "Thought" / "Thoughts" plus the summed
+  thinking time (for example "Thought · 1.2s"), and work rows carry `ms` from
+  the turn start so replay keeps the time.
+
 **D49jx — remove the secrets allow list (`plato.secrets.allow`) from core (not yet released; Core; Repairs; 2026-12-31).**
 
 Founder decision (2026-12-31): the secrets allow list is removed from the
@@ -15092,3 +15098,64 @@ it after `run-started` so the run record keeps it.
 - **Commits.** 7288df8.
 - **Verification.** VS Code suite 80/80 files pass; `packages/vs` shared
   bundle builds clean.
+
+**D49kg — Visual Studio tests follow the quiet notices (record only, not in chat) (not yet released; Visual Studio; Repairs; 2026-12-31).**
+
+D49ke/D49kd: the protected-files notice and the diagnostics "not checked
+in …" / "none new in …" lines are quiet — the run record keeps them with
+`quiet: true`, nothing is posted to the chat; "N new errors in …" stays
+visible.
+
+- **m4b.** The "not checked in diag-probe.txt" notice is absent from the
+  posts and present in the transcript with `quiet: true`; the Python summary
+  is one quiet record event, no quiet diagnostics line is posted, and the
+  "1 new error in probe.broken.ts" notice is posted and recorded not quiet.
+- **outside-settings-vs.** The protected-files notice is absent from the chat
+  and appears in the run record with `quiet: true` on the first run and again
+  after a new chat.
+- **Files.** `packages/vs/test/m4b.test.mjs`,
+  `packages/vs/test/outside-settings-vs.test.mjs`.
+- **Commits.** 9ced2a7.
+- **Verification.** macOS host suite: 37/37 files, `SUITE_EXIT 0`, ok=37 bad=0;
+  Windows 10.0.10.10 host suite: `OK_COUNT 37`, `ALL_OK`. Shared bundle
+  `537e70ad50161ff8f28089804a4739d95e9b5d75d326b0f5bdc549f659076a10`
+  (2,202,406 B). VSIX `Plato.Vs.0.5.53-quiet-notices.vsix`, 34,180,474 B,
+  sha256 `f08f9c1e683e378fb4a72fde4515a31e60eeaeba4a7b318bf055da9cf9278f88`.
+  Evidence `plato-artifacts/vs-ui-20261231-d49kg/` (source `9ced2a7`).
+
+**D49ki — Thoughts loses the tint and the italics; the header reads Thought(s) and the thinking time (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+
+Founder review of a real run (2026-12-31):
+
+- **Style.** `.work-block` has no background tint (the `color-mix` background
+  is gone); it keeps the 2px accent left rule. `.msg.work-summary` is no
+  longer italic (muted proportional 11.5px). The line count is gone from the
+  header. The three-dot glyph stays.
+- **Header.** "Thought" when the block holds one line, "Thoughts" for more,
+  then the summed thinking time like a tool row's own time, from the existing
+  `spent()` formatter: "Thought · 1.0s", "Thoughts · 3.4s", "Thought · 500ms".
+  Titles stay Show thoughts / Hide thoughts.
+- **Time.** `extension.ts` marks the moment each turn starts (run start
+  covers the first turn; the `turn-started` bus handler moves it per turn)
+  and, when a working note is committed (`onText` with `working === true`),
+  stores `ms = Date.now() - turnStartedAt` on the row
+  (`{k:'msg', cls:'work', ..., ms}`) and sends it in the `work` message. The
+  row keeps `ms` through `pageLog`, so reload/History replays the same times.
+  The webview block shows the sum of its notes' `ms`, only when every note
+  has a number (the tool chain's all-or-nothing rule); an untimed note or an
+  old stored row shows no time.
+- **Tests.** `work-notes.test.mjs` (50 checks) asserts Thought/Thoughts +
+  time text, the summed time rule, no tint and no italics in the stylesheet,
+  no line count, the live work message and stored row carry the same `ms`
+  (>= 250 ms for a 300 ms stub turn), and resume replays the same `ms`.
+  Render suite `worknotes.mjs` covers replay times ("Thoughts · 1.2s" for two
+  600 ms notes, "Thought · 1.2s" for one 1200 ms note), untimed/old rows,
+  live sum updates ("Thought · 1.0s" then "Thoughts · 3.4s"; "Thought ·
+  500ms"), the untimed-note rule, the tint-free non-italic style against the
+  tool chain's monospace line, and the unchanged done line.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`;
+  `packages/vscode/test/work-notes.test.mjs`;
+  `scripts/render/worknotes.mjs`.
+- **Commits.** 7317b8b.
+- **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
+  `packages/vs` bundle builds clean.
