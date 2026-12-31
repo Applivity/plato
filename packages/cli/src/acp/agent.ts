@@ -58,7 +58,12 @@ import {
   type CanonicalMessage,
   type LoopResult,
 } from '@applivity/plato-core';
-import { loadConfig, type MemoryMode, type PlatoConfig } from '../config.js';
+import {
+  EFFECTIVE_MEMORY_MODE,
+  loadConfig,
+  type MemoryMode,
+  type PlatoConfig,
+} from '../config.js';
 import {
   overheadFor,
   requestHistory,
@@ -131,7 +136,7 @@ interface Session {
   pendingCompaction?: PendingCompaction;
   /** The log index of the run's opening task row, for boundary mapping. */
   openingRow?: number;
-  /** Configured Plato Memory mode for this ACP session. */
+  /** D49kp: always 'full' (EFFECTIVE_MEMORY_MODE); the config is ignored. */
   memoryMode: MemoryMode;
   /** Full results mode: exact canonical history replayed next prompt. */
   rawMessages?: CanonicalMessage[];
@@ -246,7 +251,8 @@ export class AcpAgent {
       id: randomUUID(),
       cwd,
       log: [],
-      memoryMode: config.memoryMode === 'full' ? 'full' : 'short',
+      // D49kp: Full results is the only mode a chat runs; the config is ignored.
+      memoryMode: EFFECTIVE_MEMORY_MODE,
       controller: null,
       cancelPermission: null,
       alwaysAllow: new Set(),

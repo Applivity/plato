@@ -115,6 +115,7 @@ import {
   parseAutocompact,
 } from './autocompact.js';
 import {
+  EFFECTIVE_MEMORY_MODE,
   loadConfig,
   saveConfig,
   type ConnectionConfig,
@@ -122,15 +123,7 @@ import {
   type PlatoConfig,
   type Team,
 } from './config.js';
-import {
-  MEMORY_CONFIRM_BODY,
-  MEMORY_CONFIRM_OPTIONS,
-  MEMORY_INVALID,
-  MEMORY_PENDING,
-  isMemoryOverflowNotice,
-  memoryLabel,
-  memorySwitchNotice,
-} from './memory.js';
+import { isMemoryOverflowNotice } from './memory.js';
 import { HostError } from './errors.js';
 import { connectionNeedsKey, resolveKey } from './keys.js';
 import { applyUndo, planUndo } from '@applivity/plato-core';
@@ -293,10 +286,6 @@ export interface SessionStatus {
   model: string;
   mode: Mode;
   team: Team;
-  /** Plato Memory for this chat, shown on the status line. */
-  memoryMode: MemoryMode;
-  /** A queued switch waits for the current reply to finish. */
-  memoryAppliesAfterReply?: boolean;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -489,14 +478,6 @@ export interface SkillsCard {
   selected: number;
 }
 
-/** `/memory short` when saved full results would be deleted. */
-export interface MemoryCard {
-  kind: 'memory';
-  body: string;
-  options: string[];
-  selected: number;
-}
-
 export type Card =
   | ApprovalCard
   | QuestionCard
@@ -510,8 +491,7 @@ export type Card =
   | OutsideCard
   | ModelCard
   | ResumeCard
-  | SkillsCard
-  | MemoryCard;
+  | SkillsCard;
 
 /** The model picker: each choice is a `connection:model`, plus one way in. */
 export interface ModelCard {
@@ -584,7 +564,6 @@ const RUN_SAFE_COMMANDS = new Set([
   '/sessions',
   '/compact',
   '/autocompact',
-  '/memory',
 ]);
 export const SESSION_HELP = [
   'Commands',
@@ -821,14 +800,10 @@ export class Session {
   private runContextTokens: number | undefined;
   /** One overflow warning per run, whichever layer names it first. */
   private overflowNoticedThisRun = false;
-  /** A switch queued while a run is live, applied after the reply. */
-  private pendingMemoryMode: MemoryMode | undefined;
-  /** True once this conversation has a file in the session store. */
-  private hasSaved = false;
 
   mode: Mode;
   model: string;
-  /** Plato Memory for THIS chat: short notes or full results. */
+  /** D49kp: the memory mode for THIS chat — always 'full'; short is dormant. */
   memoryMode: MemoryMode;
   /**
    * The conversation as ROWS: messages, tool digests, and the summary a fold
@@ -918,16 +893,11 @@ export class Session {
     this.mode = options.mode ?? stored?.mode ?? options.config.mode;
     this.model = options.model ?? stored?.model ?? options.config.model;
     const team = stored?.team ?? options.config.team;
-    this.memoryMode =
-      stored !== undefined
-        ? stored.memoryMode === 'full'
-          ? 'full'
-          : 'short'
-        : options.config.memoryMode === 'full'
-          ? 'full'
-          : 'short';
-    this.rawMessages = this.memoryMode === 'full' ? stored?.rawMessages : undefined;
-    this.hasSaved = stored !== undefined;
+    // D49kp: Full results is the only mode a CLI chat runs; a mode saved in
+    // the session or the config is ignored. A chat saved under Short notes has
+    // no raw history, so its rows become the canonical prefix on the next run.
+    this.memoryMode = EFFECTIVE_MEMORY_MODE;
+    this.rawMessages = stored?.rawMessages;
     this.config = {
       ...options.config,
       mode: this.mode,
@@ -953,7 +923,6 @@ export class Session {
       status: {
         model: this.model,
         mode: this.mode,
-        memoryMode: this.memoryMode,
         team,
         inputTokens: 0,
         outputTokens: 0,
@@ -1599,10 +1568,6 @@ export class Session {
       );
     return {
       ...this.state.status,
-      memoryMode: this.memoryMode,
-      ...(this.pendingMemoryMode === undefined
-        ? { memoryAppliesAfterReply: false }
-        : { memoryAppliesAfterReply: true }),
       contextTokens: tokens,
       ...(due ? { contextDue: true } : { contextDue: false }),
     };
@@ -2137,16 +2102,10 @@ export class Session {
       this.overheadTokens = result.overheadTokens;
       this.runContextTokens = undefined;
       if (this.memoryMode === 'full') {
-        // Kept in memory for this reply; a pending Full -> Short switch clears
-        // it in applyPendingMemoryState BEFORE the single run-end save.
         this.rawMessages = nextRawHistory(result.summary, result.conversation);
       }
       // One summary row at the mapped boundary, before the final answer row.
-      // Applied before the switch so raw-fold removal cannot shift its index.
       this.applyRunCompaction();
-      // A queued switch applies before the run-end save, so the first post-run
-      // file already has the new mode and never writes raw results for Short.
-      const pendingSwitch = this.applyPendingMemoryState();
       // `/continue` reads this after the run: a stopped run is over, and saying
       // so is kinder than claiming a pause that no longer exists.
       this.lastRunStopped = result.reason === 'cancelled';
@@ -2180,30 +2139,15 @@ export class Session {
         }
       }
       this.append('notice', summary(result));
-      if (this.save()) {
-        if (pendingSwitch.notice !== null) {
-          this.append('notice', pendingSwitch.notice);
-        }
-      } else {
-        // The file still has the old mode; do not claim a switch happened.
-        pendingSwitch.rollback();
-      }
+      this.save();
     } catch (error) {
       this.runContextTokens = undefined;
       // A failed run that compacted before it failed still keeps its summary.
       this.applyRunCompaction();
       const message = error instanceof HostError ? error.message : (error as Error).message;
       this.append('error', message);
-      const hasPendingSwitch = this.pendingMemoryMode !== undefined;
-      if (this.compactedThisRun || hasPendingSwitch) {
-        const pendingSwitch = this.applyPendingMemoryState();
-        if (this.save()) {
-          if (pendingSwitch.notice !== null) {
-            this.append('notice', pendingSwitch.notice);
-          }
-        } else {
-          pendingSwitch.rollback();
-        }
+      if (this.compactedThisRun) {
+        this.save();
       }
     } finally {
       this.controller = null;
@@ -2529,7 +2473,6 @@ export class Session {
           ? {}
           : { overheadTokens: this.overheadTokens }),
       });
-      this.hasSaved = true;
       return true;
     } catch (error) {
       this.append('error', `Could not save the session: ${(error as Error).message}`);
@@ -2853,14 +2796,15 @@ export class Session {
     const knownApprox = sameModel ? this.state.status.contextWindowApprox : false;
 
     this.log = stored.log ?? chatRowsFromHistory(stored.history);
-    this.memoryMode = stored.memoryMode === 'full' ? 'full' : 'short';
-    this.rawMessages = this.memoryMode === 'full' ? stored.rawMessages : undefined;
+    // D49kp: every loaded chat runs Full results — on its saved raw history,
+    // or on its rows as the canonical prefix when it was saved under Short
+    // notes.
+    this.memoryMode = EFFECTIVE_MEMORY_MODE;
+    this.rawMessages = stored.rawMessages;
     if (this.memoryMode !== 'full' || this.rawMessages === undefined) {
       this.log = withoutRawFoldSummaries(this.log);
     }
     this.overheadTokens = stored.overheadTokens;
-    this.pendingMemoryMode = undefined;
-    this.hasSaved = true;
     this.runCompaction = undefined;
     this.compactedThisRun = false;
     this.runOpeningRow = undefined;
@@ -2923,7 +2867,6 @@ export class Session {
       status: {
         model,
         mode: stored.mode,
-        memoryMode: this.memoryMode,
         team: stored.team,
         inputTokens: 0,
         outputTokens: 0,
@@ -3027,10 +2970,6 @@ export class Session {
         this.append('notice', `Title: ${title}.`);
         return 'handled';
       }
-      case '/memory': {
-        await this.handleMemoryCommand(argument);
-        return 'handled';
-      }
       case '/team': {
         if (argument !== 'solo' && argument !== 'duo' && argument !== 'academy') {
           this.append('error', 'Usage: /team solo|duo|academy');
@@ -3089,10 +3028,7 @@ export class Session {
         this.log = [];
         this.rawMessages = undefined;
         this.runContextTokens = undefined;
-        this.pendingMemoryMode = undefined;
-        this.memoryMode =
-          this.config.memoryMode === 'full' ? 'full' : 'short';
-        this.hasSaved = false;
+        this.memoryMode = EFFECTIVE_MEMORY_MODE;
         this.update({ status: this.statusFor() });
         this.idleFold.cancel();
         // A new conversation asks about outside paths again.
@@ -3195,182 +3131,6 @@ export class Session {
         return 'handled';
       }
     }
-  }
-
-  private hasEarlierMessages(): boolean {
-    return this.log.some((row) => row.k === 'msg') || this.history.length > 0;
-  }
-
-  private async handleMemoryCommand(argument: string): Promise<void> {
-    if (argument.length === 0) {
-      this.append('notice', memoryLabel(this.memoryMode));
-      return;
-    }
-    if (argument !== 'short' && argument !== 'full') {
-      this.append('error', MEMORY_INVALID);
-      return;
-    }
-    const target = argument as MemoryMode;
-    if (
-      target === this.memoryMode &&
-      this.pendingMemoryMode === undefined
-    ) {
-      this.append('notice', memoryLabel(this.memoryMode));
-      return;
-    }
-    if (this.state.running || this.controller !== null) {
-      if (target === this.memoryMode) {
-        this.pendingMemoryMode = undefined;
-        this.update({ status: this.statusFor() });
-        this.append('notice', memoryLabel(this.memoryMode));
-        return;
-      }
-      if (target === 'short' && this.hasSavedRaw()) {
-        const confirmed = await this.confirmMemorySwitch();
-        if (!confirmed) return;
-        if (this.state.running || this.controller !== null) {
-          this.pendingMemoryMode = 'short';
-          this.update({ status: this.statusFor() });
-          this.append('notice', MEMORY_PENDING);
-          return;
-        }
-        await this.applyMemorySwitch('short', false);
-        return;
-      }
-      this.pendingMemoryMode = target;
-      this.update({ status: this.statusFor() });
-      this.append('notice', MEMORY_PENDING);
-      return;
-    }
-    await this.applyMemorySwitch(target);
-  }
-
-  private hasSavedRaw(): boolean {
-    return this.rawMessages !== undefined && this.rawMessages.length > 0;
-  }
-
-  private confirmMemorySwitch(): Promise<boolean> {
-    return this.present<number>({
-      kind: 'memory',
-      body: MEMORY_CONFIRM_BODY,
-      options: [...MEMORY_CONFIRM_OPTIONS],
-      selected: 0,
-    }).then((choice) => choice === 1);
-  }
-
-  /**
-   * Switch THIS chat's Plato Memory mode. Settings are not touched: the
-   * default seeds new chats only. A switch to short notes deletes the chat's
-   * saved full results, in memory and in the session file, after a yes when
-   * any exist.
-   */
-  private async applyMemorySwitch(
-    target: MemoryMode,
-    confirm = true,
-  ): Promise<void> {
-    if (target === this.memoryMode) {
-      this.pendingMemoryMode = undefined;
-      this.update({ status: this.statusFor() });
-      this.append('notice', memoryLabel(this.memoryMode));
-      return;
-    }
-    const previousMode = this.memoryMode;
-    const previousRaw = this.rawMessages;
-    const previousLog = this.log;
-    if (target === 'short') {
-      const hadRaw = this.hasSavedRaw();
-      if (confirm && hadRaw) {
-        if (!(await this.confirmMemorySwitch())) {
-          this.pendingMemoryMode = undefined;
-          this.update({ status: this.statusFor() });
-          return;
-        }
-      }
-      const newChat = !this.hasEarlierMessages();
-      this.memoryMode = 'short';
-      this.rawMessages = undefined;
-      this.log = withoutRawFoldSummaries(this.log);
-      this.pendingMemoryMode = undefined;
-      this.update({ status: this.statusFor() });
-      if (!this.saveIfStarted()) {
-        // The file still holds the saved results: roll the switch back and
-        // let save()'s error stand instead of claiming deletion.
-        this.memoryMode = previousMode;
-        this.rawMessages = previousRaw;
-        this.log = previousLog;
-        this.update({ status: this.statusFor() });
-        return;
-      }
-      this.append('notice', memorySwitchNotice('short', { deleted: hadRaw, newChat }));
-      return;
-    }
-    const earlierMessages = this.hasEarlierMessages();
-    this.memoryMode = 'full';
-    this.rawMessages = undefined;
-    this.pendingMemoryMode = undefined;
-    this.update({ status: this.statusFor() });
-    if (!this.saveIfStarted()) {
-      this.memoryMode = previousMode;
-      this.rawMessages = previousRaw;
-      this.update({ status: this.statusFor() });
-      return;
-    }
-    this.append('notice', memorySwitchNotice('full', { earlierMessages }));
-  }
-
-  /**
-   * Apply a switch queued while a run was live, in memory and before the
-   * run-end save. Returns the notice to show once that save succeeds and a
-   * rollback for a failed save, so the first post-run file is already the new
-   * mode (Short notes carries no raw results).
-   */
-  private applyPendingMemoryState(): { notice: string | null; rollback: () => void } {
-    const target = this.pendingMemoryMode;
-    const previousMode = this.memoryMode;
-    const previousRaw = this.rawMessages;
-    const previousLog = this.log;
-    const restore = (): void => {
-      this.memoryMode = previousMode;
-      this.rawMessages = previousRaw;
-      this.log = previousLog;
-      this.update({ status: this.statusFor() });
-    };
-    if (target === undefined) {
-      return { notice: null, rollback: () => {} };
-    }
-    this.pendingMemoryMode = undefined;
-    if (target === this.memoryMode) {
-      this.update({ status: this.statusFor() });
-      return { notice: null, rollback: restore };
-    }
-    if (target === 'short') {
-      const hadRaw = this.hasSavedRaw();
-      const newChat = !this.hasEarlierMessages();
-      this.memoryMode = 'short';
-      this.rawMessages = undefined;
-      this.log = withoutRawFoldSummaries(this.log);
-      this.update({ status: this.statusFor() });
-      return {
-        notice: memorySwitchNotice('short', { deleted: hadRaw, newChat }),
-        rollback: restore,
-      };
-    }
-    const earlierMessages = this.hasEarlierMessages();
-    this.memoryMode = 'full';
-    this.rawMessages = undefined;
-    this.update({ status: this.statusFor() });
-    return {
-      notice: memorySwitchNotice('full', { earlierMessages }),
-      rollback: restore,
-    };
-  }
-
-  /** An unstarted empty chat stays unsaved until its first run. */
-  private saveIfStarted(): boolean {
-    if (this.hasSaved || this.log.length > 0) {
-      return this.save();
-    }
-    return true;
   }
 
   private sink(): RunSink {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,7 +9,7 @@ import { REPLAY_IMAGE_LIMIT, replayAttachments } from '../src/attachments.js';
 import type { ChatRow, StoredAttachment } from '../src/compaction.js';
 import type { PlatoConfig } from '../src/config.js';
 import { Session } from '../src/session.js';
-import { latestSession, sessionsDir } from '../src/sessions.js';
+import { latestSession } from '../src/sessions.js';
 
 const dirs: string[] = [];
 
@@ -331,8 +331,14 @@ describe('attachments across turns in a session', () => {
     expect(storedRow?.kind === 'image' ? storedRow.storedName : undefined).toMatch(
       /^[0-9a-f]{64}\.png$/,
     );
-    const file = readFileSync(join(sessionsDir(root, env), `${saved?.id}.json`), 'utf8');
-    expect(file).not.toContain(PNG.toString('base64').slice(0, 24));
+    // The row log keeps the stored copy's name and the source's digest, never
+    // the bytes; Full results keeps the exact canonical messages, image
+    // included, in the session's raw history (D49kp).
+    expect(JSON.stringify(saved?.log)).not.toContain(PNG.toString('base64').slice(0, 24));
+    const rawImages = (saved?.rawMessages ?? []).flatMap((message) =>
+      message.content.filter((block) => block.type === 'image'),
+    );
+    expect(rawImages).toHaveLength(1);
 
     const imagesIn = (request: TurnRequest): number =>
       request.messages.reduce(
@@ -420,8 +426,14 @@ describe('attachments across turns in a session', () => {
     const saved = latestSession(root, env);
     const turn = saved?.log?.find((row) => row.k === 'msg' && row.cls === 'you');
     expect(turn?.attachments).toEqual([pdfAttachment(path)]);
-    const file = readFileSync(join(sessionsDir(root, env), `${saved?.id}.json`), 'utf8');
-    expect(file).not.toContain(PDF.toString('base64').slice(0, 16));
+    // The row log never carries the bytes; Full results keeps the exact
+    // canonical messages, document included, in the session's raw history
+    // (D49kp).
+    expect(JSON.stringify(saved?.log)).not.toContain(PDF.toString('base64').slice(0, 16));
+    const rawDocuments = (saved?.rawMessages ?? []).flatMap((message) =>
+      message.content.filter((block) => block.type === 'document'),
+    );
+    expect(rawDocuments.map((block) => block.name)).toEqual(['spec.pdf']);
   });
 
   it('shows core\'s plain sentence when the model cannot read PDFs', async () => {

@@ -421,7 +421,10 @@ describe('tool receipts through session save and transcript (2026-12-19)', () =>
     const filePath = join(sessionsDir(root, env), `${saved!.id}.json`);
     const raw = readFileSync(filePath, 'utf8');
     expect(raw).toContain('HEAD-');
-    expect(raw).not.toContain('MIDDLE_RAW_MARKER');
+    // The row log keeps the bounded excerpt; Full results keeps the exact
+    // tool result in the session's raw history (D49kp).
+    expect(JSON.stringify(saved?.log)).not.toContain('MIDDLE_RAW_MARKER');
+    expect(JSON.stringify(saved?.rawMessages)).toContain('MIDDLE_RAW_MARKER');
     expect(raw).not.toContain('"args"');
     expect(raw).not.toContain('"output"');
     expect(statSync(filePath).mode & 0o777).toBe(0o600);

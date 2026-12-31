@@ -43,7 +43,7 @@ describe('the command menu', () => {
       COMMANDS.map((command) => command.name),
     );
     expect(suggest('he').map((command) => command.name)).toEqual(['help']);
-    expect(suggest('m').map((command) => command.name)).toEqual(['mode', 'model', 'memory']);
+    expect(suggest('m').map((command) => command.name)).toEqual(['mode', 'model']);
     expect(suggest('MO')).toEqual(suggest('mo'));
     expect(suggest('zzz')).toEqual([]);
     // /autocompact is its own command; it never matches /compact's name.

@@ -1483,7 +1483,7 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
     expect(checks[1]?.['digest']).toBe(seen[1]);
   });
 
-  it('keeps tool receipts and excerpts in a one-shot continuation', async () => {
+  it('keeps tool receipts and excerpts in the log and replays raw history in a one-shot continuation (D49kp)', async () => {
     const root = tempDir('plato-cli-host-continue-root-');
     const env = environment();
     const body =
@@ -1523,13 +1523,9 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
       toolRow?.excerpt,
     );
 
-    // The continuation plans from the saved log, as `plato -p -c` does.
+    // D49kp: the continuation replays the saved raw history, as `plato -p -c`
+    // does, while the row log keeps only the bounded receipt for display.
     const requests: TurnRequest[] = [];
-    const planned = requestHistory(
-      saved!.log!,
-      128_000,
-      config().compactionThreshold,
-    );
     const second = capture();
     const code2 = await runTask({
       root,
@@ -1541,15 +1537,15 @@ describe('philosopher context in the CLI host (D49hd/D49he)', () => {
       io: second.io,
       provider: scripted([{ text: 'Second.' }], (request) => requests.push(request)),
       fetchImpl: offline,
-      history: planned.turns,
       session: saved!,
     });
     expect(code2).toBe(0);
     const sent = JSON.stringify(requests.at(-1));
-    expect(sent).toContain('read_file sample.txt');
+    expect(sent).toContain('read_file');
+    expect(sent).toContain('sample.txt');
     expect(sent).toContain('HEAD-');
     expect(sent).toContain('-TAIL');
-    expect(sent).not.toContain('MIDDLE_RAW_MARKER');
+    expect(sent).toContain('MIDDLE_RAW_MARKER');
     const reloaded = loadSession(root, env, session.id);
     expect(reloaded?.log?.filter((row) => row.k === 'tool')).toHaveLength(1);
     expect(reloaded?.log?.map((row) => row.k)).toEqual([

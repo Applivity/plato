@@ -410,7 +410,7 @@ describe('ACP v1 framing and handshake (W1)', () => {
     expect(client.errors).toBe('');
   });
 
-  it('carries receipts and excerpts into the next prompt, and its in-run summary after that', async () => {
+  it('replays raw history into the next prompt, and its in-run summary after that (D49kp)', async () => {
     const root = workspace();
     writeFileSync(
       join(root, 'note.txt'),
@@ -509,11 +509,13 @@ describe('ACP v1 framing and handshake (W1)', () => {
     expect((second['result'] as Record<string, unknown>)['stopReason']).toBe('end_turn');
     expect((third['result'] as Record<string, unknown>)['stopReason']).toBe('end_turn');
     expect(requests.length).toBeGreaterThanOrEqual(5);
+    // D49kp: Full results replays the exact raw history into the next prompt.
     const receiptRequest = JSON.stringify(requests[2]);
-    expect(receiptRequest).toContain('read_file note.txt');
+    expect(receiptRequest).toContain('read_file');
+    expect(receiptRequest).toContain('note.txt');
     expect(receiptRequest).toContain('ACP_EXCERPT_HEAD');
     expect(receiptRequest).toContain('ACP_EXCERPT_TAIL');
-    expect(receiptRequest).not.toContain('ACP_MIDDLE_RAW');
+    expect(receiptRequest).toContain('ACP_MIDDLE_RAW');
     const summaryRequest = JSON.stringify(requests.at(-1));
     expect(summaryRequest).toContain('ACP_SUMMARY_SENTINEL');
   });

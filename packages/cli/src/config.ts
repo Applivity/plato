@@ -35,9 +35,9 @@ export interface PlatoConfig {
   mode: Mode;
   reasoning: Reasoning;
   /**
-   * Plato Memory default for NEW chats only. A saved chat keeps its own mode.
-   * Optional so a config built by an older caller (or a test) reads as short;
-   * `loadConfig` always fills it.
+   * Dormant since D49kp: Full results is the only mode a CLI chat runs, so
+   * `loadConfig` always fills this with 'full' and a 'short' in the file is
+   * ignored. Optional so a config built by an older caller still fits.
    */
   memoryMode?: MemoryMode;
   compactionThreshold: number;
@@ -69,13 +69,21 @@ export const DEFAULT_CONFIG: PlatoConfig = {
   team: 'solo',
   mode: 'edit',
   reasoning: 'off',
-  memoryMode: 'short',
+  memoryMode: 'full',
   compactionThreshold: 0.8,
   respectGitignore: false,
   compactionIdle: false,
   readOutsideProject: false,
   writeOutsideProject: false,
 };
+
+/**
+ * D49kp (founder 2026-12-31): Full results is the only mode a CLI chat runs.
+ * Short notes is hidden from users; the short-mode engine stays in place,
+ * dormant, for later reconsideration. A mode saved in a config file or a
+ * session file is ignored.
+ */
+export const EFFECTIVE_MEMORY_MODE: MemoryMode = 'full';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -200,13 +208,10 @@ export function validateConfig(value: unknown, where = 'config'): PlatoConfig {
     DEFAULT_CONFIG.reasoning,
     where,
   );
-  const memoryMode = enumAt(
-    raw,
-    'memoryMode',
-    ['short', 'full'] as const,
-    'short',
-    where,
-  );
+  // D49kp: Short notes is hidden; the effective mode is always full. The
+  // stored value is still checked so a wrong word stays loud, then ignored.
+  void enumAt(raw, 'memoryMode', ['short', 'full'] as const, EFFECTIVE_MEMORY_MODE, where);
+  const memoryMode: MemoryMode = EFFECTIVE_MEMORY_MODE;
 
   const threshold = raw['compactionThreshold'] ?? DEFAULT_CONFIG.compactionThreshold;
   if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.5 || threshold > 0.95) {

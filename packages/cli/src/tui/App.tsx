@@ -1119,10 +1119,6 @@ function StatusLine({
       mode: status.mode,
       model: status.model,
       team: status.team,
-      memoryMode: status.memoryMode,
-      ...(status.memoryAppliesAfterReply === true
-        ? { memoryAppliesAfterReply: true }
-        : {}),
       usedTokens: status.contextTokens,
       ...(status.contextWindow === undefined
         ? {}
@@ -1586,8 +1582,7 @@ export function CardView({
             : card.kind === 'mode' ||
                 card.kind === 'invocation' ||
                 card.kind === 'grant' ||
-                card.kind === 'outside' ||
-                card.kind === 'memory'
+                card.kind === 'outside'
               ? 'magenta'
               : 'cyan'
       }
@@ -1652,15 +1647,6 @@ export function CardView({
             Show {card.protectedPath} with its secret values replaced by placeholders?
           </Text>
           <OptionList options={card.options} selected={card.selected} />
-        </>
-      ) : null}
-
-      {card.kind === 'memory' ? (
-        <>
-          <Text bold>Plato Memory</Text>
-          <Text>{card.body}</Text>
-          <OptionList options={card.options} selected={card.selected} />
-          <Text dimColor>↑↓ move · Enter picks · Esc cancels</Text>
         </>
       ) : null}
 

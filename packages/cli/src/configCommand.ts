@@ -31,9 +31,6 @@ Keys
   mode                  plan | edit | auto
   team                  solo | duo | academy
   reasoning             off | low | medium | high
-  memoryMode            short | full — Plato Memory default for new chats:
-                        short = Plato Memory: Short notes (default)
-                        full = Plato Memory: Full results
   compactionThreshold   0.5 to 0.95
   respectGitignore      true | false — skip what .gitignore excludes
   compactionIdle        true | false — summarise after an hour idle, off by default
@@ -58,12 +55,15 @@ type Key =
   | 'readOutsideProject'
   | 'writeOutsideProject';
 
+// D49kp (founder 2026-12-31): 'memoryMode' is dormant — Short notes is hidden
+// and Full results is the only mode a chat runs. The key stays out of the
+// help, the printout and get/set so it is not offered; the Key union and the
+// parser case below stay in place for later reconsideration.
 const KEYS: readonly Key[] = [
   'model',
   'mode',
   'team',
   'reasoning',
-  'memoryMode',
   'compactionThreshold',
   'respectGitignore',
   'compactionIdle',

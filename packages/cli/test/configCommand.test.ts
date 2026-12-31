@@ -53,7 +53,7 @@ describe('plato config', () => {
     expect(all.out()).toContain('compactionIdle: false');
     expect(all.out()).toContain('readOutsideProject: false');
     expect(all.out()).toContain('writeOutsideProject: false');
-    expect(all.out()).toContain('memoryMode: short');
+    expect(all.out()).not.toContain('memoryMode');
 
     const one = capture();
     expect(await runConfig(['get', 'mode'], { env, streams: one.streams })).toBe(0);
@@ -121,22 +121,22 @@ describe('plato config', () => {
     );
   });
 
-  it('sets the Plato Memory default for new chats and refuses another word', async () => {
+  it('hides memoryMode from the help, the printout, completion and get/set (D49kp)', async () => {
     const env = seeded();
-    const full = capture();
-    expect(await runConfig(['set', 'memoryMode', 'full'], { env, streams: full.streams })).toBe(0);
-    expect(loadConfig(env).memoryMode).toBe('full');
-    expect(full.out()).toContain('memoryMode: full');
-
-    const bad = capture();
-    expect(await runConfig(['set', 'memoryMode', 'long'], { env, streams: bad.streams })).toBe(2);
-    expect(bad.err()).toContain('memoryMode must be short or full');
-    expect(loadConfig(env).memoryMode).toBe('full');
-
     const help = capture();
     expect(await runConfig(['--help'], { env, streams: help.streams })).toBe(0);
-    expect(help.out()).toContain('Plato Memory: Short notes');
-    expect(help.out()).toContain('Plato Memory: Full results');
+    expect(help.out()).not.toContain('memoryMode');
+    expect(help.out()).not.toContain('Plato Memory');
+    expect(help.out()).not.toContain('Short notes');
+    expect(help.out()).not.toContain('Full results');
+
+    const get = capture();
+    expect(await runConfig(['get', 'memoryMode'], { env, streams: get.streams })).toBe(2);
+    expect(get.err()).toContain("unknown setting 'memoryMode'");
+
+    const set = capture();
+    expect(await runConfig(['set', 'memoryMode', 'short'], { env, streams: set.streams })).toBe(2);
+    expect(loadConfig(env).memoryMode).toBe('full');
   });
 
   it('refuses a value it cannot use, and changes nothing', async () => {    const env = seeded();

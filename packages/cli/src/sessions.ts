@@ -14,7 +14,7 @@ import {
   type ChatRow,
   type StoredAttachment,
 } from './compaction.js';
-import type { MemoryMode, Team } from './config.js';
+import { EFFECTIVE_MEMORY_MODE, type MemoryMode, type Team } from './config.js';
 import { platoHome, projectKey, type Env } from './paths.js';
 
 /**
@@ -39,8 +39,9 @@ export interface StoredSession {
   mode: Mode;
   team: Team;
   /**
-   * Plato Memory for THIS chat. Absent in older files, which read as short.
-   * Settings only seeds new chats; a saved chat keeps its own mode.
+   * D49kp: every chat runs Full results, so a loaded session always reads as
+   * 'full'. Older files may lack the field or say 'short'; the file's own
+   * value still decides whether saved raw results are trusted.
    */
   memoryMode?: MemoryMode;
   history: { role: 'user' | 'assistant'; text: string }[];
@@ -79,7 +80,7 @@ export function createSession(
   mode: Mode,
   team: Team,
   now = new Date(),
-  memoryMode: MemoryMode = 'short',
+  memoryMode: MemoryMode = EFFECTIVE_MEMORY_MODE,
 ): StoredSession {
   const at = now.toISOString();
   return {
@@ -279,18 +280,20 @@ function parseSession(text: string): StoredSession | null {  try {
         history.push({ role, text: textValue });
       }
     }
-    const memoryMode: MemoryMode = record['memoryMode'] === 'full' ? 'full' : 'short';
+    // D49kp: Full results is the only mode a chat runs, so a file that says
+    // 'short' (or has no mode) reads as full. The file's own value still
+    // decides whether saved raw results are trusted: results under a short
+    // label are stale and never read back.
+    const storedMode: MemoryMode = record['memoryMode'] === 'full' ? 'full' : 'short';
     const parsedLog = parseLog(record['log']);
-    // Raw results under short notes are stale, never exposed. Only full mode
-    // reads them back from disk.
     const rawMessages =
-      memoryMode === 'full' ? parseRawHistory(record['rawMessages']) : undefined;
+      storedMode === 'full' ? parseRawHistory(record['rawMessages']) : undefined;
     // Raw-fold summary rows are full-mode only and only meaningful beside raw
-    // history; short mode (or a chat with no usable raw) reads the real log.
+    // history; a chat with no usable raw reads the real log.
     const log =
       parsedLog === undefined
         ? undefined
-        : memoryMode === 'full' && rawMessages !== undefined
+        : storedMode === 'full' && rawMessages !== undefined
           ? parsedLog
           : withoutRawFoldSummaries(parsedLog);
     return {
@@ -306,7 +309,7 @@ function parseSession(text: string): StoredSession | null {  try {
           : 'edit',
       team:
         record['team'] === 'duo' || record['team'] === 'academy' ? record['team'] : 'solo',
-      memoryMode,
+      memoryMode: EFFECTIVE_MEMORY_MODE,
       history,
       ...(log === undefined ? {} : { log }),
       ...(rawMessages === undefined ? {} : { rawMessages }),

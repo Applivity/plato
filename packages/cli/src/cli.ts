@@ -16,7 +16,7 @@ import {
   requestHistory,
   resolveContextWindow,
 } from './compaction.js';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, EFFECTIVE_MEMORY_MODE, loadConfig } from './config.js';
 import { runConfig } from './configCommand.js';
 import { runDoctor } from './doctor.js';
 import { runTask, type OutputFormat } from './host.js';
@@ -204,14 +204,9 @@ async function runPrint(
     return 2;
   }
   const model = parsed.values.model ?? stored?.model;
-  const memoryMode =
-    stored !== null
-      ? stored.memoryMode === 'full'
-        ? 'full'
-        : 'short'
-      : config.memoryMode === 'full'
-        ? 'full'
-        : 'short';
+  // D49kp: Full results is the only mode a CLI chat runs; the config and the
+  // saved session's mode are ignored.
+  const memoryMode = EFFECTIVE_MEMORY_MODE;
   const session =
     stored ?? createSession(model ?? config.model, mode, team, new Date(), memoryMode);
   if (stored !== null) session.memoryMode = memoryMode;

@@ -1,6 +1,4 @@
-import type { MemoryMode } from '../config.js';
 import { compactTokens, displayWidth } from '../format/terminal.js';
-import { MEMORY_LABELS, MEMORY_PENDING } from '../memory.js';
 
 /**
  * The status line, as data: the parts in reading order and the fit for the
@@ -16,8 +14,6 @@ export interface StatusLineInput {
   mode: string;
   model: string;
   team: string;
-  memoryMode?: MemoryMode;
-  memoryAppliesAfterReply?: boolean;
   usedTokens: number;
   /** Absent until the window is resolved. */
   window?: number;
@@ -51,8 +47,6 @@ const DROP_ORDER = [
   'tokens',
   'model',
   'waiting',
-  'memory-pending',
-  'memory',
 ] as const;
 
 /**
@@ -111,12 +105,6 @@ function widthOf(parts: readonly StatusPart[]): number {
  */
 export function statusLine(input: StatusLineInput, columns: number): StatusPart[] {
   const parts: StatusPart[] = [{ key: 'mode', text: `mode: ${input.mode}` }];
-  if (input.memoryMode !== undefined) {
-    parts.push({ key: 'memory', text: MEMORY_LABELS[input.memoryMode] });
-  }
-  if (input.memoryAppliesAfterReply === true) {
-    parts.push({ key: 'memory-pending', text: MEMORY_PENDING });
-  }
   if (input.waiting !== undefined) {
     parts.push({ key: 'waiting', text: input.waiting });
   }

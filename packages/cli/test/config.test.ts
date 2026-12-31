@@ -33,7 +33,7 @@ describe('config', () => {
     expect(config.model).toBe(DEFAULT_CONFIG.model);
     expect(config.mode).toBe('edit');
     expect(config.team).toBe('solo');
-    expect(config.memoryMode).toBe('short');
+    expect(config.memoryMode).toBe('full');
   });
 
   it('round-trips a saved config', () => {
@@ -126,14 +126,19 @@ describe('config', () => {
     const config = validateConfig({ connections: [{ id: 'x', kind: 'anthropic' }] });
     expect(config.model).toBe(DEFAULT_CONFIG.model);
     expect(config.reasoning).toBe('off');
-    expect(config.memoryMode).toBe('short');
+    expect(config.memoryMode).toBe('full');
     expect(config.compactionThreshold).toBe(0.8);
   });
 
-  it('rejects a memory mode that is neither short nor full', () => {
+  it('rejects a memory mode that is neither short nor full, and ignores a stored short (D49kp)', () => {
     expect(() => validateConfig({ memoryMode: 'long' })).toThrow(/memoryMode/);
     expect(() => validateConfig({ memoryMode: true })).toThrow(/memoryMode/);
     expect(validateConfig({ memoryMode: 'full' }).memoryMode).toBe('full');
+    expect(validateConfig({ memoryMode: 'short' }).memoryMode).toBe('full');
+
+    const env = { PLATO_CONFIG_DIR: tempDir() };
+    writeFileSync(configPath(env), '{ "memoryMode": "short" }');
+    expect(loadConfig(env).memoryMode).toBe('full');
   });
 
   it('keeps both outside-project settings off unless the file turns them on', () => {

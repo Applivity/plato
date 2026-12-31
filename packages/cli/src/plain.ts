@@ -23,7 +23,7 @@ import {
   type ChatProvider,
   type Mode,
 } from '@applivity/plato-core';
-import { saveConfig, type MemoryMode } from './config.js';
+import { EFFECTIVE_MEMORY_MODE, saveConfig, type MemoryMode } from './config.js';
 import {
   AUTOCOMPACT_INVALID,
   autocompactNotice,
@@ -57,14 +57,7 @@ import {
   type PendingCompaction,
 } from './compaction.js';
 import { connectionNeedsKey, resolveKey } from './keys.js';
-import {
-  MEMORY_CONFIRM_BODY,
-  MEMORY_CONFIRM_OPTIONS,
-  MEMORY_INVALID,
-  isMemoryOverflowNotice,
-  memoryLabel,
-  memorySwitchNotice,
-} from './memory.js';
+import { isMemoryOverflowNotice } from './memory.js';
 
 /**
  * The plain renderer (D49by): the same engine, the same session rules, and the
@@ -87,14 +80,9 @@ export async function runPlain(options: PlainOptions): Promise<number> {
     options.stored?.log ?? chatRowsFromHistory(options.stored?.history ?? []);
   let overheadTokens: number | undefined = options.stored?.overheadTokens;
   let config = options.config;
-  let memoryMode: MemoryMode =
-    options.stored !== undefined
-      ? options.stored.memoryMode === 'full'
-        ? 'full'
-        : 'short'
-      : config.memoryMode === 'full'
-        ? 'full'
-        : 'short';
+  // D49kp: Full results is the only mode a CLI chat runs; a mode saved in the
+  // session or the config is ignored.
+  let memoryMode: MemoryMode = EFFECTIVE_MEMORY_MODE;
   const storedRaw =
     memoryMode === 'full'
       ? rawHistoryForMode('full', options.stored?.rawMessages)
@@ -521,58 +509,6 @@ export async function runPlain(options: PlainOptions): Promise<number> {
           );
           break;
         }
-        case '/memory': {
-          if (argument.length === 0) {
-            process.stdout.write(`${memoryLabel(memoryMode)}\n`);
-            break;
-          }
-          if (argument !== 'short' && argument !== 'full') {
-            process.stdout.write(`${MEMORY_INVALID}\n`);
-            break;
-          }
-          const target = argument as MemoryMode;
-          if (target === memoryMode) {
-            process.stdout.write(`${memoryLabel(memoryMode)}\n`);
-            break;
-          }
-          const hasEarlier = (): boolean => log.some((row) => row.k === 'msg');
-          if (target === 'short') {
-            const hadRaw =
-              rawMessages !== undefined && rawMessages.length > 0;
-            if (hadRaw) {
-              process.stdout.write(`${MEMORY_CONFIRM_BODY}\n`);
-              let answer = '';
-              try {
-                answer = await question(
-                  `${MEMORY_CONFIRM_OPTIONS[0]} / ${MEMORY_CONFIRM_OPTIONS[1]}: `,
-                );
-              } catch {
-                answer = '';
-              }
-              if (
-                answer.trim().toLowerCase() !==
-                MEMORY_CONFIRM_OPTIONS[1].toLowerCase()
-              ) {
-                break;
-              }
-            }
-            const newChat = !hasEarlier();
-            memoryMode = 'short';
-            rawMessages = undefined;
-            log = withoutRawFoldSummaries(log);
-            process.stdout.write(
-              `${memorySwitchNotice('short', { deleted: hadRaw, newChat })}\n`,
-            );
-            break;
-          }
-          const earlierMessages = hasEarlier();
-          memoryMode = 'full';
-          rawMessages = undefined;
-          process.stdout.write(
-            `${memorySwitchNotice('full', { earlierMessages })}\n`,
-          );
-          break;
-        }
         case '/team':
           if (argument === 'solo' || argument === 'duo' || argument === 'academy') {
             config = { ...config, team: argument };
@@ -664,7 +600,7 @@ export async function runPlain(options: PlainOptions): Promise<number> {
         case '/clear':
           log = [];
           rawMessages = undefined;
-          memoryMode = config.memoryMode === 'full' ? 'full' : 'short';
+          memoryMode = EFFECTIVE_MEMORY_MODE;
           protectedAnnounced = false;
           workingBuffer = [];
           answerBuffer = [];
