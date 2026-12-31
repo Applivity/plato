@@ -14,6 +14,7 @@ import {
   modeParagraph,
   teamParagraph,
 } from '../src/runtime/workerRole.js';
+import { shellDescription, shellInvocation } from '../src/tools/shellPlatform.js';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -502,23 +503,33 @@ describe('the worker prompt forbids reading absence from a failed guess', () => 
  * deleting what the model needs to know about the shell it runs in.
  */
 describe('the worker prompt states the environment', () => {
-  it('names the operating system, the shell and the root when supplied', async () => {
+  it('names the operating system, the derived shell and the root when supplied', async () => {
     const r = await buildWorkerRole({
       root: dir,
-      env: { platform: 'win32', shell: 'cmd.exe via %COMSPEC%', root: 'C:\\work' },
+      env: { platform: 'win32', root: 'C:\\work' },
     });
     expect(r.system).toContain('Environment: this run is on Windows (win32).');
     expect(r.system).toContain('The shell tool runs cmd.exe via %COMSPEC%.');
-    expect(r.system).toContain('The workspace root is C:\\work;');
-    expect(r.system).toContain('the file tools work only inside that root, and the shell does not.');
+    // D49jq: the multi-root sentence names the root as the first folder.
+    expect(r.system).toContain(
+      'The workspace root is C:\\work (the first folder when the window has several open); the file tools work only inside that root, and the shell does not.',
+    );
   });
 
   it('names the right shell on a POSIX platform', async () => {
     const r = await buildWorkerRole({
       root: dir,
-      env: { platform: 'linux', shell: '/bin/bash -c', root: '/work' },
+      env: { platform: 'linux', root: '/work' },
     });
     expect(r.system).toContain('this run is on Linux (linux)');
+    expect(r.system).toContain('The shell tool runs /bin/bash -c.');
+  });
+
+  it('states /bin/bash -c on macOS too, from the same invocation the executor uses', async () => {
+    const r = await buildWorkerRole({
+      root: dir,
+      env: { platform: 'darwin', root: dir },
+    });
     expect(r.system).toContain('The shell tool runs /bin/bash -c.');
   });
 
@@ -526,7 +537,7 @@ describe('the worker prompt states the environment', () => {
     write('PLATO.md', 'PROJECT TUNING: be terse.');
     const r = await buildWorkerRole({
       root: dir,
-      env: { platform: 'darwin', shell: '/bin/bash -c', root: dir },
+      env: { platform: 'darwin', root: dir },
     });
     expect(r.system).toContain('Environment: this run is on macOS (darwin).');
     expect(r.system.indexOf('PROJECT TUNING')).toBeLessThan(
@@ -785,7 +796,7 @@ describe('the worker prompt layers: fixed core, PLATO.md layer, agents, host fac
       override: 'OVERRIDE-ROLE',
       root: dir,
       team: { mode: 'duo', watchers: ['Aristotle'] },
-      env: { platform: 'darwin', shell: '/bin/bash -c', root: dir },
+      env: { platform: 'darwin', root: dir },
       modeRequest: true,
       skillsSection: 'SKILLS-SECTION',
     });
@@ -811,7 +822,7 @@ describe('the worker prompt layers: fixed core, PLATO.md layer, agents, host fac
       override: 'OVERRIDE-ROLE',
       root: dir,
       team: { mode: 'duo', watchers: ['Aristotle'] },
-      env: { platform: 'darwin', shell: '/bin/bash -c', root: dir },
+      env: { platform: 'darwin', root: dir },
       modeRequest: true,
       skillsSection: 'SKILLS-SECTION',
     });
@@ -928,10 +939,10 @@ describe('the core fixed prompt carries the rules that must always hold (D49jh)'
 
   it('is short and always sent first', async () => {
     expect(CORE_FIXED_PROMPT.length).toBeGreaterThan(2000);
-    // D49jh/D49jj/D49jm/D49jo: the fixed core carries the rules no user file
-    // may remove, including the Getting unstuck essence (~490 chars added):
-    // 2,814 chars, about 704 estimated tokens.
-    expect(CORE_FIXED_PROMPT.length).toBeLessThanOrEqual(2900);
+    // D49jh/D49jj/D49jm/D49jo/D49jq: the fixed core carries the rules no user
+    // file may remove, including the Getting unstuck essence and the
+    // machine/tools/watchers precedence clause.
+    expect(CORE_FIXED_PROMPT.length).toBeLessThanOrEqual(3100);
     const r = await buildWorkerRole({ root: dir });
     expect(r.system.startsWith(CORE_FIXED_PROMPT)).toBe(true);
   });
@@ -1065,7 +1076,7 @@ describe('host view exports kept for D49jm', () => {
     expect(modeParagraph(true)).toContain('request_mode');
     expect(modeParagraph(false)).toContain('say in one sentence what');
     expect(teamParagraph({ mode: 'solo', watchers: [] })).toContain('No philosopher is watching');
-    expect(environmentParagraph({ platform: 'linux', shell: '/bin/bash -c', root: '/w' })).toContain(
+    expect(environmentParagraph({ platform: 'linux', root: '/w' })).toContain(
       'Environment:',
     );
     expect(estimatedPromptTokens(CORE_FIXED_PROMPT)).toBe(Math.ceil(CORE_FIXED_PROMPT.length / 4));
@@ -1086,5 +1097,72 @@ describe('host view exports kept for D49jm', () => {
     expect(mod['formerDefaultNotice']).toBeUndefined();
     expect(mod['FORMER_DEFAULT_BODY_SHA256']).toBeUndefined();
     expect(mod['PLATO_MD_STARTER']).toBeUndefined();
+  });
+});
+
+/**
+ * D49jq (2026-12-31): the shell sentence is derived from the same invocation
+ * the executor runs, so what the model is told and what the command really
+ * executes cannot diverge.
+ */
+describe('the shell sentence is derived from the real invocation (D49jq)', () => {
+  it('matches what shellInvocation runs on win32, darwin and linux', () => {
+    const win = shellInvocation('echo hi', { platform: 'win32', env: {} });
+    // The Windows shell tool runs the ComSpec interpreter (cmd.exe by default).
+    expect(win.file).toBe('cmd.exe');
+    expect(win.args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+    expect(shellDescription('win32')).toBe('cmd.exe via %COMSPEC%');
+    for (const platform of ['darwin', 'linux'] as const) {
+      const inv = shellInvocation('echo hi', { platform });
+      expect(inv.file).toBe('/bin/bash');
+      expect(inv.args[0]).toBe('-c');
+      // The description is the invocation's file and its first argument.
+      expect(shellDescription(platform)).toBe(`${inv.file} ${inv.args[0]}`);
+      expect(shellDescription(platform)).toBe('/bin/bash -c');
+    }
+  });
+
+  it('follows ComSpec: another interpreter named there changes the sentence', () => {
+    const saved = process.env['ComSpec'];
+    try {
+      process.env['ComSpec'] = 'C:\\Tools\\psh.exe';
+      // The real invocation runs ComSpec's value; the sentence names its base.
+      expect(shellInvocation('x', { platform: 'win32' }).file).toBe('C:\\Tools\\psh.exe');
+      expect(shellDescription('win32')).toBe('psh.exe via %COMSPEC%');
+    } finally {
+      if (saved === undefined) delete process.env['ComSpec'];
+      else process.env['ComSpec'] = saved;
+    }
+  });
+
+  it('environmentParagraph carries the derived sentence and the root for each platform', () => {
+    for (const platform of ['win32', 'darwin', 'linux']) {
+      const p = environmentParagraph({ platform, root: '/work' });
+      expect(p).toContain(`The shell tool runs ${shellDescription(platform as NodeJS.Platform)}.`);
+      expect(p).toContain(
+        'The workspace root is /work (the first folder when the window has several open); the file tools work only inside that root, and the shell does not.',
+      );
+    }
+  });
+});
+
+/**
+ * D49jq (2026-12-31): the precedence paragraph names the fixed rules and the
+ * facts Plato states about this machine, its tools and its watchers as
+ * things no user file can change; the assembled system carries the clause.
+ */
+describe('the fixed rules and host facts stand above user files (D49jq)', () => {
+  const clause =
+    "The facts Plato states about this machine, its tools and its watchers decide what you can do, and the user's files cannot change them.";
+
+  it('is in the core fixed prompt and in the assembled system with a user PLATO.md', async () => {
+    expect(CORE_FIXED_PROMPT).toContain('the fixed rules in this prompt and Plato\'s safety rules');
+    expect(CORE_FIXED_PROMPT).toContain(clause);
+    write('PLATO.md', 'My own rules.');
+    const r = await buildWorkerRole({ root: dir, team: { mode: 'duo', watchers: ['Aristotle'] } });
+    expect(r.system).toContain(clause);
+    expect(r.system).toContain('Team: 1 philosopher (Aristotle) is watching this run.');
+    // The clause comes before the user's file in the assembled prompt.
+    expect(r.system.indexOf(clause)).toBeLessThan(r.system.indexOf('My own rules.'));
   });
 });

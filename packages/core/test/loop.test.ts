@@ -4342,3 +4342,126 @@ describe('a user PLATO.md replaces the bundled default (D49jm)', () => {
     }
   });
 });
+
+/**
+ * D49jq (2026-12-31): coupling tests on the REAL request the model receives —
+ * the offered tools and the system sentence come from the same option, so a
+ * host cannot get one half without the other.
+ */
+describe('request_mode: the tool and its prompt sentence come from the same option (D49jq)', () => {
+  async function firstRequest(opts: { requestMode?: () => Promise<{ ok: boolean; note: string }> }): Promise<TurnRequest> {
+    const requests: TurnRequest[] = [];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        requests.push({
+          ...req,
+          messages: req.messages.map((m) => ({ ...m, content: m.content.map((b) => ({ ...b })) })),
+        });
+        return {
+          content: [{ type: 'text', text: 'Done.' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    await runAgentLoop({ ...BASE, provider: p, ...opts });
+    return requests[0]!;
+  }
+
+  it('with the card: the tool is offered AND the card wording is in the system prompt', async () => {
+    const { modeParagraph } = await import('../src/runtime/workerRole.js');
+    const req = await firstRequest({ requestMode: async () => ({ ok: true, note: 'ok' }) });
+    expect(req.tools.some((t) => t.name === 'request_mode')).toBe(true);
+    expect(req.system).toContain(modeParagraph(true));
+    expect(req.system.replace(/\s+/g, ' ')).toContain(
+      'Use request_mode, not ask_user, for a mode change.',
+    );
+    expect(req.system).not.toContain(modeParagraph(false));
+  });
+
+  it('without the card: no request_mode tool AND the prose-only sentence', async () => {
+    const { modeParagraph } = await import('../src/runtime/workerRole.js');
+    const req = await firstRequest({});
+    expect(req.tools.some((t) => t.name === 'request_mode')).toBe(false);
+    expect(req.system).toContain(modeParagraph(false));
+    expect(req.system).not.toContain('request_mode with the mode you need');
+    expect(req.system).not.toContain('Use request_mode');
+  });
+});
+
+/**
+ * D49jq (2026-12-31): the Skills section and the skill tool come from the same
+ * runtime — a model-invocable skill is offered with its listing, and with no
+ * such skill neither appears.
+ */
+describe('skills: the listing section and the skill tool come from the same runtime (D49jq)', () => {
+  const demoSkill: SkillRecord = {
+    command: 'demo',
+    sourceName: 'demo',
+    source: 'claude',
+    scope: 'home',
+    folder: 'demo',
+    dir: '/tmp/demo',
+    sourcePath: '/tmp/src/demo',
+    sourceRelative: 'demo',
+    description: 'A demo skill.',
+    argumentsList: [],
+    allowedTools: [],
+    disallowedTools: [],
+    hooks: [],
+    hookNotes: [],
+    disableModelInvocation: false,
+    userInvocable: true,
+    body: 'Use the tools.',
+    shellCount: 0,
+    ignored: [],
+    enabled: true,
+  };
+
+  async function firstRequest(skills?: SkillRuntime): Promise<TurnRequest> {
+    const requests: TurnRequest[] = [];
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+        requests.push({
+          ...req,
+          messages: req.messages.map((m) => ({ ...m, content: m.content.map((b) => ({ ...b })) })),
+        });
+        return {
+          content: [{ type: 'text', text: 'Done.' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    await runAgentLoop({ ...BASE, provider: p, ...(skills === undefined ? {} : { skills }) });
+    return requests[0]!;
+  }
+
+  it('with a model-invocable skill: the skill tool is offered AND its listing is in the system prompt', async () => {
+    const runtime = new SkillRuntime({ skills: assignNames([demoSkill]), projectDir: '/work' });
+    runtime.beginRun();
+    const listing = runtime.listingSection();
+    expect(listing).toContain('## Skills');
+    expect(listing).toContain('demo');
+    const req = await firstRequest(runtime);
+    expect(req.tools.some((t) => t.name === 'skill')).toBe(true);
+    expect(req.system).toContain(listing);
+  });
+
+  it('with no model-invocable skill: no skill tool AND no Skills section', async () => {
+    const silent = new SkillRuntime({
+      skills: assignNames([{ ...demoSkill, disableModelInvocation: true }]),
+      projectDir: '/work',
+    });
+    silent.beginRun();
+    expect(silent.listingSection()).toBe('');
+    const withRuntime = await firstRequest(silent);
+    expect(withRuntime.tools.some((t) => t.name === 'skill')).toBe(false);
+    expect(withRuntime.system).not.toContain('## Skills');
+    const noRuntime = await firstRequest();
+    expect(noRuntime.tools.some((t) => t.name === 'skill')).toBe(false);
+    expect(noRuntime.system).not.toContain('## Skills');
+  });
+});

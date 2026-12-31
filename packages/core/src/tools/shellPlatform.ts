@@ -45,6 +45,22 @@ function comspec(env: Env): string {
   return env['ComSpec'] ?? env['COMSPEC'] ?? 'cmd.exe';
 }
 
+/**
+ * D49jq: what the shell tool really runs on this platform, in words for the
+ * worker prompt. Derived from the SAME `shellInvocation` the executor calls
+ * (its file and first arg), so the sentence and the real invocation cannot
+ * diverge: on Windows "cmd.exe via %COMSPEC%" (or the ComSpec base name when
+ * the environment names another interpreter), elsewhere "/bin/bash -c".
+ */
+export function shellDescription(platform: Platform = process.platform): string {
+  const inv = shellInvocation('', { platform });
+  if (isWindows(platform)) {
+    const base = (inv.file.split(/[\\/]/).pop() ?? inv.file) || 'cmd.exe';
+    return `${base} via %COMSPEC%`;
+  }
+  return `${inv.file} ${inv.args[0] ?? ''}`.trim();
+}
+
 /** A command line run through the platform's own shell. */
 export function shellInvocation(
   command: string,
