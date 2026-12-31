@@ -14233,3 +14233,55 @@ prompt (D49jh).
   `plato-artifacts/vs-ui-20261231/`. The Demo workspace files were restored
   after the check. The box's VSIXInstaller did not exit after logging success
   for both Visual Studio 2026 and 2022; the founder ended those processes.
+
+**D49jp — Visual Studio: the restored PLATO.md open/create, the old Workers UI and the dead-answer copy (not yet released; Visual Studio; Capability; 2026-12-31).**
+
+Founder decision (2026-12-31): the read-only Worker prompt view is removed and
+the old UI is restored. Core's D49jm makes `CORE_FIXED_PROMPT` always sent and
+the bundled guidance the default content of PLATO.md; a user PLATO.md replaces
+it; the former-default skip and notice are gone; `PLATO_MD_STARTER` no longer
+exists and `DEFAULT_PLATO_BODY` is the creation content again. The VS Code
+lane's D49jn reverts the view: `/system-prompt` opens PLATO.md, creating it
+from the bundled default with the old notice; the old Settings → Workers block
+and the empty-composer card are back. Core's D49jo adds the Getting unstuck
+essence to the fixed prompt.
+
+- **Tests.** `packages/vs/test/m4b.test.mjs` section 3a is back to the old
+  action with an added content check: it waits for the notice "Created
+  PLATO.md from the bundled default", checks PLATO.md equals
+  `DEFAULT_PLATO_BODY`, checks `editor.open` is called for it, and checks no
+  `prompt-copy` / `system-prompt` view post is made. Section 1 checks the
+  `/system-prompt` blurb "Open PLATO.md — create it from the bundled default
+  if you have none". The page HTML check proves the old empty-composer card
+  ("This project has no PLATO.md yet. Plato ships a bundled default that…",
+  "Create custom PLATO.md") and the Workers copy ("no PLATO.md in this
+  project") are in the page and the prompt view page is gone. Section 6
+  (working notes and the dead-answer stop) is unchanged. The other 35 test
+  files, including approval-lifecycle with its 10,240-token window, pass as
+  they are.
+- **Files.** `packages/vs/test/m4b.test.mjs`.
+- **Why.** Founder decision of 2026-12-31; the Visual Studio bundle had to
+  carry the reverted shared host and be proven in the installed extension.
+- **Verification.** macOS host suite: spike + 36/36 files, exit 0. Windows
+  10.0.10.10 host suite: spike + 36/36 files, `ALL_OK`, exit 0. The bundle
+  rebuilt on both machines to the same sha256
+  `eff45d72ce121d657f958902486485653cc7b9b6ec627e2e275bce6f81d21067`
+  (2,200,736 B) at HEAD `ac1fd20`. VSIX built on the Windows box with no
+  version bump: `Plato.Vs.0.5.53-restore-plato-md.vsix`, 34,179,560 B, sha256
+  `2906c18ea0691e65772adf6a7ee37bc2d1e766e6f1cae7318fb1faac47c580ea`
+  (`Plato.Vs.dll` `043c6925…`, unchanged C#). Real window on the Windows 11
+  box, Visual Studio 2026, scripted stub model (no paid calls): the old
+  empty-composer card shows when no provider is configured and no PLATO.md
+  exists; Settings → Workers reads "Using the bundled default — no PLATO.md
+  in this project." with "Create custom PLATO.md"; `/system-prompt` with no
+  PLATO.md creates `Demo\PLATO.md` of 8,496 bytes, sha256 `035fc8ed…` =
+  `DEFAULT_PLATO_BODY` (8,470 characters, not the 220-character starter),
+  opens it in the editor and posts the old notice; a second
+  `/system-prompt` with the file present posts no creation notice, leaves the
+  file hash and mtime unchanged and opens it; Settings → Workers then reads
+  "Custom — this project" with "Open PLATO.md"; the working-notes block
+  ("Working notes · 2 lines", expands to the narration) and the dead-answer
+  stop ("Working notes · 16 lines", "Stopped — the reply repeated itself and
+  made no tool call…", no answer row) still pass. Screenshots and logs:
+  `plato-artifacts/vs-ui-20261231-restore/`. The Demo workspace files and the
+  box settings were restored after the check.
