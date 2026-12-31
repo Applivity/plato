@@ -21,7 +21,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeTool } from '../src/tools/execute.js';
 import { createVault, isPlainText, placeholder } from '../src/security/mask.js';
-import { allowPathError, protectNameError } from '../src/security/secrets.js';
+import * as secretSecurity from '../src/security/secrets.js';
+import { protectNameError } from '../src/security/secrets.js';
 import { declinedRevealRefusal, revealCard, revealedFileNotice } from '../src/runtime/secretCopy.js';
 import { seedVault } from '../src/runtime/seedVault.js';
 import { readMatching } from './portable.js';
@@ -188,9 +189,11 @@ describe('the card the user answers', () => {
     expect(c.cost).toContain('every value in this file goes into this conversation');
     expect(c.cost).toContain('Plato cannot hide the values afterwards');
     expect(c.lines.join('\n')).not.toContain('goes into this conversation');
-    // And the permanent alternative, so nobody clicks yes for want of a setting
-    // they were never told about.
-    expect(all).toContain('plato.secrets.allow');
+    // D49jx: the session is the only choice — the allow-list sentence is gone
+    // and the card says how long the choice lasts.
+    expect(all).not.toContain('plato.secrets.allow');
+    expect(all).not.toContain('in every session');
+    expect(c.lines).toContain('The choice lasts until the session ends.');
     expect(c.confirm).toBe('Show it this session');
     expect(c.cancel).toBe('Cancel');
   });
@@ -217,12 +220,8 @@ describe('the settings the panel writes (D49bc)', () => {
     expect(protectNameError('   ')).toContain('Enter a file name');
   });
 
-  it('refuses a wildcard exception, which is the asymmetry that protects', () => {
-    expect(allowPathError('local.properties')).toBeNull();
-    expect(allowPathError('app/.env.example')).toBeNull();
-    expect(allowPathError('*.env')).toContain('not allowed');
-    expect(allowPathError('/etc/passwd')).toContain('workspace root');
-    expect(allowPathError('')).toContain('Enter a path');
+  it('has no allow-path validator: the allow list is removed (D49jx)', () => {
+    expect((secretSecurity as Record<string, unknown>)['allowPathError']).toBeUndefined();
   });
 });
 

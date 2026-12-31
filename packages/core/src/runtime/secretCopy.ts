@@ -42,10 +42,10 @@ export function maskedFileNotice(count: number): string {
  * remove.
  */
 export function unmaskableRefusal(rel: string, _names: string): string {
-  return (
-    `Plato did not show ${rel}: it is protected and has no KEY=value lines to hide. ` +
-    `To allow it, add ${rel} to plato.secrets.allow.`
-  );
+  // D49jx: the allow list (plato.secrets.allow) is removed; no setting takes a
+  // protected file off the list, so the refusal names no way out that does not
+  // exist.
+  return `Plato did not show ${rel}: it is protected and has no KEY=value lines to hide.`;
 }
 
 /**
@@ -87,9 +87,9 @@ export function declinedRevealRefusal(rel: string): string {
  * matches the one the user first read. The consequence is on the card in full
  * foreground — *the values go into this conversation and Plato cannot hide them
  * afterwards* — because that is the thing the click costs and finding it out
- * later is what makes a security prompt dishonest. The permanent alternative is
- * named too, so nobody clicks yes for want of a setting they were never told
- * about.
+ * later is what makes a security prompt dishonest. D49jx: there is no
+ * permanent alternative — the allow list is removed and the choice lasts for
+ * the session only, and the card says so.
  */
 export interface RevealCard {
   title: string;
@@ -115,7 +115,7 @@ export function revealCard(rel: string): RevealCard {
     lines: [
       `${rel} is protected.`,
       'Plato hides a value by replacing it with a placeholder, and it cannot do that in this file, because the file does not hold "KEY=value" lines.',
-      'The choice lasts until the session ends. To allow this file in every session, add it to the plato.secrets.allow setting.',
+      'The choice lasts until the session ends.',
     ],
     cost:
       'If you show it, every value in this file goes into this conversation. ' +

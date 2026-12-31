@@ -46,34 +46,30 @@ const MATCHERS: ((p: string) => boolean)[] = SECRET_DENYLIST.map((pat) => {
   };
 });
 
-/** True when a path or filename is on the secret deny-list. */
+/**
+ * True when a path or filename is protected. D49jx (founder decision): the
+ * built-in list plus the owner's extra names are the whole rule — there is no
+ * allow list, so a file whose name matches a protected name is protected, full
+ * stop.
+ */
 export function isSecretPath(p: string): boolean {
   const norm = p.replaceAll('\\', '/');
-  // D49bb: the owner's own list. An EXCEPTION is checked first and by exact
-  // repo-relative path, so a user who says "local.properties is not a secret in
-  // this project" gets the whole file, and cannot accidentally re-include a
-  // different file that merely shares a name in another directory.
-  if (allowedPaths.has(norm)) return false;
   if (MATCHERS.some((m) => m(norm))) return true;
   return extraMatchers.some((m) => m(norm));
 }
 
 /**
- * D49bb: the protected list is the OWNER's, not only the source's.
- *
- * The default list is a guess about other people's projects, and it was the one
- * refusal with no way out — a user whose `credentials.json` was harmless had to
- * edit source to say so. Two settings answer it: names to ADD, and exact paths to
- * take OFF.
+ * D49bb: the protected list is the OWNER's, not only the source's — the owner
+ * can ADD names (`extra`). D49jx: the owner can no longer take a protected name
+ * OFF; the allow list is removed and the built-in list cannot be emptied.
  *
  * This is module state rather than a threaded argument because `isSecretPath` is
  * a predicate called from eight places, including the workspace walker that
  * builds the first prompt. Threading a policy object through all of them would
  * make every caller aware of a decision none of them makes. The state is set
  * once at activation and on a settings change, and it is only ever additive to
- * the defaults — the built-in list cannot be emptied from settings.
+ * the defaults.
  */
-const allowedPaths = new Set<string>();
 let extraMatchers: ((p: string) => boolean)[] = [];
 
 function matcherFor(pat: string): (p: string) => boolean {
@@ -96,23 +92,11 @@ function matcherFor(pat: string): (p: string) => boolean {
   return (p: string) => (p.split('/').pop() ?? '') === pat;
 }
 
-export function configureSecrets(opts: { extra?: string[]; allow?: string[] }): void {
+export function configureSecrets(opts: { extra?: string[] }): void {
   extraMatchers = (opts.extra ?? [])
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
     .map(matcherFor);
-  allowedPaths.clear();
-  for (const p of opts.allow ?? []) {
-    // `.` and a leading `./` are what a person types and what an editor's
-    // autocomplete gives; the comparison is against `resolveInRoot`'s output, so
-    // both are normalised away rather than silently failing to match.
-    const norm = p
-      .trim()
-      .replaceAll('\\', '/')
-      .replace(/^\.\//, '')
-      .replace(/\/+$/, '');
-    if (norm.length > 0 && norm !== '.') allowedPaths.add(norm);
-  }
 }
 
 /**
@@ -134,25 +118,6 @@ export function protectNameError(raw: string): string | null {
   if (stars > 1) return 'Use one "*" at most.';
   if (stars === 1 && !s.startsWith('*') && !s.endsWith('*')) {
     return 'A "*" is allowed only at the start or the end, as in "*.pem".';
-  }
-  return null;
-}
-
-/**
- * D49bc: why an ALLOWED PATH cannot be accepted, or null when it can.
- *
- * The asymmetry with a name is the security property, so it is enforced here
- * rather than left to the matcher: a wildcard exception would silently
- * unprotect everything matching it, and nothing on screen would say so.
- */
-export function allowPathError(raw: string): string | null {
-  const s = raw.trim();
-  if (s.length === 0) return 'Enter a path.';
-  if (s.includes('*')) {
-    return 'An allowed file is one exact path, so a "*" is not allowed.';
-  }
-  if (s.startsWith('/') || s.startsWith('\\')) {
-    return 'Enter the path from the workspace root, with no leading "/".';
   }
   return null;
 }

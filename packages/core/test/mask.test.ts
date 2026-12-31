@@ -16,6 +16,7 @@ import {
   placeholdersIn,
 } from '../src/security/mask.js';
 import { maskedFileNotice, unmaskableRefusal, unknownPlaceholderRefusal } from '../src/runtime/secretCopy.js';
+import * as secretSecurity from '../src/security/secrets.js';
 import { configureSecrets, isSecretPath } from '../src/security/secrets.js';
 
 const ENV = [
@@ -180,14 +181,15 @@ describe('the copy', () => {
     expect(maskedFileNotice(1)).not.toContain('1 values');
   });
 
-  it('explains why an unmaskable file was not shown, and how to allow it', () => {
+  it('explains why an unmaskable file was not shown, with no setting to point at (D49jx)', () => {
     const t = unmaskableRefusal('release.jks', 'KEY=value');
     expect(t).toBe(
-      'Plato did not show release.jks: it is protected and has no KEY=value lines to hide. ' +
-        'To allow it, add release.jks to plato.secrets.allow.',
+      'Plato did not show release.jks: it is protected and has no KEY=value lines to hide.',
     );
-    // D49ba: a refusal that does not say how to permit it is a dead end.
-    expect(t).toContain('plato.secrets.allow');
+    // D49jx: the allow list is removed, so the copy names no setting that
+    // would take the file off the list.
+    expect(t).not.toContain('plato.secrets.allow');
+    expect(t).not.toContain('To allow');
   });
 
   it('names the placeholder it has no value for', () => {
@@ -223,27 +225,42 @@ describe('the owner sets the list', () => {
     expect(isSecretPath('certs/server.crt')).toBe(false);
   });
 
-  it('takes a built-in name OFF the list, by exact path', () => {
+  // D49jx (founder decision): the allow list is removed. A file whose name
+  // matches a protected name is protected, full stop — a formerly allow-listed
+  // path (local.properties, app/.env.example) is protected now.
+  it('has no allow list: a formerly allow-listed path is protected now', () => {
+    configureSecrets({ extra: [] });
     expect(isSecretPath('local.properties')).toBe(true);
-    configureSecrets({ allow: ['local.properties'] });
-    expect(isSecretPath('local.properties')).toBe(false);
+    expect(isSecretPath('app/local.properties')).toBe(true);
+    expect(isSecretPath('app/.env.example')).toBe(true);
+    expect(isSecretPath('.env')).toBe(true);
+    expect(isSecretPath('release.jks')).toBe(true);
   });
 
-  it('takes off only the path named, not every file with that name', () => {
-    configureSecrets({ allow: ['local.properties'] });
-    // A different directory's copy is still protected.
-    expect(isSecretPath('app/local.properties')).toBe(true);
+  it('ignores a leftover allow option: the path stays protected', () => {
+    // An old caller may still pass `allow`; the option is gone and it cannot
+    // silently unprotect a file.
+    (configureSecrets as (o: { extra?: string[]; allow?: string[] }) => void)({
+      extra: [],
+      allow: ['local.properties', 'app/.env.example'],
+    });
+    expect(isSecretPath('local.properties')).toBe(true);
+    expect(isSecretPath('app/.env.example')).toBe(true);
   });
 
   it('cannot empty the built-in list with an empty setting', () => {
-    configureSecrets({ extra: [], allow: [] });
+    configureSecrets({ extra: [] });
     expect(isSecretPath('.env')).toBe(true);
     expect(isSecretPath('release.jks')).toBe(true);
   });
 
   it('ignores blank entries', () => {
-    configureSecrets({ extra: ['  '], allow: ['   '] });
+    configureSecrets({ extra: ['  '] });
     expect(isSecretPath('anything.txt')).toBe(false);
     expect(isSecretPath('.env')).toBe(true);
+  });
+
+  it('no longer exports the allow-list validator (D49jx)', () => {
+    expect((secretSecurity as Record<string, unknown>)['allowPathError']).toBeUndefined();
   });
 });
