@@ -31,7 +31,7 @@ how much authority they have:
 - **Duo** — One philosopher reads along, with its own role, permissions, and
   model. It can send advice, pause the run at a safe point, or stop it.
 - **Academy** — Two to five philosophers, each watching for a different failure
-  mode. A council instead of a single opinion.
+  mode. Several philosophers instead of a single opinion.
 
 ## The five philosophers
 
@@ -382,7 +382,7 @@ Plato is always the one doing the work. The team decides who is watching.
 
 ```sh
 plato --team duo                 # Plato plus one philosopher
-plato --team academy             # the council in ~/.plato/ACADEMY.yaml
+plato --team academy             # the Academy in ~/.plato/ACADEMY.yaml
 plato -p "fix the test" --team duo
 ```
 

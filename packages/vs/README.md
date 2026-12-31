@@ -32,7 +32,7 @@ how much authority they have:
 - **Duo** — One philosopher reads along, with its own role, permissions, and
   model. It can send advice, pause the run at a safe point, or stop it.
 - **Academy** — Two to five philosophers, each watching for a different failure
-  mode. A council instead of a single opinion.
+  mode. Several philosophers instead of a single opinion.
 
 ## The five philosophers
 

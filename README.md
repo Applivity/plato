@@ -36,7 +36,7 @@ much they are allowed to do about what they see.
   permissions, and a model you can point anywhere. It can speak up, pause the
   run, or stop it.
 - **Academy** — two to five philosophers, each given a different thing to watch
-  for. A council instead of a single opinion.
+  for. Several philosophers instead of a single opinion.
 
 ![Academy mode: Pythagoras and Diogenes each flag a different problem in the same run](docs/media/academy-intervention.png)
 

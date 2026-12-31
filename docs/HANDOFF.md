@@ -155,7 +155,7 @@ are now only in PROGRESS.
   five-intervention cap stopped at five even with eight granted; and an Academy run drew **Team
   Lyceum** with two philosophers and both watching notices. **The shared host and unchanged HTML
   carry it**, so Stage A added no second implementation. **Three defects were found and fixed
-  (D49ch):** the council card had never rendered because its payload was wrapped in `text`; every
+  (D49ch):** the Academy card had never rendered because its payload was wrapped in `text`; every
   pause and resume line was drawn twice; and non-ASCII page-to-host text arrived as U+FFFD because
   .NET Framework's stdin writer uses the ANSI codepage. The first two are shared fixes, so VS Code
   gets them too. The stub model now scripts observer replies on their own cursor, so a philosopher
@@ -947,7 +947,7 @@ are now only in PROGRESS.
   failure now arrives as a typed `ProviderError` carrying the HTTP status.
 - **What Plato is: a personal pair-programmer that never pollutes the shared
   repo.** Everything Plato owns lives in a flat `~/.plato/`: `ACADEMY.yaml` (the
-  council), `DUO.yaml` (the Duo philosopher), `mcp.json` (MCP servers — JSON, the
+  Academy), `DUO.yaml` (the Duo philosopher), `mcp.json` (MCP servers — JSON, the
   ecosystem's shape, D49bt), `PLATO.md` (global
   default), and `runs/<project-key>/` (transcripts; the key is an 8-char sha1 of
   the workspace root). The repo is only ever **read**: `<repo>/PLATO.md` (project
@@ -1544,7 +1544,7 @@ all three of their records, which is the duplication D48 exists to stop.**
 - **Mermaid fences render as labelled code blocks** and want their own decision (bundling a ~1MB
   renderer against the zero-dependency doctrine).
 - **History run-detail view**, and three small wins: title regenerate, title-call token metering.
-- **Deferred by decision (D46):** a per-project council override, and moving conversation history
+- **Deferred by decision (D46):** a per-project Academy override, and moving conversation history
   to `~/.plato/history/` (it is in VS Code `workspaceState` today).
 - **The mode work's boundaries, updated (D49bj/D49bk/D49ca/D49cb).** **Field cases 34 and 35 now cover
   the switches the harness could not drive before** — an idle picker switch that starts nothing until

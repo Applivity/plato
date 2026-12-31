@@ -13,7 +13,7 @@ Every decision behind this document is logged with rationale in
 >
 > | Blueprint says | Now |
 > |---|---|
-> | `.aplivity/teams.yaml` (repo) + `~/.applivity/teams.yaml` (global) | flat `~/.plato/` — `ACADEMY.yaml` (council), `DUO.yaml` (Duo philosopher), `mcp.json` (D33 → D46 → D47 → D49bt; JSON now, the ecosystem's `mcpServers` shape, with a section in Settings) |
+> | `.aplivity/teams.yaml` (repo) + `~/.applivity/teams.yaml` (global) | flat `~/.plato/` — `ACADEMY.yaml` (Academy), `DUO.yaml` (Duo philosopher), `mcp.json` (D33 → D46 → D47 → D49bt; JSON now, the ecosystem's `mcpServers` shape, with a section in Settings) |
 > | `profiles:` — `name` / `role` / `model` / `tools` / `supervises` | `philosophers:` — a `TeamMember` with `persona` / `role` / `model` / `powers` / `color` (D47e, D47f) |
 > | "Teams" = coordinator + workers, ordered profiles | **one worker + N philosophers.** Solo / Duo / Academy are the same worker with 0 / 1 / N watchers; cap 5; Plato is always the doer (D45a-3, D47e) |
 > | Preset teams ship as example files (Solo, Architect+Coder, Coder+Observer) | shipped examples are `academy.example.yaml` and `duo.example.yaml`; Solo/Duo/Academy are **modes**, not files |
