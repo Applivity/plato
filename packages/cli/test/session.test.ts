@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,6 +23,7 @@ import { outsidePathCard } from '@applivity/plato-core';
 import { loadConfig, type PlatoConfig } from '../src/config.js';
 import { Session, type Card } from '../src/session.js';
 import { latestSession, listSessions, type StoredSession } from '../src/sessions.js';
+import { runsDir } from '../src/paths.js';
 
 const dirs: string[] = [];
 
@@ -1852,7 +1861,7 @@ describe('commands and mode', () => {
     expect(build({ readOutsideProject: true }).readOutsideProject).toBe(true);
   });
 
-  it('announces protected files once per conversation, again after /new and /clear (D49ix)', async () => {
+  it('keeps the protected-files notice out of the chat and in the run record once per conversation (D49kf)', async () => {
     const root = tempDir('plato-cli-session-root-');
     writeFileSync(join(root, '.env'), 'TOKEN=1\n');
     const env = environment();
@@ -1861,25 +1870,49 @@ describe('commands and mode', () => {
       env,
       scripted([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' }]),
     );
-    const notices = () =>
+    const onScreen = () =>
       active
         .getSnapshot()
         .rows.filter((row) => row.kind === 'notice' && row.text.includes('protected file'));
+    const recorded = () => {
+      const dir = runsDir(root, env);
+      if (!existsSync(dir)) return [];
+      return readdirSync(dir)
+        .filter((name) => name.endsWith('.jsonl'))
+        .flatMap((name) =>
+          readFileSync(join(dir, name), 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line) as Record<string, unknown>),
+        )
+        .filter(
+          (line) =>
+            line['type'] === 'notice' && String(line['text']).includes('protected file'),
+        );
+    };
 
     await active.submit('first');
-    expect(notices()).toHaveLength(1);
-    expect(notices()[0]?.text).toBe('Read 1 protected file: .env.');
+    expect(onScreen()).toEqual([]);
+    expect(recorded()).toHaveLength(1);
+    expect(recorded()[0]).toMatchObject({
+      type: 'notice',
+      text: 'Read 1 protected file: .env.',
+      quiet: true,
+    });
 
     await active.submit('second');
-    expect(notices()).toHaveLength(1);
+    expect(onScreen()).toEqual([]);
+    expect(recorded()).toHaveLength(1);
 
     await active.handleCommand('/new');
     await active.submit('third');
-    expect(notices()).toHaveLength(1);
+    expect(onScreen()).toEqual([]);
+    expect(recorded()).toHaveLength(2);
 
     await active.handleCommand('/clear');
     await active.submit('fourth');
-    expect(notices()).toHaveLength(1);
+    expect(onScreen()).toEqual([]);
+    expect(recorded()).toHaveLength(3);
   });
 
   it('rejects a model whose connection is not configured', async () => {

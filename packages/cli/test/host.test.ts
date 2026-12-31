@@ -285,6 +285,23 @@ describe('one-shot host', () => {
     expect(raw).not.toContain('hello-from-file');
   });
 
+  it('keeps the protected-files notice in the run record and out of the terminal (D49kf)', async () => {
+    const root = tempDir('plato-cli-host-root-');
+    const env = environment();
+    writeFileSync(join(root, '.env'), 'TOKEN=1\n');
+    const result = await run({ root, env, mode: 'auto', provider: scripted([{ text: 'Done.' }]) });
+
+    expect(result.code).toBe(0);
+    expect(result.err).not.toContain('protected file');
+    expect(result.out).not.toContain('protected file');
+    const notice = transcript(root, env).find((line) => line['type'] === 'notice');
+    expect(notice).toMatchObject({
+      type: 'notice',
+      text: 'Read 1 protected file: .env.',
+      quiet: true,
+    });
+  });
+
   it('sends a read image to the model, and never to the screen or the record', async () => {
     const root = tempDir('plato-cli-host-root-');
     const env = environment();

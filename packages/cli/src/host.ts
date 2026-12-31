@@ -559,8 +559,10 @@ export async function executeTask(
   // The loop tells the user things too — a stopped background shell, a failed
   // compaction, a result in a `.gitignore` path. Those arrive as `notice`
   // events, and before this nothing in either CLI host was listening to them.
+  // D49kf: a quiet notice (the protected-files line, D49kd) stays in the run
+  // record — the writer listens on its own — but it is not shown.
   bus.on((event) => {
-    if (event.type === 'notice') {
+    if (event.type === 'notice' && event.quiet !== true) {
       sink.notice(event.text);
     }
   });
