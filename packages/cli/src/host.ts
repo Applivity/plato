@@ -297,19 +297,15 @@ export function undoDir(root: string, env: Env = process.env): string {
 }
 
 /**
- * The machine facts the worker prompt carries. The shell is named the way this
- * host really runs it: `%COMSPEC%` is what the Windows shell tool calls, and a
- * POSIX run goes through `/bin/bash -c`.
+ * The machine facts the worker prompt carries (D49jq): the platform and the
+ * workspace root. Core builds the shell sentence from the same invocation the
+ * shell tool runs, so the host no longer names the shell itself.
  */
 export function workerEnvironment(
   root: string,
   platform: NodeJS.Platform = process.platform,
 ): WorkerEnv {
-  return {
-    platform,
-    shell: platform === 'win32' ? 'cmd.exe via %COMSPEC%' : '/bin/bash -c',
-    root,
-  };
+  return { platform, root };
 }
 
 /** D49n: the extension's cap, applied to attached images. */

@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatProvider, Mode, TurnRequest, TurnResponse } from '@applivity/plato-core';
-import { normaliseImage } from '@applivity/plato-core';
+import {
+  CORE_FIXED_PROMPT,
+  DEFAULT_PLATO_BODY,
+  environmentParagraph,
+  normaliseImage,
+  shellDescription,
+  teamParagraph,
+} from '@applivity/plato-core';
 import type { PlatoConfig } from '../src/config.js';
 import {
   createStreamSink,
@@ -1287,8 +1294,9 @@ describe('attachments from anywhere', () => {
     expect(result.code).toBe(0);
     const system = requests.at(-1)?.system ?? '';
     expect(system).toContain('Environment: this run is on Windows (win32).');
-    expect(system).toContain('The shell tool runs cmd.exe via %COMSPEC%.');
-    expect(system).toContain(`The workspace root is ${root};`);
+    expect(system).toContain(`The shell tool runs ${shellDescription('win32')}.`);
+    expect(system).toContain(`The workspace root is ${root}`);
+    expect(system).toContain(environmentParagraph({ platform: 'win32', root }));
   });
 
   it('names the POSIX shell when the run is not on Windows', async () => {
@@ -1304,7 +1312,74 @@ describe('attachments from anywhere', () => {
 
     const system = requests.at(-1)?.system ?? '';
     expect(system).toContain('Environment: this run is on Linux (linux).');
-    expect(system).toContain('The shell tool runs /bin/bash -c.');
+    expect(system).toContain(`The shell tool runs ${shellDescription('linux')}.`);
+  });
+});
+
+describe('the real system prompt the CLI host sends (D49jt)', () => {
+  it('starts with the core layer and carries the environment and solo team sentences', async () => {
+    const root = tempDir('plato-cli-prompt-root-');
+    const requests: TurnRequest[] = [];
+    const result = await run({
+      root,
+      env: environment(),
+      mode: 'auto',
+      provider: scripted([{ text: 'done' }], (request) => requests.push(request)),
+    });
+
+    expect(result.code).toBe(0);
+    const system = requests.at(-1)?.system ?? '';
+    // a. The built-in core layer is the first thing the model reads.
+    expect(system.startsWith(CORE_FIXED_PROMPT)).toBe(true);
+    // b. The environment sentence names the real shell the shell tool runs on
+    //    this machine and the workspace root the run was given.
+    const sentence = environmentParagraph({ platform: process.platform, root });
+    expect(sentence).toContain(`The shell tool runs ${shellDescription(process.platform)}.`);
+    expect(system).toContain(sentence);
+    expect(system).toContain(`The workspace root is ${root}`);
+    // c. A solo run says no philosopher is watching.
+    expect(system).toContain('No philosopher is watching this run; you are working alone.');
+    expect(system).toContain(teamParagraph({ mode: 'solo', watchers: [] }));
+    // d. No PLATO.md: the bundled default is the PLATO.md layer.
+    expect(system).toContain(DEFAULT_PLATO_BODY);
+  });
+
+  it('names the team and lets a project PLATO.md replace the default while host facts stay', async () => {
+    const root = tempDir('plato-cli-prompt-root-');
+    const marker = 'PROJECT RULE: use tabs here; this file replaces the bundled default.';
+    writeFileSync(join(root, 'PLATO.md'), marker);
+    const requests: TurnRequest[] = [];
+    const observer: ChatProvider = {
+      id: 'openai',
+      async completeTurn(): Promise<TurnResponse> {
+        return {
+          content: [{ type: 'text', text: '{"action":"noop"}' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: 'stop',
+        };
+      },
+    };
+    const result = await run({
+      root,
+      env: environment(),
+      mode: 'auto',
+      team: 'duo',
+      provider: scripted([{ text: 'done.' }], (request) => requests.push(request)),
+      observerProvider: () => observer,
+    });
+
+    expect(result.code).toBe(0);
+    const system = requests.at(-1)?.system ?? '';
+    expect(system.startsWith(CORE_FIXED_PROMPT)).toBe(true);
+    // d. The project's own PLATO.md is sent; the bundled default is not.
+    expect(system).toContain(marker);
+    expect(system).not.toContain(DEFAULT_PLATO_BODY);
+    // c. The configured team's sentence names the philosopher that started.
+    expect(system).toContain('1 philosopher (Aristotle) is watching this run');
+    expect(system).toContain(teamParagraph({ mode: 'duo', watchers: ['Aristotle'] }));
+    expect(system).not.toContain('No philosopher is watching this run');
+    // b. Host facts are appended after the project file and survive it.
+    expect(system).toContain(environmentParagraph({ platform: process.platform, root }));
   });
 });
 
