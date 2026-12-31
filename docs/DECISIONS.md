@@ -15439,3 +15439,144 @@ continues). No Visual Studio source file changed.
   on `C:\Users\Applivity\Desktop\CviConnector\CviConnector\CviConnector.sln`
   showing his restored conversation; title `CviConnector - ConnectorService.cs
   - Microsoft Visual Studio`.
+
+**D49kt — `fmtTokens` uses k under a million and M from there on (not yet released; Core; Repairs; 2026-12-31).**
+
+`fmtTokens` in `packages/core/src/runtime/compactionCopy.ts` gains a million
+step: tokens of 999,950 or more read as M (`MILLION_THRESHOLD = 999_950`),
+so the k form never prints "1000.0k" after rounding. 18,948 reads "18.9k
+tok"; 1,234,567 reads "1.2M tok". Every caller of the shared formatter
+(compaction notices, the VS Code done line, CLI D49ku/D49kv) follows.
+
+- **Files.** `packages/core/src/runtime/compactionCopy.ts`; test
+  `packages/core/test/compactionCopy.test.ts` (+13 lines).
+- **Commits.** ce0e58a.
+- **Verification.** Core suite at `70a5f5b` (Docs re-run, clean worktree):
+  69 files, 1,834 passed | 1 skipped.
+
+**D49ku — the CLI observer summary reads token totals in k and M through the shared formatter (not yet released; CLI; Repairs; 2026-12-31).**
+
+`observerSummary` in `packages/cli/src/team.ts` uses core `fmtTokens` instead
+of `toLocaleString('en-US')`, so 18,948 reads "18.9k tok" and 1,234,567
+reads "1.2M tok".
+
+- **Files.** `packages/cli/src/team.ts`; test `packages/cli/test/team.test.ts`
+  (+35 lines).
+- **Commits.** fad0766.
+- **Verification.** CLI suite at `70a5f5b` (Docs re-run, clean worktree):
+  42 files, 624 passed.
+
+**D49kv — the CLI run closing line and the idle-compaction notice write token counts in k and M (not yet released; CLI; Repairs; 2026-12-31).**
+
+Parity with VS Code and with D49kt/D49ku. `summary` in
+`packages/cli/src/host.ts` now reads through `fmtTokens` with the " tok" tail
+left off (the line already says in/out): "2 turns · 1.2k in · 567 out". The
+local comma formatter (`formatCount`) is removed. The idle-compaction notice
+in `packages/cli/src/compaction.ts` reads "Compacted while idle at 18.9k tok
+— …"; the automatic and manual notices are unchanged.
+
+- **Files.** `packages/cli/src/host.ts`, `packages/cli/src/compaction.ts`;
+  tests `packages/cli/test/host.test.ts`, `test/compaction.test.ts`.
+- **Commits.** 01dab9d.
+- **Verification.** CLI suite at `70a5f5b` (Docs re-run, clean worktree):
+  42 files, 624 passed.
+
+**D49kr — six Settings fixes from the Visual Studio screens; done-line observer words and tokens (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+
+Founder findings (2026-12-31) on the shared Settings page, webview and host.
+Core D49kt (`ce0e58a`) gave `fmtTokens` its M step first.
+
+- **Project rules (webview).** The "Plato — project files" heading becomes
+  "Project rules" with a 6px gap before its "?" (only this heading changes);
+  the tooltip reads "Rules for Plato in this project. PLATO.md is yours to
+  edit; AGENTS.md and CLAUDE.md are read too when present."; the default
+  status reads "Default rules — no PLATO.md in this project yet."
+- **Plato's model (webview).** The Duo and Academy doer dropdown is replaced
+  by a read-only muted line — "Plato's model", the current model name and the
+  hint "changed in the chat window". No select, no change handler; the paint
+  hook stays, so it follows the composer picker. The Academy block's top rows
+  (name label and field, Plato's model line) sit at the member cards' content
+  edge; every label uses the same size and weight (11.5px, 400, muted) and
+  every control the same height (30px).
+- **Duo Model dropdown.** The "(same as Plato)" option is gone; the list is
+  the same real model names as Academy. With no model stored in DUO.yaml,
+  Plato's current model is shown as selected; picking a model posts save-duo
+  with it explicitly; leaving it untouched still follows Plato.
+- **Run clock (webview).** The status-bar ticker, the done line and the done
+  chip use the CLI's `formatDuration` — "45s", "11m 20s", "11m", "1h 5m",
+  "1h". Tool-call times (`spent`) are unchanged.
+- **Mode changes show at once.** On a real change the host pushes a muted
+  system row "Orchestration: <Solo, Duo or Academy> — applies from the next
+  message." to the chat log and posts it as a notice; the background settings
+  payload carries the same flash; a same-mode re-click posts neither.
+  `syncOrchChip` runs on background settings payloads, so the header chip
+  updates while Settings is closed.
+- **Done line (extension.ts).** The observer part now reads "observer 1 check
+  · 0 interventions", "observer 2 checks · 1 intervention", "observers 8
+  checks · 6 interventions" (CLI observerSummary words), and observer tokens
+  use core `fmtTokens` ("18.9k tok", "1.2M tok") instead of `toLocaleString`.
+- **Superseded the same day.** Clicking Academy when ACADEMY.yaml does not
+  exist showed an in-page confirm ("Academy needs a council file
+  (~/.plato/ACADEMY.yaml)…") and the run-time refusal named a council file;
+  D49kw removed both (no "council"; the default Academy is written and the
+  mode switches in one step).
+- **Tests.** New `orchestration-switch.test.mjs` (24 checks) and
+  `done-line.test.mjs` (12 checks); `intervention-budget`,
+  `settings-page-webview`; render `teams`, `modelsync` (rewritten),
+  `runstatus`, `scroll`.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`; tests
+  `orchestration-switch.test.mjs` (new), `done-line.test.mjs` (new),
+  `intervention-budget.test.mjs`, `settings-page-webview.test.mjs`;
+  `scripts/render/modelsync.mjs`, `runstatus.mjs`, `scroll.mjs`, `teams.mjs`.
+- **Commits.** 0c78aed.
+- **Verification.** VS Code suite 82/82 files pass; render suites 47/47;
+  `packages/vs` bundle builds clean.
+
+**D49kw — the Academy, never "council"; choosing Academy just works (not yet released; Core and VS Code; Capability; 2026-12-31).**
+
+Founder follow-up (2026-12-31) on the shared Settings page, webview and host.
+
+- **Nomenclature — no user-visible string says "council"** (comments and code
+  identifiers stay): the Academy mode card reads "Plato + several
+  philosophers steering the run."; the name field is labelled "Academy
+  name"; the default-Academy box reads "Default Academy: Plato with Aristotle
+  + Pythagoras. Switching to Academy, opening ACADEMY.yaml, or any change
+  here saves it to ~/.plato/ACADEMY.yaml."; the missing-file help reads "No
+  ~/.plato/ACADEMY.yaml yet — switching to Academy, opening ACADEMY.yaml, or
+  any change here saves the default Academy to it."; the remove tooltip is
+  "Remove this philosopher from the Academy."; the floor tooltip is "Academy
+  keeps at least two philosophers."; the footer note is "Plato is the doer;
+  each philosopher needs its own model. Academy keeps 2 to 5 philosophers,
+  and every philosopher can always speak."; the `plato.orchestration`
+  description in `package.json` names the Academy; core `config.ts` error:
+  "ACADEMY.yaml: N philosopher — an Academy needs at least 2" (was "a council
+  needs at least 2 (D47e)").
+- **Choosing Academy just works, like Duo.** The D49kr in-page confirm box,
+  its buttons and CSS are gone; the Academy card posts set-orchestration like
+  the Solo and Duo cards. When `~/.plato/ACADEMY.yaml` does not exist the host
+  writes the default Academy (the same body `open-academy` writes: Plato with
+  Aristotle + Pythagoras) and switches in the same step, with the ordinary
+  flash and muted chat line "Orchestration: Academy — applies from the next
+  message." An existing file is never overwritten; a failed write shows
+  "ACADEMY.yaml could not be created — <reason>" as an error flash and leaves
+  the mode as it was. At run start, Academy with the file missing (deleted
+  outside the app) writes the default Academy and continues; the "Academy
+  mode needs a council file …" refusal is removed. A broken or unparseable
+  file still refuses with its TeamConfigError message.
+- **Tests.** `orchestration-switch.test.mjs` rewritten for the new flow (34
+  checks); `settings-page-webview.test.mjs` pins the Academy copy, the
+  absence of any "council" string literal in the page script, the removed
+  confirm and the orchestration setting description; core `teams.test.ts`
+  asserts the new error text (core dist rebuilt; core suite 1,834 passed, 1
+  skipped); render `teams.mjs` (Academy click, no "council" in the Settings
+  text of every mode, the name field, tooltips, footer note) and
+  `providers.mjs`.
+- **Files.** `packages/core/src/teams/config.ts`,
+  `packages/core/test/teams.test.ts`; `packages/vscode/package.json`,
+  `src/extension.ts`, `src/webview.ts`; `packages/vscode/test/`
+  (orchestration-switch rewritten; settings-page-webview updated);
+  `scripts/render/providers.mjs`, `teams.mjs`.
+- **Commits.** 84b70a2.
+- **Verification.** VS Code suite 82/82 files pass; render 47/47;
+  `packages/vs` bundle builds clean; core suite at `70a5f5b` (Docs re-run,
+  clean worktree): 69 files, 1,834 passed | 1 skipped.
