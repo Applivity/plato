@@ -32,7 +32,6 @@ const readState = () => JSON.parse(readFileSync(stateFile, 'utf8'));
 
 const WINDOW = 50_000;
 settings['plato.orchestration'] = 'solo';
-settings['plato.memory.mode'] = 'full';
 settings['plato.compaction.threshold'] = 0.8;
 settings['plato.connections'][0].models = ['stub-model'];
 settings['plato.connections'][0].allModels = ['stub-model'];
@@ -165,98 +164,22 @@ try {
   });
   assert.equal(ringAfter.total, expected.total, 'the ring follows the folded raw history');
 
-  /* 4. Full -> Short removes the raw-fold boundary, so the next short request
-     carries the kept tail rows; raw storage is gone and an ordinary short
-     fold still works afterwards. */
-  const shortFrom = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  await memoryAfter(shortFrom, (m) => m.mode === 'short', 'switch short after fold');
-  await settle(300);
-  const afterShortSwitch = readState();
-  const rawLeft = Object.keys(afterShortSwitch).filter(
-    (k) => /^plato\.chat\..+\.raw$/.test(k) || /^plato\.chatMemory\./.test(k),
-  );
-  assert.equal(rawLeft.length, 0, 'raw storage is deleted on Full -> Short');
-  const logAfterShort = afterShortSwitch[logKey()];
-  assert.equal(
-    logAfterShort.filter((e) => e.k === 'compact' && e.rawFold === true).length,
-    0,
-    'raw-fold summary rows are removed from the log',
-  );
+  /* 4. D49ko: the Full -> Short switch UI is gone. A later turn replays the
+     folded raw history: the summary block plus the kept tail, never the
+     covered old answer. */
+  await ask(host, 'After fold?', 'After fold answer.');
+  const reqAfter = (await readStubLog()).log.find((e) => e.toolsOffered > 0);
+  assert.ok(reqAfter, 'the turn after the fold reached the model');
+  const saidAfter = reqAfter.userTexts.join('\n');
   assert.ok(
-    logAfterShort.some((e) => e.k === 'msg' && e.text === 'Keep question.'),
-    'kept tail rows remain in the log',
+    saidAfter.includes('[Summary of the earlier conversation]'),
+    'the next turn replays the summary block of the folded raw history',
   );
-  const shortSwitchNotice = posts
-    .slice(shortFrom)
-    .find((m) => m.type === 'notice');
+  assert.ok(saidAfter.includes('Keep question.'), 'and the kept tail');
   assert.equal(
-    shortSwitchNotice.text,
-    'Short notes from your next message on. Saved full results were deleted.',
-  );
-
-  await ask(host, 'Short follow-up?', 'Short tail reply.');
-  const shortReq = (await readStubLog()).log.find((e) => e.toolsOffered > 0);
-  assert.ok(shortReq, 'the short request reached the model');
-  assert.ok(
-    shortReq.userTexts.includes('Keep question.'),
-    'the next short request includes the kept tail rows',
-  );
-  assert.ok(
-    shortReq.userTexts.includes('Old question.'),
-    'and earlier row-log messages too',
-  );
-  assert.equal(
-    shortReq.userTexts.some((t) => t.startsWith('[Summary of the earlier conversation]')),
+    saidAfter.includes('OLD_ANSWER_MARKER_8e2f'),
     false,
-    'the removed raw-fold summary is not used as a short boundary',
-  );
-  assert.equal(
-    Object.keys(readState()).filter(
-      (k) => /^plato\.chat\..+\.raw$/.test(k) || /^plato\.chatMemory\./.test(k),
-    ).length,
-    0,
-    'short runs save no raw storage',
-  );
-
-  /* Ordinary short fold still writes an untagged compact row. */
-  const shortFoldFrom = posts.length;
-  host.receive({ type: 'slash-run', id: 'compact', text: 'shortfocus' });
-  const shortFoldNotice = await waitPost(
-    (m) => m.type === 'notice' && String(m.text).startsWith('Summary added for'),
-    'short compact notice',
-    shortFoldFrom,
-    30_000,
-  );
-  await settle(300);
-  assert.ok(
-    shortFoldNotice.text.includes('as you asked. Nothing was removed from the transcript.'),
-    shortFoldNotice.text,
-  );
-  const shortSumReq = (await readStubLog()).log.find(
-    (e) =>
-      e.toolsOffered === 0 &&
-      Array.isArray(e.userTexts) &&
-      e.userTexts.some((t) => t.includes('shortfocus')),
-  );
-  assert.ok(shortSumReq, 'the short fold summariser received its focus');
-  const afterShortFold = readState()[logKey()];
-  const shortCompacts = afterShortFold.filter((e) => e.k === 'compact');
-  assert.equal(
-    shortCompacts.filter((e) => e.rawFold === true).length,
-    0,
-    'no raw-fold tag on an ordinary short fold row',
-  );
-  assert.ok(
-    shortCompacts.length >= 1 && shortCompacts.every((e) => e.rawFold !== true),
-    'the ordinary short fold row is present and untagged',
-  );
-  assert.equal(
-    Object.keys(readState()).filter(
-      (k) => /^plato\.chat\..+\.raw$/.test(k) || /^plato\.chatMemory\./.test(k),
-    ).length,
-    0,
-    'short fold leaves no raw storage',
+    'the covered old answer stays folded away',
   );
 
   console.log('plato memory compact: checks passed');

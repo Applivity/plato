@@ -7,8 +7,8 @@
  *   - the live tool message and the restored transcript show the digest only,
  *     never the excerpt;
  *   - the retained ring grows on the user row and again on the tool row;
- *   - the live working-context peak is a separate payload field and never
- *     replaces the retained total;
+ *   - D49ko: every chat runs Full results, so the ring follows the live full
+ *     context (peak and retained total are the same figure below the cap);
  *   - a reload recomputes the same retained total from stored rows and inputs;
  *   - a legacy chat with rows and no snapshot computes fallback overhead and
  *     re-posts the recomputed ring when the model switches windows.
@@ -100,27 +100,37 @@ try {
   assert.ok(afterTool, 'context is updated while the run is still running');
   assert.equal(afterTool.running, true);
   assert.ok(afterTool.receipts > 0, 'the tool row fills the receipts bucket');
-  assert.ok(afterTool.total > beforeTool.total, 'the ring grows with the tool receipt');
-  const duringAfter = posts
+  // D49ko: every chat runs Full results. The retained ring follows the live
+  // full context, so it grows once the tool result is in the retained raw
+  // history (the live working-context peak and the retained total are the same
+  // figure below the threshold cap).
+  const runningAfterTool = posts
     .slice(toolDoneAt)
-    .filter((m) => m.type === 'context' && m.running === true)
-    .at(-1);
+    .filter((m) => m.type === 'context' && m.running === true);
   assert.ok(
-    duringAfter.peak > duringAfter.total + 1000,
-    'the live working-context peak (full tool output) is separate from retained memory',
+    runningAfterTool.some((m) => m.total > beforeTool.total),
+    'the ring grows once the tool result fills the receipts bucket',
+  );
+  const duringAfter = runningAfterTool.at(-1);
+  assert.ok(
+    duringAfter.peak >= duringAfter.total,
+    'the live peak is never below the retained total',
   );
   const idle = posts
     .slice(mark)
     .filter((m) => m.type === 'context' && m.running === false)
     .at(-1);
   assert.ok(idle, 'the run ends with an idle retained context');
-  assert.ok(idle.total > afterTool.total, 'the final reply row grows the retained ring');
+  assert.ok(idle.total > beforeTool.total, 'the final reply row grows the retained ring');
   assert.equal(
     idle.peak,
     Math.max(...posts.slice(mark).filter((m) => m.type === 'context').map((m) => m.peak ?? 0)),
     'the idle peak is the highest live context this run reached',
   );
-  assert.ok(idle.peak > idle.total + 1000, 'the ring never uses the live total');
+  assert.ok(
+    idle.total === idle.peak || idle.total === duringAfter.total,
+    'full results: the retained ring follows the live full total (capped at the threshold)',
+  );
 
   /* 4. reload recomputes the same retained figure and strips the excerpt */
   const mark2 = posts.length;

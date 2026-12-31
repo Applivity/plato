@@ -245,39 +245,43 @@ try {
       );
     }
 
-    // A later turn replays the newest PDF only.
+    // D49ko: every chat runs Full results, so a later turn replays the exact
+    // raw conversation — both PDFs as they were sent. (The newest-one replay
+    // rule with placeholders belongs to the hidden Short notes path.)
     done = await ask(h4, 'Which one changed?', 'The second.');
     assert.equal(done.type, 'done', JSON.stringify(done));
     calls = await agentCalls();
-    assert.equal(calls.at(-1).documentParts, 1, 'the newest PDF replays');
-    assert.deepEqual(calls.at(-1).documentNames, ['two.pdf'], 'and it is the newest one');
-    assert.ok(
+    assert.equal(calls.at(-1).documentParts, 2, 'full raw replay carries both PDFs again');
+    assert.deepEqual(calls.at(-1).documentNames, ['one.pdf', 'two.pdf'], 'as they were sent');
+    assert.equal(
       calls.at(-1).userTexts.some((t) => t.includes('[PDF: one.pdf — not included]')),
-      'the older PDF keeps a placeholder',
+      false,
+      'no PDF is replaced by a placeholder in full raw replay',
     );
 
-    // Gone: the next turn says so, and nothing crashes.
+    // Gone from disk: full raw replay sends the stored bytes from the raw
+    // history, so the turn still carries both PDFs and nothing crashes.
     rmSync(p2);
     done = await ask(h4, 'And now?', 'The file is gone.');
     assert.equal(done.type, 'done', JSON.stringify(done));
     calls = await agentCalls();
-    assert.equal(calls.at(-1).documentParts, 0, 'a deleted PDF is not re-sent');
-    assert.ok(
-      calls.at(-1).userTexts.some((t) => t.includes('[PDF: two.pdf — no longer available]')),
-      'the turn says the file is gone',
+    assert.equal(calls.at(-1).documentParts, 2, 'the stored raw PDF bytes still replay');
+    assert.equal(
+      calls.at(-1).userTexts.some((t) => t.includes('no longer available')),
+      false,
+      'raw replay needs no "no longer available" note',
     );
 
-    // Changed: the digest refuses it rather than send stale bytes.
+    // Changed on disk: the raw history still holds the bytes that were sent.
     writeFileSync(p2, fakePdf(50 * 1024, 'changed'));
     done = await ask(h4, 'And now?', 'The file changed.');
     assert.equal(done.type, 'done', JSON.stringify(done));
     calls = await agentCalls();
-    assert.equal(calls.at(-1).documentParts, 0, 'a changed PDF is refused');
-    assert.ok(
-      calls.at(-1).userTexts.some(
-        (t) => t.includes('[PDF: two.pdf — changed since it was sent]'),
-      ),
-      'and the turn says the file changed',
+    assert.equal(calls.at(-1).documentParts, 2, 'changed bytes on disk do not change raw replay');
+    assert.equal(
+      calls.at(-1).userTexts.some((t) => t.includes('changed since it was sent')),
+      false,
+      'and no "changed" note is needed for the stored raw bytes',
     );
     await h4.panel().disposeAsync();
   }

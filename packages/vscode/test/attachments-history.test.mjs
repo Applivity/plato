@@ -11,12 +11,15 @@
  *
  *   1. the stored row records the attachments — an image by path, name, size,
  *      mime and a digest of its bytes; a text file by its exact body;
- *   2. nothing stored carries image bytes or base64, in workspaceState, the
- *      History archive or a run record;
+ *   2. no stored LOG ROW, History row or run record carries image bytes or
+ *      base64. D49ko: every chat runs Full results, so the exact raw
+ *      conversation — including the image bytes the model saw — lives in the
+ *      per-chat raw-history store (the one place bytes are kept);
  *   3. a follow-up request carries the earlier text body and the image bytes;
  *   4. a file that changed, or is gone, becomes an honest note — never stale
  *      bytes and never a silent gap;
- *   5. six images replay as only the newest three, each older one a placeholder;
+ *   5. six images replay verbatim in full mode (the newest-five rule belongs
+ *      to the hidden Short notes replay path);
  *   6. a queued message carries what was attached when it was queued;
  *   7. the restored page payload keeps only what a marker needs.
  */
@@ -117,12 +120,22 @@ function filesUnder(dir) {
 }
 
 /**
- * No base64 image bytes anywhere a conversation is kept. The PNG's own base64
- * prefix is the witness: if the bytes were ever stored, this finds them.
+ * No base64 image bytes in any stored LOG ROW, History row or run record.
+ * D49ko: Full results keeps the exact raw conversation — including the image
+ * bytes the model saw — in the per-chat raw-history store, so that key (and
+ * its archived copy) is the one place bytes live; nothing else may carry them.
  */
 function assertNoImageBytes(where) {
   const bad = 'iVBORw0KGgo';
-  for (const f of [...filesUnder(STATE), ...filesUnder(PLATO_HOME)]) {
+  const st = state();
+  for (const [k, v] of Object.entries(st)) {
+    if (/\.raw$/.test(k) || /^plato\.chatMemory\./.test(k)) continue;
+    assert.ok(
+      !JSON.stringify(v).includes(bad),
+      `${where}: workspace-state key ${k} carries base64 image bytes`,
+    );
+  }
+  for (const f of filesUnder(PLATO_HOME)) {
     if (!f.endsWith('.json') && !f.endsWith('.jsonl')) continue;
     const text = readFileSync(f, 'utf8');
     assert.ok(
@@ -180,6 +193,11 @@ try {
     'no stored row carries an images field',
   );
   assertNoImageBytes('after a send');
+  const rawKeyNow = Object.keys(state()).find((k) => /^plato\.chat\..+\.raw$/.test(k));
+  assert.ok(
+    rawKeyNow !== undefined && stateJson().includes('iVBORw0KGgo'),
+    'D49ko: Full results keeps the exact raw conversation (with the image bytes) in its per-chat raw key',
+  );
   assert.equal(
     readRuns().flatMap((r) => r.events).some((e) => JSON.stringify(e).includes('iVBORw0KGgo')),
     false,
@@ -347,8 +365,7 @@ try {
   }
 
   /* ================================================================ */
-  /* 4. Six images: only the newest five replay, the rest are said.   */
-  /* ================================================================ */
+  /* 4. Six images: Full results replays all six verbatim. */
   {
     const h3 = await startHost();
     const six = [];
@@ -362,12 +379,12 @@ try {
     await ask(h3, 'What is in them?', 'The same pixel, six times.');
     const calls = await agentCalls();
     const c = calls[calls.length - 1];
-    assert.equal(c.imageParts, 5, 'exactly the newest five images replay');
+    assert.equal(c.imageParts, 6, 'D49ko: Full results replays all six images from raw history');
     const said = c.userTexts.join('\n');
     assert.equal(
       (said.match(/\[image: [^\]]*not included\]/g) || []).length,
-      1,
-      'the older image stays in the turn as a text placeholder',
+      0,
+      'no image is replaced by a placeholder in full raw replay',
     );
     await h3.panel().disposeAsync();
   }

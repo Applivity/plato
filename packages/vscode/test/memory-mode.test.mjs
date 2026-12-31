@@ -1,22 +1,21 @@
 /**
- * 2026-12-19: Plato Memory mode selection, per-chat persistence and the
- * default-for-new-chats rule through the compiled host.
- *
- * Proves:
- *   - the Settings page payload exposes the Plato Memory default and the
- *     per-chat memory state starts at Short notes;
- *   - changing the Settings default does not move the open chat; a new chat
- *     takes the new default;
- *   - each chat persists its own memoryMode; reopen/resume keeps it, and a
- *     legacy chat with no mode stays Short notes even when the default is full;
- *   - switching in-chat posts the exact notice row (persisted so a reload
- *     shows it), hasRaw is honest, and Full -> Short deletes raw storage.
+ * D49ko (founder decision 2026-12-31): every chat runs Full results; Short
+ * notes is hidden from users. Through the compiled host this proves:
+ *   - a fresh chat runs full: the memory payload says full, a run saves the
+ *     exact raw history, and the next message replays it;
+ *   - a chat stored with memoryMode 'short' loads as full, writes no mode
+ *     key, and its next message carries the earlier turns as the canonical
+ *     short-to-raw prefix (core's shortHistoryToRawMessages), then raw turns;
+ *   - the old UI messages (set-memory-mode, set-memory-default) are ignored:
+ *     the mode stays full, raw history is kept, no switch notice appears;
+ *   - reopening a chat archived while Short (from History) loads it as full.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  ROOT,
   STATE,
   posts,
   readStubLog,
@@ -57,8 +56,15 @@ function logKey() {
   return key;
 }
 
+function rawKeys(state = readState()) {
+  return Object.keys(state).filter(
+    (k) => /^plato\.chat\..+\.raw$/.test(k) || /^plato\.chatMemory\./.test(k),
+  );
+}
+
 async function ask(host, text, answer) {
   await setScript([{ text: answer }], []);
+  const logFrom = (await readStubLog()).log.length;
   const from = posts.length;
   host.receive({ type: 'ask', text });
   const done = await waitPost(
@@ -69,161 +75,98 @@ async function ask(host, text, answer) {
   );
   assert.equal(done.type, 'done', JSON.stringify(done));
   await settle();
-  return done;
+  const worker = (await readStubLog()).log.slice(logFrom)
+    .filter((e) => e.toolsOffered > 0);
+  return { done, from, worker };
 }
+
+const MARKER = 'RAW_REPLAY_MARKER_5a1c';
+writeFileSync(join(ROOT, 'mode.txt'), 'A'.repeat(3000) + MARKER + 'B'.repeat(1000), 'utf8');
 
 let failure = null;
 try {
-  /* 1. default short, settings payload, default change does not move chat */
+  /* 1. Fresh chat runs Full results. */
   const host = await startHost();
   const initial = await memoryAfter(0, () => true, 'initial memory state');
-  assert.equal(initial.mode, 'short', 'new chat defaults to Short notes');
+  assert.equal(initial.mode, 'full', 'a fresh chat runs Full results');
   assert.equal(initial.pending, null);
   assert.equal(initial.working, false);
   assert.equal(initial.hasRaw, false);
-  assert.equal(initial.overflow, null);
-  assert.equal(initial.defaultMode, 'short');
+  assert.equal(initial.defaultMode, 'full', 'the payload always says full');
 
+  // A tool run saves raw history; the next message replays its exact result.
+  await setScript(
+    [
+      { calls: [{ tool: 'read_file', args: { path: 'mode.txt' } }] },
+      { text: 'Read it.' },
+    ],
+    [],
+  );
   let from = posts.length;
-  host.receive({ type: 'openSettings' });
-  const st0 = await waitPost((m) => m.type === 'settings', 'settings page', from);
-  assert.equal(st0.memory.defaultMode, 'short', 'Settings exposes defaultMode short');
-
-  await ask(host, 'First question.', 'First answer.');
-  assert.equal(readState()[logKey().replace(/\.log$/, '.memoryMode')], 'short');
-
-  from = posts.length;
-  host.receive({ type: 'set-memory-default', value: 'full' });
-  const st1 = await waitPost(
-    (m) => m.type === 'settings' && m.memory && m.memory.defaultMode === 'full',
-    'settings default full',
+  host.receive({ type: 'ask', text: 'Read mode.txt.' });
+  let done = await waitPost(
+    (m) => m.type === 'done' || m.type === 'error',
+    'tool run',
     from,
+    60_000,
   );
-  assert.equal(st1.memory.defaultMode, 'full');
-  // The open chat keeps its own mode; a run still starts in Short notes.
-  await setScript([{ text: 'Still short.' }], []);
-  from = posts.length;
-  host.receive({ type: 'ask', text: 'Second question.' });
-  await waitPost((m) => m.type === 'done' || m.type === 'error', 'second run', from, 60_000);
-  const duringShort = posts
-    .slice(from)
-    .filter((m) => m.type === 'memory')
-    .find((m) => m.working === true);
-  assert.ok(duringShort, 'memory state is posted as working');
-  assert.equal(duringShort.mode, 'short', 'changing the default never moves the open chat');
-  assert.equal(
-    readState()[logKey().replace(/\.log$/, '.memoryMode')],
-    'short',
-    'the open chat stays short after the default change',
-  );
+  assert.equal(done.type, 'done', JSON.stringify(done));
   await settle();
-
-  /* 2. new chat takes the new default */
-  from = posts.length;
-  host.receive({ type: 'newChat', fromHeader: true });
-  await waitPost((m) => m.type === 'restore', 'new chat restore', from);
-  const newMem = await memoryAfter(from, (m) => m.working === false, 'new chat memory');
-  assert.equal(newMem.mode, 'full', 'a new chat takes the Settings default');
-  assert.equal(newMem.defaultMode, 'full');
-  assert.equal(
-    readState()[logKey().replace(/\.log$/, '.memoryMode')],
-    'full',
-    'the new chat stores its mode',
-  );
-
-  /* 3. changing the default back does not move the current full chat */
-  from = posts.length;
-  host.receive({ type: 'set-memory-default', value: 'short' });
-  await waitPost(
-    (m) => m.type === 'settings' && m.memory && m.memory.defaultMode === 'short',
-    'settings default back to short',
-    from,
-  );
-  await setScript([{ text: 'Full reply.' }], []);
-  from = posts.length;
-  host.receive({ type: 'ask', text: 'Full question.' });
-  await waitPost((m) => m.type === 'done' || m.type === 'error', 'full run', from, 60_000);
-  const duringFull = posts
-    .slice(from)
-    .filter((m) => m.type === 'memory')
-    .find((m) => m.working === true);
-  assert.ok(duringFull, 'working memory state posted for the full chat');
-  assert.equal(duringFull.mode, 'full', 'the open full chat is not moved by the default');
-  await settle();
-  const stFull = readState();
   const tabRaw = logKey().replace(/\.log$/, '.raw');
-  assert.ok(Array.isArray(stFull[tabRaw]) && stFull[tabRaw].length > 0, 'full run saved raw history');
-  assert.equal(stFull[logKey().replace(/\.log$/, '.memoryMode')], 'full');
-
-  /* 4. an explicit in-chat switch to short deletes raw and shows the notice */
-  from = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  const switched = await memoryAfter(from, (m) => m.mode === 'short', 'switch short');
-  assert.equal(switched.mode, 'short');
-  assert.equal(switched.hasRaw, false);
+  const raw1 = readState()[tabRaw];
+  assert.ok(Array.isArray(raw1) && JSON.stringify(raw1).includes(MARKER),
+    'the fresh chat saved the exact raw history under the tab raw key');
   assert.equal(
-    readState()[tabRaw],
-    undefined,
-    'Full -> Short deletes the saved raw results',
+    JSON.stringify(readState()[logKey()]).includes(MARKER),
+    false,
+    'the row log carries no raw content',
   );
-  const notice = posts.slice(from).find((m) => m.type === 'notice');
-  assert.ok(notice, 'a short notice row is posted');
-  assert.equal(
-    notice.text,
-    'Short notes from your next message on. Saved full results were deleted.',
-  );
-  const logAfterSwitch = readState()[logKey()];
-  const row = logAfterSwitch.find(
-    (e) => e.k === 'msg' && e.text === notice.text,
-  );
-  assert.ok(row, 'the notice row is persisted in the chat log');
-  assert.equal(row.cls, 'sys', 'the notice is a system row, not a model message');
+  const during = posts.slice(from).filter((m) => m.type === 'memory');
+  assert.ok(during.length > 0 && during.every((m) => m.mode === 'full'),
+    'every memory payload says full');
 
-  /* 5. no raw and no earlier messages: the plain notices */
-  from = posts.length;
-  host.receive({ type: 'newChat', fromHeader: true });
-  await waitPost((m) => m.type === 'restore', 'new empty chat', from);
-  const emptyMem = await memoryAfter(from, (m) => m.working === false, 'empty chat memory');
-  assert.equal(emptyMem.mode, 'short', 'new chat takes the current default short');
-  from = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'full' });
-  await memoryAfter(from, (m) => m.mode === 'full', 'switch full empty');
-  const fullNotice = posts.slice(from).find((m) => m.type === 'notice');
-  assert.equal(fullNotice.text, 'Full results from your next message on.');
-  from = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  await memoryAfter(from, (m) => m.mode === 'short', 'switch short empty');
-  const plainNotice = posts.slice(from).find((m) => m.type === 'notice');
-  assert.equal(plainNotice.text, 'Short notes from your next message on.');
-
-  /* 6. Short -> Full with earlier messages uses the earlier-messages sentence */
-  await ask(host, 'Earlier short question.', 'Earlier short answer.');
-  from = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'full' });
-  await memoryAfter(from, (m) => m.mode === 'full', 'switch full with earlier');
-  const earlierNotice = posts.slice(from).find((m) => m.type === 'notice');
-  assert.equal(
-    earlierNotice.text,
-    'Full results from your next message on. Earlier messages stay short notes.',
-  );
-
-  /* 7. reload keeps the chat's own mode and shows its persisted notice row */
-  const beforeReload = readState()[logKey().replace(/\.log$/, '.memoryMode')];
-  assert.equal(beforeReload, 'full');
-  from = posts.length;
-  await startHost();
-  const reloadedMem = await memoryAfter(from, () => true, 'reload memory');
-  assert.equal(reloadedMem.mode, 'full', 'reopen keeps the chat mode after reload');
-  const restored = posts.slice(from).find((m) => m.type === 'restore');
+  const second = await ask(host, 'What did it say?', 'It said A.');
   assert.ok(
-    restored.log.some((e) => e.k === 'msg' && e.text === earlierNotice.text),
-    'reopened chat shows the persisted switch notice row',
+    second.worker[0].toolResults.some((r) => r.head.includes(MARKER)),
+    'the next message replays the raw tool result (Full results)',
   );
 
-  /* 8. a legacy chat with no stored mode is Short even when default is full */
-  settings['plato.memory.mode'] = 'full';
-  const logKeyNow = logKey();
-  const tabId = logKeyNow.slice('plato.chat.'.length, -'.log'.length);
+  // No per-tab memory mode key is ever written.
+  assert.equal(
+    Object.keys(readState()).some((k) => /\.memoryMode$/.test(k)),
+    false,
+    'the per-tab memory mode key is not written',
+  );
+
+  /* 2. The old UI messages are ignored; raw history is kept. */
+  from = posts.length;
+  host.receive({ type: 'set-memory-mode', value: 'short' });
+  host.receive({ type: 'set-memory-default', value: 'short' });
+  await settle(300);
+  assert.ok(
+    !posts.slice(from).some((m) => m.type === 'notice'),
+    'no switch notice is posted for the removed messages',
+  );
+  assert.ok(
+    posts.slice(from).filter((m) => m.type === 'memory')
+      .every((m) => m.mode === 'full' && m.pending === null),
+    'any memory payload posted still says full with nothing queued',
+  );
+  assert.ok(Array.isArray(readState()[tabRaw]), 'the saved raw history is kept');
+  const third = await ask(host, 'Still full?', 'Still full.');
+  assert.ok(
+    third.worker[0].toolResults.some((r) => r.head.includes(MARKER)),
+    'the chat still replays its raw history after the ignored messages',
+  );
+  assert.equal(
+    Object.keys(readState()).some((k) => /\.memoryMode$/.test(k)),
+    false,
+    'still no per-tab memory mode key',
+  );
+
+  /* 3. A chat stored with mode 'short' loads as full and the next message
+        carries the canonical prefix of its earlier turns. */
+  const tabId = 'legacy-short';
   mkdirSync(STATE, { recursive: true });
   writeFileSync(
     stateFile,
@@ -231,132 +174,96 @@ try {
       'plato.chat.tabIndex': [{ id: tabId, createdAt: Date.now() }],
       'plato.chat.tabsMigrated': true,
       [`plato.chat.${tabId}.log`]: [
-        { k: 'msg', cls: 'you', who: 'You', text: 'Old question.' },
+        { k: 'msg', cls: 'you', who: 'You', text: 'Earlier short question.' },
+        { k: 'msg', cls: 'bot', who: 'Plato', text: 'Earlier short answer.' },
       ],
-      [`plato.chat.${tabId}.title`]: 'Legacy',
+      [`plato.chat.${tabId}.title`]: 'Stored short',
       [`plato.chat.${tabId}.mode`]: 'edit',
+      [`plato.chat.${tabId}.memoryMode`]: 'short',
     }),
   );
   from = posts.length;
-  await startHost();
-  const legacyMem = await memoryAfter(from, () => true, 'legacy memory');
-  assert.equal(legacyMem.mode, 'short', 'a legacy chat with no mode stays Short notes');
+  const host2 = await startHost();
+  const loaded = await memoryAfter(from, () => true, 'stored-short chat loads');
+  assert.equal(loaded.mode, 'full', 'a chat stored with short loads as full');
+  assert.equal(loaded.pending, null);
+  // The seeded legacy key (written by an older version) is left untouched and
+  // no new per-tab mode key is written.
   assert.equal(
-    readState()[`plato.chat.${tabId}.memoryMode`],
+    readState()['plato.chat.legacy-short.memoryMode'],
     'short',
-    'the legacy chat is pinned to short',
+    'loading the stored-short chat does not rewrite its old mode key',
+  );
+  assert.equal(
+    Object.keys(readState()).filter((k) => /\.memoryMode$/.test(k)).join('|'),
+    'plato.chat.legacy-short.memoryMode',
+    'no per-tab mode key is written by the host',
+  );
+  const prefixed = await ask(host2, 'Third full question.', 'Third full answer.');
+  const req = prefixed.worker[0];
+  assert.ok(req, 'the first message of the stored-short chat reached the model');
+  assert.ok(req.userTexts.includes('Earlier short question.'),
+    'the earlier user turn is replayed as part of the canonical prefix');
+  assert.ok(req.userTexts.includes('Third full question.'), 'the new message is sent');
+  // The request carries the prefix (user + assistant turns) before the new
+  // message; the stub counts every message, and the user texts show the
+  // earlier user turn.
+  assert.ok(req.messages >= 3,
+    'the prefix keeps the earlier exchange before the new message: ' + req.messages);
+  const raw2 = readState()[`plato.chat.${tabId}.raw`];
+  assert.ok(
+    Array.isArray(raw2)
+      && JSON.stringify(raw2).includes('Earlier short question.')
+      && JSON.stringify(raw2).includes('Third full answer.'),
+    'raw history now holds the prefix plus the new raw turn',
   );
 
-  /* 9. defensive load cleanup: a Short tab log carrying a stale rawFold row
-     is cleaned and persisted before any short request. */
-  settings['plato.memory.mode'] = 'short';
-  writeFileSync(
-    stateFile,
-    JSON.stringify({
-      'plato.chat.tabIndex': [{ id: 'legacy', createdAt: Date.now() }],
-      'plato.chat.tabsMigrated': true,
-      'plato.chat.legacy.log': [
-        { k: 'msg', cls: 'you', who: 'You', text: 'Before raw fold.' },
-        { k: 'msg', cls: 'bot', who: 'Plato', text: 'Answer before raw fold.' },
-        { k: 'compact', text: 'Field test run', rawFold: true },
-        { k: 'msg', cls: 'you', who: 'You', text: 'Kept after raw fold.' },
-        { k: 'msg', cls: 'bot', who: 'Plato', text: 'Kept answer after raw fold.' },
-      ],
-      'plato.chat.legacy.title': 'Bad short state',
-      'plato.chat.legacy.mode': 'edit',
-      'plato.chat.legacy.memoryMode': 'short',
-    }),
-  );
-  from = posts.length;
-  const host9 = await startHost();
-  const mem9 = await memoryAfter(from, () => true, 'cleaned short tab');
-  assert.equal(mem9.mode, 'short');
-  await settle();
-  const log9 = readState()['plato.chat.legacy.log'];
-  assert.equal(
-    log9.filter((e) => e.k === 'compact' && e.rawFold === true).length,
-    0,
-    'constructor strips rawFold rows from a Short chat log and persists it',
-  );
-  assert.ok(
-    log9.some((e) => e.k === 'msg' && e.text === 'Kept after raw fold.'),
-    'kept rows stay after load cleanup',
-  );
-  const restored9 = posts
-    .slice(from)
-    .find((m) => m.type === 'restore');
-  assert.equal(
-    restored9.log.some((e) => e.k === 'compact' && e.rawFold === true),
-    false,
-    'the restored transcript has no rawFold boundary',
-  );
-  await ask(host9, 'Next short question.', 'Short reply.');
-  const req9 = (await readStubLog()).log.find((e) => e.toolsOffered > 0);
-  assert.ok(
-    req9.userTexts.includes('Kept after raw fold.'),
-    'the first short request after load carries the kept rows',
-  );
-
-  /* 10. defensive resume cleanup: reopening a Short saved chat with a stale
-     rawFold row strips it before the restore and the next short request. */
-  const savedBad = {
-    id: 'saved-bad',
-    title: 'Saved bad short',
+  /* 4. Reopening a chat archived while Short (History) loads it as full. */
+  const savedShort = {
+    id: 'saved-short',
+    title: 'Saved short chat',
     ts: new Date().toISOString(),
     memoryMode: 'short',
     log: [
-      { k: 'msg', cls: 'you', who: 'You', text: 'Saved before raw fold.' },
-      { k: 'msg', cls: 'bot', who: 'Plato', text: 'Saved answer before.' },
-      { k: 'compact', text: 'Field test run', rawFold: true },
-      { k: 'msg', cls: 'you', who: 'You', text: 'Saved kept after raw fold.' },
-      { k: 'msg', cls: 'bot', who: 'Plato', text: 'Saved kept answer.' },
+      { k: 'msg', cls: 'you', who: 'You', text: 'Archived short question.' },
+      { k: 'msg', cls: 'bot', who: 'Plato', text: 'Archived short answer.' },
     ],
   };
   writeFileSync(
     stateFile,
     JSON.stringify({
-      'plato.chat.tabIndex': [{ id: 'legacy', createdAt: Date.now() }],
+      'plato.chat.tabIndex': [{ id: 't-empty', createdAt: Date.now() }],
       'plato.chat.tabsMigrated': true,
-      'plato.chat.legacy.log': [],
-      'plato.chat.legacy.title': '',
-      'plato.chat.legacy.mode': 'edit',
-      'plato.chat.legacy.memoryMode': 'short',
-      'plato.chatSessions': [savedBad],
+      'plato.chat.t-empty.log': [],
+      'plato.chat.t-empty.title': '',
+      'plato.chat.t-empty.mode': 'edit',
+      'plato.chatSessions': [savedShort],
     }),
   );
   from = posts.length;
-  const host10 = await startHost();
-  const resumeMark = posts.length;
-  host10.receive({ type: 'resumeChat', id: savedBad.id });
-  await waitPost((m) => m.type === 'restore', 'the resumed chat restore', resumeMark);
-  await memoryAfter(resumeMark, (m) => m.mode === 'short', 'resumed short memory');
-  await settle();
-  const log10 = readState()['plato.chat.legacy.log'];
-  assert.equal(
-    log10.filter((e) => e.k === 'compact' && e.rawFold === true).length,
-    0,
-    'resumeSession strips rawFold rows from a Short chat log and persists it',
-  );
+  const host3 = await startHost();
+  const resumeFrom = posts.length;
+  host3.receive({ type: 'resumeChat', id: savedShort.id });
+  await waitPost((m) => m.type === 'restore', 'the resumed chat restore', resumeFrom);
+  const resumedMem = await memoryAfter(resumeFrom, (m) => m.working === false, 'resumed short chat');
+  assert.equal(resumedMem.mode, 'full', 'a chat archived while Short reopens as full');
+  assert.equal(resumedMem.pending, null);
+  const resumed = await ask(host3, 'After resume question.', 'Resume reply.');
+  const req3 = resumed.worker[0];
+  assert.ok(req3.userTexts.includes('Archived short question.'),
+    'the resumed chat replays its earlier turns through the canonical prefix');
+  assert.ok(req3.userTexts.includes('After resume question.'), 'and the new message');
+  assert.ok(req3.messages >= 3,
+    'the prefix keeps the earlier exchange before the new message: ' + req3.messages);
+  const resumedRaw = readState()['plato.chatMemory.' + savedShort.id];
   assert.ok(
-    log10.some((e) => e.k === 'msg' && e.text === 'Saved kept after raw fold.'),
-    'kept rows stay after resume cleanup',
-  );
-  const restored10 = posts
-    .slice(resumeMark)
-    .find((m) => m.type === 'restore');
-  assert.equal(
-    restored10.log.some((e) => e.k === 'compact' && e.rawFold === true),
-    false,
-    'the resumed transcript has no rawFold boundary',
-  );
-  await ask(host10, 'After resume question.', 'Resume reply.');
-  const req10 = (await readStubLog()).log.find((e) => e.toolsOffered > 0);
-  assert.ok(
-    req10.userTexts.includes('Saved kept after raw fold.'),
-    'the first short request after resume carries the kept rows',
+    Array.isArray(resumedRaw)
+      && JSON.stringify(resumedRaw).includes('Archived short answer.')
+      && JSON.stringify(resumedRaw).includes('Resume reply.'),
+    'raw history is saved under the archived chat\'s key with the prefix and the new turn',
   );
 
-  console.log('plato memory mode: checks passed');
+  console.log('plato memory mode: every chat runs full; stored-short loads through the prefix');
 } catch (e) {
   failure = e;
   console.error(e);

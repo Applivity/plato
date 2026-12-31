@@ -7,14 +7,12 @@
  *     records or any page message;
  *   - the next turn replays the exact raw tool result (a marker deep in the
  *     file beyond the Short notes excerpt);
- *   - Full -> Short deletes every raw storage key and later turns replay the
- *     short log only;
  *   - the ring follows the full raw history;
  *   - archiving moves raw history to the saved chat's own local key, keeps it
  *     out of the shared chat list, and resuming restores it;
- *   - a pending switch during a run applies after the reply: Full -> Short
- *     deletes and never saves that run's raw, Short -> Full starts raw with
- *     the next message, and switching back cancels the pending switch.
+ *   - D49ko (founder 2026-12-31): every chat runs Full results; the Short
+ *     notes switch UI is gone, so the old switch/pending cases were removed
+ *     from this suite (the engine stays in the code).
  */
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
@@ -38,7 +36,6 @@ const stateFile = join(STATE, 'workspace-state.json');
 const readState = () => JSON.parse(readFileSync(stateFile, 'utf8'));
 
 settings['plato.orchestration'] = 'solo';
-settings['plato.memory.mode'] = 'full';
 settings['plato.connections'][0].models = ['stub-model'];
 settings['plato.connections'][0].allModels = ['stub-model'];
 settings['plato.connections'][0].pool = [{ id: 'stub-model', maxContext: 200_000 }];
@@ -210,35 +207,8 @@ try {
     'replay does not leak raw content to the page',
   );
 
-  /* 3. Full -> Short idle deletes all raw storage; later turns are short */
-  const cutFrom = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  const cutMem = await memoryAfter(cutFrom, (m) => m.mode === 'short', 'switch short');
-  assert.equal(cutMem.hasRaw, false);
-  assert.equal(rawKeys().length, 0, 'all raw storage keys are deleted');
-  const cutNotice = posts.slice(cutFrom).find((m) => m.type === 'notice');
-  assert.equal(
-    cutNotice.text,
-    'Short notes from your next message on. Saved full results were deleted.',
-  );
-
-  await ask(host, 'After short?', 'Short reply.');
-  const shortReq = (await readStubLog()).log.find((e) => e.toolsOffered > 0);
-  assert.ok(shortReq, 'the short turn reached the model');
-  assert.equal(
-    shortReq.toolResults.some((r) => r.head.includes(MARKER)),
-    false,
-    'short mode does not replay the old raw tool result',
-  );
-  assert.equal(JSON.stringify(await readStubLog()).includes(MARKER), false, 'no stale marker in short requests');
-  const afterShort = readState();
-  assert.equal(rawKeys(afterShort).length, 0, 'short runs save no raw storage');
-  assert.equal(afterShort[tabRaw], undefined);
-
-  /* 4. Full again -> private saved chat raw + archive + resume */
+  /* 3. Private saved chat raw + archive + resume */
   let from = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'full' });
-  await memoryAfter(from, (m) => m.mode === 'full', 'switch full again');
   await askWithTool(host, 'Read raw.txt again.', 'raw.txt', 'Read it again.');
 
   from = posts.length;
@@ -286,124 +256,6 @@ try {
     resumedReq.toolResults.some((r) => r.head.includes(MARKER)),
     'resumed chat replays the saved raw tool result',
   );
-
-  /* 5. Pending Full -> Short during a run applies after the reply, deletes
-     raw, and never saves that run's raw. */
-  await setScript(
-    [
-      { calls: [{ tool: 'read_file', args: { path: 'raw.txt' } }], delayMs: 900 },
-      { text: 'Full run finished.' },
-    ],
-    [],
-  );
-  from = posts.length;
-  host.receive({ type: 'ask', text: 'Read while switching.' });
-  await waitInFlight('worker request in flight');
-  const pendingMark = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  const pendingMem = await memoryAfter(
-    pendingMark,
-    (m) => m.pending === 'short',
-    'pending short state',
-  );
-  assert.equal(pendingMem.mode, 'full', 'the current run keeps its old mode');
-  assert.equal(pendingMem.working, true);
-  assert.ok(rawKeys().length > 0, 'raw is not deleted before the reply lands');
-  const donePending = await waitPost(
-    (m) => m.type === 'done' || m.type === 'error',
-    'pending switch run finish',
-    from,
-    60_000,
-  );
-  assert.equal(donePending.type, 'done', JSON.stringify(donePending));
-  await settle(300);
-  const afterPending = await memoryAfter(pendingMark, (m) => m.mode === 'short' && m.pending === null, 'applied short');
-  assert.equal(afterPending.hasRaw, false);
-  assert.equal(rawKeys().length, 0, 'Full -> Short pending deletes raw and saves none from that run');
-  const pendingNotice = posts.slice(pendingMark).find((m) => m.type === 'notice');
-  assert.equal(
-    pendingNotice.text,
-    'Short notes from your next message on. Saved full results were deleted.',
-  );
-
-  /* 6. Pending Short -> Full during a short run starts raw next message. */
-  await setScript(
-    [
-      { calls: [{ tool: 'read_file', args: { path: 'raw.txt' } }], delayMs: 900 },
-      { text: 'Short run finished.' },
-    ],
-    [],
-  );
-  from = posts.length;
-  host.receive({ type: 'ask', text: 'Short while switching.' });
-  await waitInFlight('short worker request in flight');
-  const pendingFullMark = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'full' });
-  const pendingFull = await memoryAfter(
-    pendingFullMark,
-    (m) => m.pending === 'full',
-    'pending full state',
-  );
-  assert.equal(pendingFull.mode, 'short', 'the short run keeps its old mode');
-  assert.equal(pendingFull.working, true);
-  const doneFull = await waitPost(
-    (m) => m.type === 'done' || m.type === 'error',
-    'pending full run finish',
-    from,
-    60_000,
-  );
-  assert.equal(doneFull.type, 'done', JSON.stringify(doneFull));
-  await settle(300);
-  const afterPendingFull = await memoryAfter(
-    pendingFullMark,
-    (m) => m.mode === 'full' && m.pending === null,
-    'applied full',
-  );
-  assert.equal(afterPendingFull.hasRaw, false);
-  assert.equal(
-    rawKeys().length,
-    0,
-    'Short -> Full pending does not save the short run as raw',
-  );
-  const pendingFullNotice = posts.slice(pendingFullMark).find((m) => m.type === 'notice');
-  assert.equal(
-    pendingFullNotice.text,
-    'Full results from your next message on. Earlier messages stay short notes.',
-  );
-
-  /* 7. The next full message begins raw saving; cancelling a pending switch
-     by picking the current mode leaves the mode and raw saving in place. */
-  await ask(host, 'First full message now.', 'Now full.');
-  assert.ok(rawKeys().length === 1, 'the next message saves raw history');
-  await setScript(
-    [
-      { calls: [{ tool: 'read_file', args: { path: 'raw.txt' } }], delayMs: 900 },
-      { text: 'Cancel switch run.' },
-    ],
-    [],
-  );
-  from = posts.length;
-  host.receive({ type: 'ask', text: 'Run with cancelled switch.' });
-  await waitInFlight('cancel switch worker in flight');
-  const cancelMark = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'short' });
-  await memoryAfter(cancelMark, (m) => m.pending === 'short', 'pending short queued');
-  const cancelFrom = posts.length;
-  host.receive({ type: 'set-memory-mode', value: 'full' });
-  const cancelled = await memoryAfter(cancelFrom, (m) => m.pending === null, 'pending cancelled');
-  assert.equal(cancelled.mode, 'full');
-  const doneCancel = await waitPost(
-    (m) => m.type === 'done' || m.type === 'error',
-    'cancel switch run finish',
-    from,
-    60_000,
-  );
-  assert.equal(doneCancel.type, 'done', JSON.stringify(doneCancel));
-  await settle(300);
-  const finalMem = await memoryAfter(cancelFrom, (m) => m.working === false, 'idle after cancel');
-  assert.equal(finalMem.mode, 'full', 'cancelling the pending switch keeps full mode');
-  assert.equal(finalMem.hasRaw, true, 'and the full run saved its raw history');
-  assert.ok(rawKeys().length === 1, 'raw storage remains after the cancelled switch');
 
   console.log('plato memory full: checks passed');
 } catch (e) {

@@ -1630,8 +1630,6 @@ export function chatHtml(
   #contextBreakdown:focus-within { display:block; }
   #contextBreakdown #ctxb-compaction { display:none; }
   .ring-wrap.pinned #contextBreakdown #ctxb-compaction { display:block; }
-  #contextBreakdown #ctxb-memory-controls { display:none; }
-  .ring-wrap.pinned #contextBreakdown #ctxb-memory-controls { display:block; }
   #contextBreakdown .warn-note { color:var(--vscode-editorWarning-foreground, #cca700); }
   #contextBreakdown h4 { margin:0 0 4px; font-size:11px; color:var(--pl-muted);
                          text-transform:uppercase; letter-spacing:.06em; }
@@ -1654,17 +1652,6 @@ export function chatHtml(
   #contextBreakdown .ctxctl-row .lbl { font-size:11px;
                                        color:var(--pl-muted);
                                        min-width:62px; }
-  #contextBreakdown .ctxseg { display:inline-flex; flex:1; border:1px solid var(--pl-border);
-                              border-radius:4px; overflow:hidden; }
-  #contextBreakdown .ctxseg button { background:transparent; border:none; flex:1;
-                                     text-align:center;
-                                     color:var(--pl-muted); cursor:pointer;
-                                     font-size:11px; padding:3px 9px;
-                                     font-family:inherit; }
-  #contextBreakdown .ctxseg button + button { border-left:1px solid var(--pl-border); }
-  #contextBreakdown .ctxseg button.on { background:var(--vscode-button-background);
-                                        color:var(--vscode-button-foreground); }
-  #contextBreakdown h4.mem-heading { display:flex; align-items:center; gap:6px; }
   #contextBreakdown #ctxb-thr { flex:1; padding:0; height:4px; }
   #contextBreakdown #ctxb-thr-live { font-variant-numeric:tabular-nums;
                                      font-size:11px; min-width:38px;
@@ -1690,18 +1677,6 @@ export function chatHtml(
              padding:3px 8px; border-radius:4px; font-size:11px;
              box-shadow:0 2px 8px rgba(0,0,0,.3); white-space:nowrap; }
   #ctxb-tt.show { display:block; }
-  /* Plato Memory confirmation dialog (in-page, Cancel is the default). */
-  .mem-modal { position:fixed; inset:0; z-index:60; display:flex;
-               align-items:center; justify-content:center; padding:16px;
-               background:rgba(0,0,0,.45); }
-  .mem-modal[hidden] { display:none; }
-  .mem-dialog { background:var(--vscode-editorWidget-background, #252526);
-                color:var(--vscode-foreground); border:1px solid var(--pl-border);
-                border-radius:8px; padding:16px; width:100%; max-width:440px;
-                box-shadow:0 8px 28px rgba(0,0,0,.4); }
-  .mem-dialog p { margin:0 0 14px; font-size:12.5px; line-height:1.5; }
-  .mem-actions { display:flex; justify-content:flex-end; gap:8px;
-                 flex-wrap:wrap; }
   /* D39b: the composer is now two rows. Top row = textarea. Bottom
      row = controls, with a visible 1px divider so it reads as a
      distinct toolbar (Claude Code pattern). All controls live in
@@ -2110,20 +2085,7 @@ export function chatHtml(
         <div class="row"><span class="lbl">max</span><span class="val" id="ctxb-max">--</span></div>
         <div class="row"><span class="lbl">last request</span><span class="val" id="ctxb-last">--</span></div>
         <div class="note" id="ctxb-next-note" hidden></div>
-        <div class="note" id="ctxb-memory-label">Plato Memory: Short notes</div>
         <div class="note warn-note" id="ctxb-overflow" hidden></div>
-        <div id="ctxb-memory-controls">
-          <div class="ctxsep"></div>
-          <h4 class="mem-heading"><span>Plato Memory</span><button type="button" class="help" id="ctxb-mem-info" aria-label="About Plato Memory">?</button></h4>
-          <div class="ctxctl-row" id="ctxb-memory-row">
-            <span class="lbl">This chat</span>
-            <div class="ctxseg" role="group" aria-label="Plato Memory for this chat">
-              <button type="button" id="ctxb-mem-short">Short notes</button>
-              <button type="button" id="ctxb-mem-full">Full results</button>
-            </div>
-          </div>
-          <div class="note" id="ctxb-mem-pending" hidden>Applies after this reply.</div>
-        </div>
         <div id="ctxb-compaction">
           <div class="ctxsep"></div>
           <h4>Compaction</h4>
@@ -2243,16 +2205,6 @@ export function chatHtml(
   </div>
   <div id="hibody"></div>
 </div>
-<div id="memoryConfirm" class="mem-modal" hidden>
-  <div class="mem-dialog" role="alertdialog" aria-modal="true"
-       aria-labelledby="memoryConfirmText">
-    <p id="memoryConfirmText">Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only.</p>
-    <div class="mem-actions">
-      <button type="button" id="memoryCancel" class="btn btn-secondary">Cancel</button>
-      <button type="button" id="memorySwitch" class="btn btn-primary">Switch to short notes</button>
-    </div>
-  </div>
-</div>
 <script nonce="${nonce}">
   const vsapi = acquireVsCodeApi();
   // The build's webview minifier reads this block as raw text, so no
@@ -2343,13 +2295,9 @@ export function chatHtml(
   // ring total. The secondary popover line reads this and the threshold.
   let lastRunPeak = null;
   let lastRunning = false;
-  // 2026-12-19: Plato Memory per-chat state, from the host's memory payload.
-  let memoryMode = 'short';
-  let memoryPending = null;
-  let memoryWorking = false;
-  let memoryHasRaw = false;
+  // D49ko: the Plato Memory controls are gone; the host's memory payload is
+  // still read for the raw-history overflow warning only.
   let memoryOverflow = null;
-  let memoryDefault = 'short';
   // D43: no provider connected yet — drives the empty composer state.
   let hasConnections = true;
   // 2026-12-07: once a conversation has a row, the welcome block stays gone
@@ -2415,58 +2363,10 @@ export function chatHtml(
       el.hidden = true;
     }
   }
-  const MEM_NL = String.fromCharCode(10);
-  const MEM_HELP_ABOUT = [
-    'Plato reads files and runs commands to help you. Plato Memory controls how much of that work stays in this chat.',
-    '',
-    'With Short notes, Plato keeps a short note of each step. With Full results, Plato keeps the exact details for later messages.',
-    '',
-    'This choice applies to this chat only.',
-  ].join(MEM_NL);
-  const MEM_HELP_SHORT = [
-    'Plato keeps a short note and a small preview of what it read or ran.',
-    '',
-    'Good: Chats stay small and light; fewer tokens can lower API cost.',
-    '',
-    'Keep in mind: Plato reads the file or runs the command again when it needs more detail. This keeps the chat lean.',
-  ].join(MEM_NL);
-  const MEM_HELP_FULL = [
-    'Plato keeps everything it read or ran in full.',
-    '',
-    'Good: Later messages can reuse exact details without reading or running again. This saves time and gives more precise answers.',
-    '',
-    'Keep in mind: Chats grow larger and use more tokens, so API cost can be higher. The record stays on this computer, inside this chat, and can include anything a file or command returned.',
-  ].join(MEM_NL);
-  function wireMemoryHelp() {
-    const about = document.getElementById('ctxb-mem-info');
-    if (about) wireHelp(about, MEM_HELP_ABOUT);
-    const shortBtn = document.getElementById('ctxb-mem-short');
-    if (shortBtn) wireHelp(shortBtn, MEM_HELP_SHORT);
-    const fullBtn = document.getElementById('ctxb-mem-full');
-    if (fullBtn) wireHelp(fullBtn, MEM_HELP_FULL);
-  }
-  function memoryLabelText() {
-    return 'Plato Memory: ' + (memoryMode === 'full' ? 'Full results' : 'Short notes');
-  }
-  function renderMemory() {
-    const label = document.getElementById('ctxb-memory-label');
-    if (label) label.textContent = memoryLabelText();
-    const shortB = document.getElementById('ctxb-mem-short');
-    const fullB = document.getElementById('ctxb-mem-full');
-    if (shortB) {
-      shortB.classList.toggle('on', memoryMode === 'short');
-      shortB.setAttribute('aria-pressed', memoryMode === 'short' ? 'true' : 'false');
-    }
-    if (fullB) {
-      fullB.classList.toggle('on', memoryMode === 'full');
-      fullB.setAttribute('aria-pressed', memoryMode === 'full' ? 'true' : 'false');
-    }
-    const pend = document.getElementById('ctxb-mem-pending');
-    if (pend) {
-      const show = memoryPending !== null && memoryPending !== memoryMode && memoryWorking;
-      pend.hidden = !show;
-      pend.textContent = show ? 'Applies after this reply.' : '';
-    }
+  // D49ko: only the overflow warning remains from the memory payload — the
+  // label, the help text, the toggle and its confirmation dialog are removed
+  // (Short notes is hidden from users; every chat runs Full results).
+  function renderMemoryOverflow() {
     const over = document.getElementById('ctxb-overflow');
     if (over) {
       const text = typeof memoryOverflow === 'string' ? memoryOverflow : '';
@@ -2476,40 +2376,9 @@ export function chatHtml(
   }
   function applyMemory(m) {
     if (!m || typeof m !== 'object') return;
-    if (m.mode === 'short' || m.mode === 'full') memoryMode = m.mode;
-    memoryPending = m.pending === 'short' || m.pending === 'full' ? m.pending : null;
-    memoryWorking = m.working === true;
-    memoryHasRaw = m.hasRaw === true;
     memoryOverflow = typeof m.overflow === 'string' && m.overflow.length > 0
       ? m.overflow : null;
-    if (m.defaultMode === 'short' || m.defaultMode === 'full') {
-      memoryDefault = m.defaultMode;
-    }
-    renderMemory();
-  }
-  function closeMemoryConfirm() {
-    const modal = document.getElementById('memoryConfirm');
-    if (modal) modal.hidden = true;
-  }
-  function openMemoryConfirm() {
-    const modal = document.getElementById('memoryConfirm');
-    if (!modal) return;
-    modal.hidden = false;
-    const cancel = document.getElementById('memoryCancel');
-    if (cancel) cancel.focus();
-  }
-  function requestMemoryMode(target) {
-    tipHide();
-    if (target !== 'short' && target !== 'full') return;
-    if (
-      target === 'short' && memoryMode === 'full' &&
-      memoryPending !== 'short' && memoryHasRaw
-    ) {
-      openMemoryConfirm();
-      return;
-    }
-    if (target === memoryMode && memoryPending === null) return;
-    vsapi.postMessage({ type: 'set-memory-mode', value: target });
+    renderMemoryOverflow();
   }
   function clearContext() {
     lastMaxContext = null;
@@ -5248,68 +5117,6 @@ export function chatHtml(
     // the section-preservation restore and the whole Context section.
 
 
-    // ---- 2b. Plato Memory (default for new chats) ----
-    const memDefault = d.memory && d.memory.defaultMode === 'full'
-      ? 'full'
-      : 'short';
-    const secMem = document.createElement('details');
-    secMem.className = 'sec';
-    secMem.setAttribute('data-sec', 'memory');
-    secMem.appendChild(el('summary', null, 'Plato Memory'));
-    const memBody = el('div', 'secbody');
-    secMem.appendChild(memBody);
-    wrap.appendChild(secMem);
-    memBody.appendChild(el('p', 'shelp',
-      'Choose how much Plato keeps from the files it reads and the commands it runs.'));
-    const memOptions = [
-      {
-        id: 'short',
-        title: 'Short notes (default)',
-        desc: 'Plato keeps a short note and a small preview of what it read or ran.',
-        good: 'Chats stay small and light. They use fewer tokens, which can lower API cost and leave more room for longer conversations. A good fit for everyday work.',
-        keep: 'When Plato needs more detail later, it reads the file or runs the command again. This small extra step keeps the chat lean.',
-      },
-      {
-        id: 'full',
-        title: 'Full results',
-        desc: 'Plato keeps everything it read or ran in full.',
-        good: 'Later messages can use exact details without reading or running again. This saves time and can give more precise answers for long or detailed tasks.',
-        keep: 'Chats grow larger and use more tokens, which can raise API cost and leave less room for new messages. The full record stays on this computer, inside this chat, and can include anything a file or command returned. You can compact the chat or switch to short notes at any time.',
-      },
-    ];
-    const memRow = el('div', 'modes');
-    for (const opt of memOptions) {
-      const card = el('div', 'mcard' + (memDefault === opt.id ? ' on' : ''));
-      card.setAttribute('role', 'radio');
-      card.setAttribute('aria-checked', memDefault === opt.id ? 'true' : 'false');
-      card.setAttribute('tabindex', '0');
-      card.id = 'memory-default-' + opt.id;
-      const choose = () => {
-        vsapi.postMessage({ type: 'set-memory-default', value: opt.id });
-      };
-      card.addEventListener('click', choose);
-      card.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      });
-      card.appendChild(el('div', 'mtitle', opt.title));
-      card.appendChild(el('div', 'mdesc', opt.desc));
-      const good = el('div', 'mpoint');
-      good.appendChild(el('span', 'mlab', 'Good: '));
-      good.appendChild(document.createTextNode(opt.good));
-      card.appendChild(good);
-      const keep = el('div', 'mpoint');
-      keep.appendChild(el('span', 'mlab', 'Keep in mind: '));
-      keep.appendChild(document.createTextNode(opt.keep));
-      card.appendChild(keep);
-      memRow.appendChild(card);
-    }
-    memBody.appendChild(memRow);
-    memBody.appendChild(el('p', 'shelp',
-      'This choice applies to new chats. You can change this in any chat.'));
-
     // ---- 3. Context (compaction) (collapsed) ----
     const ctxInfo = d.compaction || { mode: 'auto', threshold: 0.8 };
     const secCtxDet = document.createElement('details');
@@ -5690,40 +5497,7 @@ export function chatHtml(
       renderContextNote();
     });
   }
-  const memShortBtn = document.getElementById('ctxb-mem-short');
-  const memFullBtn = document.getElementById('ctxb-mem-full');
-  if (memShortBtn) {
-    memShortBtn.addEventListener('click', () => requestMemoryMode('short'));
-  }
-  if (memFullBtn) {
-    memFullBtn.addEventListener('click', () => requestMemoryMode('full'));
-  }
-  const memModal = document.getElementById('memoryConfirm');
-  const memCancel = document.getElementById('memoryCancel');
-  const memSwitch = document.getElementById('memorySwitch');
-  if (memCancel) {
-    memCancel.addEventListener('click', () => closeMemoryConfirm());
-  }
-  if (memSwitch) {
-    memSwitch.addEventListener('click', () => {
-      closeMemoryConfirm();
-      vsapi.postMessage({ type: 'set-memory-mode', value: 'short' });
-    });
-  }
-  if (memModal) {
-    memModal.addEventListener('mousedown', (e) => {
-      if (e.target === memModal) closeMemoryConfirm();
-    });
-  }
-  document.addEventListener('keydown', (e) => {
-    if (memModal && !memModal.hidden && e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeMemoryConfirm();
-    }
-  }, true);
-  wireMemoryHelp();
-  renderMemory();
+  renderMemoryOverflow();
   const ctxCnow = document.getElementById('ctxb-cnow');
   const ctxbTT = document.getElementById('ctxb-tt');
   if (ctxCnow) {

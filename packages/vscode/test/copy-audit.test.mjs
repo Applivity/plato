@@ -90,13 +90,8 @@ for (const k of [
 
 /* ---- shared webview strings (items 13, 14, 17) --------------------------- */
 
-// 13. Memory switch confirmation: no reassurance tail
-ok(
-  page.includes(
-    'Switch this chat to short notes? Plato will delete the full results saved here. New messages will keep short notes only.</p>',
-  ),
-  'the memory confirm question keeps its two sentences and stops there',
-);
+// 13. D49ko: the memory switch confirmation dialog is removed from the product
+ok(!page.includes('Switch this chat to short notes?'), 'the removed memory confirmation question is gone');
 ok(!page.includes('Your code and changes are not affected.'), 'the reassurance tail is gone');
 
 // 14. onboarding: no editor name, no reassurance

@@ -16,9 +16,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { planFold } from '@applivity/plato-core';
+import { planFold, rawThresholdTokens } from '@applivity/plato-core';
 
-import { retainedBreakdown } from '../out/contextMemory.js';
+import { rawRetainedBreakdown, retainedBreakdown } from '../out/contextMemory.js';
 import {
   ROOT,
   STATE,
@@ -117,14 +117,15 @@ try {
       .slice(mark, compactAt)
       .filter((m) => m.type === 'context' && m.running === true)
       .at(-1);
+    assert.ok(preCtx, 'context posted before compaction');
+    // D49ko: every chat runs Full results, so the ring follows the live full
+    // context. Once the in-run compaction lands, the live ring drops to the
+    // compacted context instead of overestimating.
     const previewCtx = posts
       .slice(compactAt)
-      .find((m) => m.type === 'context' && m.running === true);
-    assert.ok(preCtx && previewCtx, 'context posted before and after compaction');
-    assert.ok(
-      previewCtx.total < preCtx.total - 3000,
-      'the live ring pre-applies the pending summary instead of overestimating',
-    );
+      .filter((m) => m.type === 'context' && m.running === true)
+      .find((m) => m.total < preCtx.total - 3000);
+    assert.ok(previewCtx, 'the live ring drops once the in-run compaction lands');
     const idle = posts
       .slice(mark)
       .filter((m) => m.type === 'context' && m.running === false)
@@ -135,7 +136,7 @@ try {
       'the ring shown during and after the run carries the same retained memory',
     );
 
-    const { log, snap } = stored();
+    const { raw, log, snap } = stored();
     const compacts = log.filter((e) => e.k === 'compact');
     assert.equal(compacts.length, 1, 'exactly one compact row is persisted');
     const ci = log.findIndex((e) => e.k === 'compact');
@@ -144,14 +145,16 @@ try {
     assert.equal(log[0].k, 'msg', 'the opening task row is still in the transcript');
     assert.ok(log.some((e) => e.k === 'tool' && e.callId), 'the tool row is kept');
     assert.ok(log.some((e) => e.k === 'msg' && e.cls === 'bot'), 'the final reply is kept');
-    const expected = retainedBreakdown(log, {
+    const rawKey = Object.keys(raw).find((k) => /^plato\.chat\..+\.raw$/.test(k));
+    assert.ok(rawKey && Array.isArray(raw[rawKey]), 'full raw history is stored after the run');
+    const expected = rawRetainedBreakdown(raw[rawKey], {
       overhead: snap.overhead,
       basePrompt: snap.basePrompt,
       toolDefs: snap.toolDefs,
       maxContext: snap.maxContext,
       threshold: 0.5,
     });
-    assert.equal(idle.total, expected.total, 'idle ring equals recomputed retained memory');
+    assert.equal(idle.total, expected.total, 'idle ring equals the recomputed full raw retained memory');
     assert.equal(compacts[0].text, 'Field test run', 'the summary text is persisted');
   }
 
@@ -197,18 +200,23 @@ try {
     );
     assert.equal(done.type, 'done', JSON.stringify(done));
     await settle(600);
-    const { log, snap } = stored();
-    const potential = planFold(log, {
-      maxContext: 131_072,
-      threshold: 0.5,
-      overheadTokens: snap.overhead,
-    });
-    assert.ok(potential !== null, 'the finished log is over threshold and would auto-fold');
+    const { raw, log, snap } = stored();
+    // D49ko: every chat runs Full results, so the post-run auto-fold check is
+    // the raw fold. The finished raw history is over threshold and would fold.
+    const rawKey = Object.keys(raw).find((k) => /^plato\.chat\..+\.raw$/.test(k));
+    assert.ok(rawKey && Array.isArray(raw[rawKey]), 'raw history is stored after the run');
+    assert.ok(
+      rawThresholdTokens(raw[rawKey], snap.overhead) > Math.floor(131_072 * 0.5),
+      'the finished raw history is over threshold and would auto-fold',
+    );
     const compacts = log.filter((e) => e.k === 'compact');
     assert.equal(compacts.length, 1, 'post-run auto-fold was skipped for this run');
+    assert.equal(raw[rawKey].filter((m) => JSON.stringify(m).includes('OLD_RAW_FOLD')).length, 0);
   }
 
-  /* 2. task boundary: one prior history row -> kept tail begins at the task */
+  /* 2. one prior Short row loaded as Full: the prefix and the task share one
+        user message (no row anchor), so the summary lands at the first anchored
+        run row — the tool call — before its row. */
   {
     const seed = { k: 'msg', cls: 'you', who: 'You', text: 'Only earlier question.' };
     const host = await startSeeded([seed]);
@@ -232,14 +240,22 @@ try {
     );
     assert.equal(done.type, 'done', JSON.stringify(done));
     await settle();
-    const { log } = stored();
+    const { raw, log } = stored();
     assert.equal(log.filter((e) => e.k === 'compact').length, 1);
     assert.equal(log[0].text, 'Only earlier question.', 'the earlier row stays first');
-    assert.equal(log[1].k, 'compact', 'the task boundary inserts before the task row');
-    assert.equal(log[2].text, 'Follow-up task.', 'the opening task row follows the summary');
+    assert.equal(log[1].text, 'Follow-up task.', 'the opening task row is kept');
+    assert.equal(log[2].k, 'compact', 'the summary sits before the first anchored run row');
+    assert.equal(log[3].k, 'tool', 'which is that turn tool row');
+    const rawKey = Object.keys(raw).find((k) => /^plato\.chat\..+\.raw$/.test(k));
+    assert.ok(
+      rawKey && JSON.stringify(raw[rawKey]).includes('Field test run'),
+      'the full raw history carries the in-run summary',
+    );
   }
 
-  /* 3. row boundary: two history rows -> original second row receives the cut */
+  /* 3. two prior Short rows loaded as Full: the prefix ends on the assistant
+        turn, so the task is its own anchored message and the summary lands
+        before the task row. */
   {
     const seed = [
       { k: 'msg', cls: 'you', who: 'You', text: 'Old question.' },
@@ -266,11 +282,17 @@ try {
     );
     assert.equal(done.type, 'done', JSON.stringify(done));
     await settle();
-    const { log } = stored();
+    const { raw, log } = stored();
     assert.equal(log.filter((e) => e.k === 'compact').length, 1);
-    assert.equal(log[0].text, 'Old question.', 'the first history row stays before the cut');
-    assert.equal(log[1].k, 'compact', 'the row boundary inserts before the original row');
-    assert.equal(log[2].text, 'Old answer.', 'the original second history row follows');
+    assert.equal(log[0].text, 'Old question.', 'the first history row stays first');
+    assert.equal(log[1].text, 'Old answer.', 'the second history row follows it');
+    assert.equal(log[2].k, 'compact', 'the task boundary inserts before the task row');
+    assert.equal(log[3].text, 'Latest task.', 'the opening task row follows the summary');
+    const rawKey = Object.keys(raw).find((k) => /^plato\.chat\..+\.raw$/.test(k));
+    assert.ok(
+      rawKey && JSON.stringify(raw[rawKey]).includes('Field test run'),
+      'the full raw history carries the in-run summary',
+    );
   }
 
   /* 4. a cancelled run that compacted still persists its summary */
