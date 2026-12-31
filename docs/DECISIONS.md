@@ -15379,3 +15379,63 @@ and Settings UI and the `plato.memory.mode` setting are gone).
   with his real model (`deepseek:deepseek-flash`), showing the restored
   conversation; title `CviConnector - ConnectorService.cs - Microsoft Visual
   Studio`.
+
+**D49ks / D49kx — Visual Studio: the shared Settings fixes, run clock and token formats, the no-council wording and Academy that just works (not yet released; Visual Studio; Capability; 2026-12-31).**
+
+The Visual Studio sidecar bundle carries the shared changes of D49kt (Core
+`fmtTokens`: k under a million, M from there on), D49ku/D49kv (CLI observer
+summary and run closing line in k/M), D49kr (Settings: "Project rules" heading
+with a 6px gap and the plain tooltip; the read-only "Plato's model … changed
+in the chat window" line in Duo and Academy; the Duo philosopher Model list
+names real models only and shows Plato's model when none is stored; the
+Academy label/control alignment; the run clock in the status bar, done line
+and chip as 45s / 11m 20s / 1h 5m; done-line observer words with singular
+"1 check" / "1 intervention"; tokens via `fmtTokens`) and D49kw (no
+user-visible "council": "Academy name", the Academy card description, the
+default-Academy box, tooltips and the Core "an Academy needs at least 2"
+error; choosing Academy with no ACADEMY.yaml writes the default Academy and
+switches at once, and the missing file at run start writes the default and
+continues). No Visual Studio source file changed.
+
+- **Test update (D49ks, 01131d6).** `packages/vs/test/teams.test.mjs`: the
+  orchestration flash now reads "Orchestration: Solo|Duo|Academy — applies
+  from the next message."; the done line carries singular "1 check" /
+  "1 intervention" and k/M tokens ("observer N checks · 1 intervention ·
+  1.1k tok"); the Academy closing line reads "observers N checks". The
+  suite passes without further change for D49kw (its fixture writes
+  ACADEMY.yaml before choosing Academy).
+- **Verification.** macOS and Windows 10.0.10.10: spike + 37/37 files, exit 0
+  / `ALL_OK`. Bundles identical on both machines: D49ks `538a2bbd…`
+  (2,200,459 B, interim, before D49kw) and D49kx `1cb2cb50…` (2,199,068 B). An interim VSIX (`Plato.Vs.0.5.53-settings-fixes.vsix`,
+  sha256 `2f74e3da…`) was built and installed before the hold arrived and is
+  superseded; it was not opened on the founder's solution. Final VSIX (no
+  bump): `Plato.Vs.0.5.53-settings-academy.vsix`, 34,180,002 B, sha256
+  `7c64434fea5e9edf334af152d612f3e21efee5825317bd9638c7b65e97b7c6a4`
+  (`Plato.Vs.dll` `2bbbaf66…`, sidecar `1cb2cb50…`), installed at
+  `…\18.0_a5c2be9c\Extensions\pnhko3a4.pw4` (installer exit 0). Real window
+  (Visual Studio 2026 on `Demo.sln`, stub model `127:stub-model`, temporary
+  `PLATO_HOME`, no paid calls): Settings showed "Project rules" with a 6px
+  gap and the tooltip "Rules for Plato in this project. PLATO.md is yours to
+  edit; AGENTS.md and CLAUDE.md are read too when present."; no "council"
+  text in Solo, Duo or Academy; Duo showed the read-only line "Plato's model
+  stub-model changed in the chat window" (no select), and its Model list
+  held real model names only with `127:stub-model` selected when DUO.yaml
+  was absent; Academy labels 11.5px/400 at left 50, select/input controls
+  30px at left 50, same edges as the member card fields; clicking Duo and
+  Academy posted the muted `msg sys` rows "Orchestration: Duo — applies from
+  the next message." and "Orchestration: Academy — applies from the next
+  message.", flipped the header chip at once ("● solo" → "◐ duo · Aristotle"
+  → "✧ academy") and a same-mode re-click posted nothing; clicking Academy
+  with no ACADEMY.yaml showed no confirm, created the default Academy
+  (Aristotle + Pythagoras) in the temporary home and switched. A Duo stub run
+  with 8 file reads and one delayed step showed the ticking clock "30s",
+  "1m 7s", "1m 11s", a "Thought · 1m 02s" summary and the done line
+  "✓ done in 1m 26s · 8 tool calls · 1.1k tok · observer 9 checks ·
+  1 intervention · 180 tok" with the chip "✓ done in 1m 26s" (the repeated
+  read tripped the stuck guard once; "Keep going" resumed it). Records and
+  screenshots: `plato-artifacts/vs-ui-20261231-d49ks/`. The founder's
+  settings were restored (`plato.model = deepseek:deepseek-flash`,
+  orchestration solo), the stub stopped, and Visual Studio 2026 was reopened
+  on `C:\Users\Applivity\Desktop\CviConnector\CviConnector\CviConnector.sln`
+  showing his restored conversation; title `CviConnector - ConnectorService.cs
+  - Microsoft Visual Studio`.
