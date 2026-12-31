@@ -275,9 +275,10 @@ async function choose(host, mode) {
     `the settings payload to show ${mode}`,
     mark,
   );
+  const label = { solo: 'Solo', duo: 'Duo', academy: 'Academy' }[mode] ?? mode;
   assert.equal(
     chosen.flash,
-    `Orchestration: ${mode} — applies from the next run.`,
+    `Orchestration: ${label} — applies from the next message.`,
     'the picker says when the choice applies',
   );
   await waitSettings(
@@ -358,7 +359,7 @@ try {
   assert.equal(guidance.length, 1, 'the guidance reaches the run once');
   assert.match(
     String(duoDone.text?.obs),
-    /^observer \d+ checks · 1 interventions · \d+ tok$/,
+    /^observer \d+ checks · 1 intervention · [\d.]+[kM]? tok$/,
     'the closing line reports the observer and its intervention',
   );
   assert.equal(
@@ -516,7 +517,10 @@ try {
     1,
     'every council member is watched and named',
   );
-  assert.match(String(academyDone.text?.obs), /^observer \d+ checks · 0 interventions · \d+ tok$/);
+  assert.match(
+    String(academyDone.text?.obs),
+    /^observers \d+ checks · 0 interventions · [\d.]+[kM]? tok$/,
+  );
 
   /* ================================================================== */
   /* 7. Each philosopher's own budget is the only cap                    */
@@ -559,7 +563,7 @@ try {
   // nine checks, still eight interventions.
   assert.match(
     String(capDone.text?.obs),
-    /^observer 9 checks · 8 interventions · \d+ tok$/,
+    /^observer 9 checks · 8 interventions · [\d.]+[kM]? tok$/,
     'the philosopher was consulted on all eight turns and then reviewed the final answer',
   );
 
