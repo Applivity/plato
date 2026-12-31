@@ -218,16 +218,19 @@ const RAW_BODY =
   'RAW_UNIQUE_END';
 
 describe('Plato Memory mode helpers', () => {
-  it('defaults to short and validates stored or configured values', () => {
-    expect(DEFAULT_MEMORY_MODE).toBe('short');
+  it('defaults to full and validates stored or configured values (D49kn)', () => {
+    expect(DEFAULT_MEMORY_MODE).toBe('full');
     expect(isMemoryMode('short')).toBe(true);
     expect(isMemoryMode('full')).toBe(true);
     expect(isMemoryMode('bogus')).toBe(false);
     expect(isMemoryMode(null)).toBe(false);
     expect(normalizeMemoryMode('full')).toBe('full');
+    // Short notes stays in the code and still accepts an explicit 'short'.
     expect(normalizeMemoryMode('short')).toBe('short');
-    expect(normalizeMemoryMode('bogus')).toBe('short');
-    expect(normalizeMemoryMode(undefined)).toBe('short');
+    expect(normalizeMemoryMode('bogus')).toBe('full');
+    expect(normalizeMemoryMode(undefined)).toBe('full');
+    expect(normalizeMemoryMode(null)).toBe('full');
+    expect(normalizeMemoryMode('')).toBe('full');
   });
 
   it('is host- and ACP-neutral', () => {

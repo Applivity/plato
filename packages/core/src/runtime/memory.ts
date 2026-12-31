@@ -29,8 +29,12 @@ import type {
 /** Per-chat context policy. */
 export type MemoryMode = 'short' | 'full';
 
-/** New chats default to short notes. */
-export const DEFAULT_MEMORY_MODE: MemoryMode = 'short';
+/**
+ * New chats default to full mode (founder 2026-12-31, D49kn). Short notes
+ * stays in the code but is hidden from users for now; a caller that passes
+ * 'short' explicitly still gets short mode.
+ */
+export const DEFAULT_MEMORY_MODE: MemoryMode = 'full';
 
 /** True when a value is a supported per-chat memory mode. */
 export function isMemoryMode(value: unknown): value is MemoryMode {
