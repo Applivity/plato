@@ -55,10 +55,9 @@ describe('D44c/D44d/D45a-2 command registry', () => {
   });
 });
 
-describe('/system-prompt blurb names the worker prompt view (D49jk)', () => {
-  it('no longer promises to copy the bundled default into PLATO.md', () => {
+describe('/system-prompt blurb names PLATO.md and the bundled default (D49jk, D49jm)', () => {
+  it('says it opens PLATO.md and creates it from the bundled default when absent', () => {
     const c = slashCommand('system-prompt');
-    expect(c?.blurb).toBe('See what the worker prompt is built from, and edit PLATO.md');
-    expect(c?.blurb).not.toContain('bundled default');
+    expect(c?.blurb).toBe('Open PLATO.md — create it from the bundled default if you have none');
   });
 });

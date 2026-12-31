@@ -4277,24 +4277,23 @@ describe('a dead-answer reply is nudged once, then ends the run as stuck (D49jc)
 });
 
 /**
- * D49jj (2026-12-30): a user PLATO.md that is byte-identical to a bundled
- * default is skipped, not loaded, and the loop tells the host once on the bus
- * so it can show a notice and offer a reset.
+ * D49jm (founder decision, 2026-12-31): a user PLATO.md is the PLATO.md layer
+ * and the bundled default is not sent beside it. A byte-identical copy of the
+ * bundled default is simply the user's file; no notice is emitted and the
+ * prompt names nothing twice.
  */
-describe('a user PLATO.md that is a copy of a built-in prompt is skipped and reported (D49jj)', () => {
-  it('emits one notice naming the file; the bundled default is sent once', async () => {
-    const { CORE_FIXED_PROMPT, DEFAULT_PLATO_BODY, formerDefaultNotice } = await import(
+describe('a user PLATO.md replaces the bundled default (D49jm)', () => {
+  it('sends the user file once as the PLATO.md layer and emits no notice', async () => {
+    const { CORE_FIXED_PROMPT, DEFAULT_PLATO_BODY } = await import(
       '../src/runtime/workerRole.js'
     );
-    const root = mkdtempSync(join(tmpdir(), 'plato-d49jj-'));
+    const root = mkdtempSync(join(tmpdir(), 'plato-d49jm-'));
     try {
       writeFileSync(join(root, 'PLATO.md'), DEFAULT_PLATO_BODY, 'utf8');
       const bus = new AgentBus();
       const notices: string[] = [];
       const systems: string[] = [];
-      const types: string[] = [];
       bus.on((e) => {
-        types.push(e.type);
         if (e.type === 'notice') notices.push(e.text);
       });
       const p: ChatProvider = {
@@ -4310,18 +4309,34 @@ describe('a user PLATO.md that is a copy of a built-in prompt is skipped and rep
       };
       const r = await runAgentLoop({ ...BASE, root, provider: p, bus });
       expect(r.reason).toBe('complete');
-      expect(notices).toContain(
-        formerDefaultNotice({ source: 'disk', path: 'PLATO.md', sha256: '' }),
-      );
-      expect(notices.filter((n) => n.includes('copy of a built-in Plato prompt')).length).toBe(1);
-      // D49jk: emitted after run-started, so the run record (opened by that
-      // event) keeps the notice.
-      expect(types.indexOf('run-completed')).toBeGreaterThan(types.indexOf('run-started'));
-      const firstNotice = types.indexOf('notice');
-      expect(firstNotice).toBeGreaterThan(types.indexOf('run-started'));
-      expect(firstNotice).toBeLessThan(types.indexOf('turn-started'));
+      expect(notices.filter((n) => n.includes('PLATO.md'))).toEqual([]);
       expect(systems[0]).toContain(CORE_FIXED_PROMPT);
+      // Once: the user's file. The bundled default is not added beside it.
       expect(systems[0]!.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sends the bundled default when no user PLATO.md exists', async () => {
+    const { DEFAULT_PLATO_BODY } = await import('../src/runtime/workerRole.js');
+    const root = mkdtempSync(join(tmpdir(), 'plato-d49jm-'));
+    try {
+      const systems: string[] = [];
+      const p: ChatProvider = {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          systems.push(req.system);
+          return {
+            content: [{ type: 'text', text: 'Done.' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const r = await runAgentLoop({ ...BASE, root, provider: p });
+      expect(r.reason).toBe('complete');
+      expect(systems[0]).toContain(DEFAULT_PLATO_BODY);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

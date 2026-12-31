@@ -1,4 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import * as workerRole from '../src/runtime/workerRole.js';
 import {
   buildWorkerRole,
   BUNDLED_GUIDANCE_SHA256,
@@ -8,12 +10,8 @@ import {
   DEFAULT_MAX_LAYER_CHARS,
   environmentParagraph,
   estimatedPromptTokens,
-  FORMER_DEFAULT_BODY_SHA256,
-  formerDefaultNotice,
-  isFormerDefaultBody,
   loadProjectFile,
   modeParagraph,
-  PLATO_MD_STARTER,
   teamParagraph,
 } from '../src/runtime/workerRole.js';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
@@ -556,14 +554,14 @@ describe('the worker prompt states instruction precedence', () => {
       "this prompt and Plato's safety rules (containment, secrets, approvals) decide how you work",
     );
     const user = one.indexOf("The user's message decides the task");
-    const project = one.indexOf('decide over the built-in guidance');
+    const project = one.indexOf('decide when they are present; the built-in guidance is the default');
     expect(fixed).toBeGreaterThan(-1);
     expect(user).toBeGreaterThan(fixed);
     expect(project).toBeGreaterThan(user);
     // Layer 1 decides how the model works; a file never overrides it.
     expect(one).toContain('the turn contract, evidence, safety, and approvals are not overridden by a file');
     expect(one).toContain(
-      "On conventions — the stack, the names, the commands, what not to touch — the user's PLATO.md and AGENTS.md/CLAUDE.md files decide over the built-in guidance.",
+      "On conventions — the stack, the names, the commands, what not to touch — the user's PLATO.md and AGENTS.md/CLAUDE.md files decide when they are present; the built-in guidance is the default.",
     );
   });
 
@@ -709,18 +707,18 @@ describe('the worker prompt describes the team', () => {
     );
   });
 
-  it('keeps the paragraph, and the core and bundled layers, when a project PLATO.md is present', async () => {
+  it('keeps the paragraph, and the core fixed prompt, when a project PLATO.md is present', async () => {
     write('PLATO.md', 'You are Plato. Work carefully.');
     const r = await buildWorkerRole({
       root: dir,
       team: { mode: 'duo', watchers: ['Aristotle'] },
     });
-    // D49jh: a user PLATO.md ADDS to the prompt; it no longer replaces the
-    // core fixed prompt or the bundled guidance.
+    // D49jm: the core fixed prompt is always sent; the user's PLATO.md is the
+    // PLATO.md layer and the bundled default is not added beside it.
     expect(r.system).toContain('philosophers may watch and advise');
     expect(r.system).toContain(CORE_FIXED_PROMPT);
-    expect(r.system).toContain(DEFAULT_PLATO_BODY);
     expect(r.system).toContain('You are Plato. Work carefully.');
+    expect(r.system).not.toContain(DEFAULT_PLATO_BODY);
     // The host fact is still appended after everything.
     expect(r.system).toContain('Aristotle');
     expect(r.system).toContain('same Plato process');
@@ -773,9 +771,15 @@ describe('the worker prompt says how to get unstuck (D49jd, D49jh P2)', () => {
  * PLATO.md (repo or ~/.plato) and the agents files are added after them and
  * can remove neither.
  */
-describe('the worker prompt layers are additive, never replace (D49jh)', () => {
-  it('sends core fixed → override → bundled default → PLATO.md → AGENTS.md → host facts', async () => {
-    write('PLATO.md', 'PROJECT-PLATO-RULE');
+/**
+ * D49jm (founder decision, 2026-12-31): the core fixed prompt is always sent
+ * first and no file can remove it. The PLATO.md layer is the user's PLATO.md
+ * files when any exist (global first, then repo), otherwise the bundled
+ * default body. A user file that is a byte-identical copy of the bundled
+ * default is simply the user's file: it replaces the default.
+ */
+describe('the worker prompt layers: fixed core, PLATO.md layer, agents, host facts (D49jm)', () => {
+  it('sends core fixed → override → bundled default → AGENTS.md → host facts when no user PLATO.md exists', async () => {
     write('AGENTS.md', 'AGENTS-RULE');
     const r = await buildWorkerRole({
       override: 'OVERRIDE-ROLE',
@@ -790,7 +794,6 @@ describe('the worker prompt layers are additive, never replace (D49jh)', () => {
       at(CORE_FIXED_PROMPT),
       at('OVERRIDE-ROLE'),
       at(DEFAULT_PLATO_BODY),
-      at('PROJECT-PLATO-RULE'),
       at('AGENTS-RULE'),
       at('request_mode with the mode you need'),
       at('Aristotle'),
@@ -801,30 +804,114 @@ describe('the worker prompt layers are additive, never replace (D49jh)', () => {
     for (let i = 1; i < order.length; i += 1) expect(order[i - 1]!).toBeLessThan(order[i]!);
   });
 
-  it('keeps the core fixed prompt and bundled default when a user PLATO.md is present', async () => {
-    write('PLATO.md', 'USER-PLATO-RULES');
+  it('sends core fixed → override → user PLATO.md → AGENTS.md → host facts, without the bundled default', async () => {
+    write('PLATO.md', 'PROJECT-PLATO-RULE');
+    write('AGENTS.md', 'AGENTS-RULE');
+    const r = await buildWorkerRole({
+      override: 'OVERRIDE-ROLE',
+      root: dir,
+      team: { mode: 'duo', watchers: ['Aristotle'] },
+      env: { platform: 'darwin', shell: '/bin/bash -c', root: dir },
+      modeRequest: true,
+      skillsSection: 'SKILLS-SECTION',
+    });
+    const at = (s: string) => r.system.indexOf(s);
+    const order = [
+      at(CORE_FIXED_PROMPT),
+      at('OVERRIDE-ROLE'),
+      at('PROJECT-PLATO-RULE'),
+      at('AGENTS-RULE'),
+      at('request_mode with the mode you need'),
+      at('Aristotle'),
+      at('Environment:'),
+      at('SKILLS-SECTION'),
+    ];
+    for (const p of order) expect(p).toBeGreaterThan(-1);
+    for (let i = 1; i < order.length; i += 1) expect(order[i - 1]!).toBeLessThan(order[i]!);
+    expect(r.system).not.toContain(DEFAULT_PLATO_BODY);
+  });
+
+  it('sends the bundled default when no user PLATO.md exists', async () => {
     const r = await buildWorkerRole({ root: dir });
     expect(r.system).toContain(CORE_FIXED_PROMPT);
     expect(r.system).toContain(DEFAULT_PLATO_BODY);
-    expect(r.system).toContain('USER-PLATO-RULES');
-    expect(r.layers.map((l) => l.layer)).toEqual(['core', 'override', 'bundled', 'plato', 'agents']);
-    const plato = r.layers.find((l) => l.layer === 'plato');
-    expect(plato?.source).toBe('disk');
-    expect(plato?.present).toBe(true);
+    const bundled = r.layers.find((l) => l.layer === 'bundled');
+    expect(bundled?.present).toBe(true);
+    expect(bundled?.chars).toBe(DEFAULT_PLATO_BODY.length);
+    expect(r.layers.find((l) => l.layer === 'plato')?.source).toBe('missing');
   });
 
-  it('keeps both layers when only the global ~/.plato/PLATO.md exists', async () => {
+  it('does not send the bundled default with a project PLATO.md only', async () => {
+    write('PLATO.md', 'USER-PLATO-RULES');
+    const r = await buildWorkerRole({ root: dir });
+    expect(r.system).toContain(CORE_FIXED_PROMPT);
+    expect(r.system).toContain('USER-PLATO-RULES');
+    expect(r.system).not.toContain(DEFAULT_PLATO_BODY);
+    expect(r.system).not.toContain('## Getting unstuck');
+    expect(r.layers.find((l) => l.layer === 'bundled')?.present).toBe(false);
+    expect(r.layers.find((l) => l.layer === 'plato')?.source).toBe('disk');
+  });
+
+  it('does not send the bundled default with a global ~/.plato/PLATO.md only', async () => {
     const global = mkdtempSync(join(tmpdir(), 'plato-global-'));
     try {
       writeFileSync(join(global, 'PLATO.md'), 'GLOBAL-PLATO-RULES');
       const r = await buildWorkerRole({ root: dir, globalConfigDir: global });
       expect(r.system).toContain(CORE_FIXED_PROMPT);
-      expect(r.system).toContain(DEFAULT_PLATO_BODY);
       expect(r.system).toContain('GLOBAL-PLATO-RULES');
+      expect(r.system).not.toContain(DEFAULT_PLATO_BODY);
+      expect(r.layers.find((l) => l.layer === 'bundled')?.present).toBe(false);
       expect(r.layers.find((l) => l.layer === 'plato')?.source).toBe('global');
     } finally {
       rmSync(global, { recursive: true, force: true });
     }
+  });
+
+  it('loads global and project PLATO.md together, global first, and no bundled default', async () => {
+    const global = mkdtempSync(join(tmpdir(), 'plato-global-'));
+    try {
+      write('PLATO.md', 'PROJECT-LAYER');
+      writeFileSync(join(global, 'PLATO.md'), 'GLOBAL-LAYER');
+      const r = await buildWorkerRole({ root: dir, globalConfigDir: global });
+      expect(r.system).not.toContain(DEFAULT_PLATO_BODY);
+      expect(r.system.indexOf('GLOBAL-LAYER')).toBeLessThan(r.system.indexOf('PROJECT-LAYER'));
+      expect(r.layers.find((l) => l.layer === 'bundled')?.present).toBe(false);
+      const plato = r.layers.filter((l) => l.layer === 'plato');
+      expect(plato.map((l) => l.source)).toEqual(['global', 'disk']);
+    } finally {
+      rmSync(global, { recursive: true, force: true });
+    }
+  });
+
+  it('appends the agents files after the PLATO.md layer in both cases', async () => {
+    write('AGENTS.md', 'AGENTS-RULE');
+    const bundled = await buildWorkerRole({ root: dir });
+    expect(bundled.system.indexOf(DEFAULT_PLATO_BODY)).toBeLessThan(
+      bundled.system.indexOf('AGENTS-RULE'),
+    );
+    write('PLATO.md', 'USER-PLATO-RULES');
+    const user = await buildWorkerRole({ root: dir });
+    expect(user.system.indexOf('USER-PLATO-RULES')).toBeLessThan(user.system.indexOf('AGENTS-RULE'));
+    expect(user.system).not.toContain(DEFAULT_PLATO_BODY);
+  });
+
+  it('a byte-identical copy of the bundled default is a normal user file that replaces it', async () => {
+    write('PLATO.md', DEFAULT_PLATO_BODY);
+    const r = await buildWorkerRole({ root: dir });
+    // Sent once — from the user's file; the default itself is not added.
+    expect(r.system.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
+    expect(r.layers.find((l) => l.layer === 'bundled')?.present).toBe(false);
+    const plato = r.layers.find((l) => l.layer === 'plato');
+    expect(plato?.source).toBe('disk');
+    expect(plato?.present).toBe(true);
+  });
+
+  it('keeps the same layer trace shape in both cases', async () => {
+    const none = await buildWorkerRole({ root: dir });
+    expect(none.layers.map((l) => l.layer)).toEqual(['core', 'override', 'bundled', 'plato', 'agents']);
+    write('PLATO.md', 'X');
+    const user = await buildWorkerRole({ root: dir });
+    expect(user.layers.map((l) => l.layer)).toEqual(['core', 'override', 'bundled', 'plato', 'agents']);
   });
 
   it('a user PLATO.md cannot remove the turn contract, safety or evidence rules', async () => {
@@ -841,8 +928,8 @@ describe('the core fixed prompt carries the rules that must always hold (D49jh)'
 
   it('is short and always sent first', async () => {
     expect(CORE_FIXED_PROMPT.length).toBeGreaterThan(1500);
-    // D49jj: the precedence line grew (layer 1 decides how you work, the user
-    // files decide conventions); still about 2.3k chars, ~570 tokens.
+    // D49jj/D49jm: the precedence line says layer 1 decides how the work is
+    // done and user files decide conventions; still about 2.3k chars.
     expect(CORE_FIXED_PROMPT.length).toBeLessThanOrEqual(2400);
     const r = await buildWorkerRole({ root: dir });
     expect(r.system.startsWith(CORE_FIXED_PROMPT)).toBe(true);
@@ -952,97 +1039,13 @@ describe('the bundled default body carries the approved prompt edits (D49jh)', (
   });
 });
 
-describe('/system-prompt starter template (D49jh)', () => {
-  it('is a short heading and one line inviting project rules, not the bundled body', () => {
-    expect(PLATO_MD_STARTER.startsWith('# PLATO.md')).toBe(true);
-    expect(PLATO_MD_STARTER).toContain('this file adds the rules for this project');
-    expect(PLATO_MD_STARTER.length).toBeLessThan(400);
-    expect(PLATO_MD_STARTER).not.toContain('Karpathy');
-    expect(PLATO_MD_STARTER).not.toContain('Getting unstuck');
-  });
-});
-
-/**
- * D49jj (2026-12-30): former-default detection. Before D49jh, /system-prompt
- * copied the bundled default into PLATO.md; that file is now a duplicate of
- * the built-in prompt, not the user's rules. An exact copy is skipped and
- * reported (project or global); a near-match stays the user's layer.
- */
-describe('former-default detection and view exports (D49jj)', () => {
-  it('skips a project PLATO.md byte-identical to the bundled default and reports it', async () => {
-    write('PLATO.md', DEFAULT_PLATO_BODY);
-    const r = await buildWorkerRole({ root: dir });
-    expect(r.formerDefaults).toEqual([
-      { source: 'disk', path: 'PLATO.md', sha256: BUNDLED_GUIDANCE_SHA256 },
-    ]);
-    // The bundled default is sent once, from the bundled layer — not twice.
-    expect(r.system.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
-    const plato = r.layers.find((l) => l.layer === 'plato');
-    expect(plato?.present).toBe(false);
-    if (plato !== undefined && plato.layer === 'plato') {
-      expect(plato.skipped).toBe('former-default');
-    }
-  });
-
-  it('skips a global ~/.plato/PLATO.md copy too and names it as global', async () => {
-    const global = mkdtempSync(join(tmpdir(), 'plato-global-'));
-    try {
-      writeFileSync(join(global, 'PLATO.md'), DEFAULT_PLATO_BODY);
-      const r = await buildWorkerRole({ root: dir, globalConfigDir: global });
-      expect(r.formerDefaults).toEqual([
-        { source: 'global', path: '~/.plato/PLATO.md', sha256: BUNDLED_GUIDANCE_SHA256 },
-      ]);
-      expect(r.system.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
-    } finally {
-      rmSync(global, { recursive: true, force: true });
-    }
-  });
-
-  it('skips only the matching file: a real project PLATO.md still loads beside a global copy', async () => {
-    const global = mkdtempSync(join(tmpdir(), 'plato-global-'));
-    try {
-      writeFileSync(join(global, 'PLATO.md'), DEFAULT_PLATO_BODY);
-      write('PLATO.md', 'OUR-OWN-RULES');
-      const r = await buildWorkerRole({ root: dir, globalConfigDir: global });
-      expect(r.formerDefaults.map((f) => f.source)).toEqual(['global']);
-      expect(r.system).toContain('OUR-OWN-RULES');
-      expect(r.system.split(DEFAULT_PLATO_BODY).length - 1).toBe(1);
-    } finally {
-      rmSync(global, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps a near-match as the user layer: exact match only, one byte is enough', async () => {
-    write('PLATO.md', DEFAULT_PLATO_BODY + '\n\nOur own rule: use pnpm.');
-    const r = await buildWorkerRole({ root: dir });
-    expect(r.formerDefaults).toEqual([]);
-    expect(r.system).toContain('Our own rule: use pnpm.');
-    const plato = r.layers.find((l) => l.layer === 'plato');
-    expect(plato?.source).toBe('disk');
-    expect(plato?.present).toBe(true);
-    expect(isFormerDefaultBody(DEFAULT_PLATO_BODY)).toBe(true);
-    expect(isFormerDefaultBody(DEFAULT_PLATO_BODY + ' ')).toBe(false);
-    expect(isFormerDefaultBody(DEFAULT_PLATO_BODY + '\n')).toBe(false);
-    expect(isFormerDefaultBody(DEFAULT_PLATO_BODY.replace(/\n/g, '\r\n'))).toBe(false);
-  });
-
-  it('lists every committed default hash and a guidance version for the view', () => {
-    expect(FORMER_DEFAULT_BODY_SHA256.length).toBeGreaterThanOrEqual(12);
-    expect(FORMER_DEFAULT_BODY_SHA256).toContain(BUNDLED_GUIDANCE_SHA256);
+describe('host view exports kept for D49jm', () => {
+  it('exports the host paragraphs, the bundled guidance version and a token estimate', () => {
     expect(BUNDLED_GUIDANCE_SHA256).toMatch(/^[0-9a-f]{64}$/);
-    expect(BUNDLED_GUIDANCE_VERSION).toBe(`2026-12-30-${BUNDLED_GUIDANCE_SHA256.slice(0, 8)}`);
-  });
-
-  it('gives a plain notice for a skipped file, naming which file', () => {
-    expect(formerDefaultNotice({ source: 'disk', path: 'PLATO.md', sha256: 'x' })).toBe(
-      "This project's PLATO.md is a copy of a built-in Plato prompt, so Plato did not load it. The built-in guidance now updates with Plato. Edit the file, or reset it to the short starter.",
+    expect(BUNDLED_GUIDANCE_SHA256).toBe(
+      createHash('sha256').update(DEFAULT_PLATO_BODY, 'utf8').digest('hex'),
     );
-    expect(
-      formerDefaultNotice({ source: 'global', path: '~/.plato/PLATO.md', sha256: 'x' }),
-    ).toContain('~/.plato/PLATO.md is a copy of a built-in Plato prompt, so Plato did not load it.');
-  });
-
-  it('exports the host paragraphs and a token estimate for the /system-prompt view', () => {
+    expect(BUNDLED_GUIDANCE_VERSION).toBe(`2026-12-30-${BUNDLED_GUIDANCE_SHA256.slice(0, 8)}`);
     expect(modeParagraph(true)).toContain('request_mode');
     expect(modeParagraph(false)).toContain('say in one sentence what');
     expect(teamParagraph({ mode: 'solo', watchers: [] })).toContain('No philosopher is watching');
@@ -1053,5 +1056,19 @@ describe('former-default detection and view exports (D49jj)', () => {
     expect(estimatedPromptTokens(CORE_FIXED_PROMPT + DEFAULT_PLATO_BODY)).toBeGreaterThan(
       estimatedPromptTokens(CORE_FIXED_PROMPT),
     );
+    expect(workerRole.AGENT_FILE_CANDIDATES).toEqual([
+      'AGENTS.md',
+      '.github/AGENTS.md',
+      'CLAUDE.md',
+      '.claude/CLAUDE.md',
+    ]);
+  });
+
+  it('no longer has former-default detection or a starter template (D49jm)', () => {
+    const mod = workerRole as Record<string, unknown>;
+    expect(mod['isFormerDefaultBody']).toBeUndefined();
+    expect(mod['formerDefaultNotice']).toBeUndefined();
+    expect(mod['FORMER_DEFAULT_BODY_SHA256']).toBeUndefined();
+    expect(mod['PLATO_MD_STARTER']).toBeUndefined();
   });
 });

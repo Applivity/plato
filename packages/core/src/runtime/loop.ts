@@ -75,12 +75,7 @@ import {
   rawOverflowNotice,
   type RawOverflow,
 } from './memory.js';
-import {
-  buildWorkerRole,
-  formerDefaultNotice,
-  type TeamContext,
-  type WorkerEnv,
-} from './workerRole.js';
+import { buildWorkerRole, type TeamContext, type WorkerEnv } from './workerRole.js';
 import type { SkillRuntime } from '../skills/tool.js';
 import {
   askNote,
@@ -1213,12 +1208,12 @@ async function runLoop(
     const v = stuck.observe({ tool, args, result, outcome });
     if (v.kind !== 'ok') judged.push(v);
   };
-  // D45a/D49jh: build the additive worker system prompt (core fixed +
-  // override + bundled default + user PLATO.md + AGENTS.md + host facts)
-  // before the loop starts. Project files are always included when present
-  // (D45a-3 removed the opt-out); a user PLATO.md adds to the bundled
-  // default and removes nothing (D49jh). Loop is async so the disk reads are
-  // awaited here. Philosophers (observer.ts) do NOT call this — they get a
+  // D45a/D49jh/D49jm: build the layered worker system prompt (core fixed +
+  // override + PLATO.md layer + AGENTS.md + host facts) before the loop
+  // starts. The PLATO.md layer is the user's PLATO.md files when any exist,
+  // otherwise the bundled default (D49jm). Project files are always included
+  // when present (D45a-3 removed the opt-out). Loop is async so the disk reads
+  // are awaited here. Philosophers (observer.ts) do NOT call this — they get a
   // separate SYSTEM string.
   const workerRole = await buildWorkerRole({
     override: opts.role,
@@ -2014,13 +2009,6 @@ async function runLoop(
     model: opts.model,
     mode: opts.getMode(),
   });
-  // D49jj/D49jk: a user PLATO.md that is byte-identical to a built-in prompt
-  // was skipped, not loaded. The host hears it once on the run's bus so it can
-  // show one notice and offer a reset; core never modifies the file. Emitted
-  // after run-started so the run record (opened by that event) keeps it.
-  for (const file of workerRole.formerDefaults) {
-    bus.emit({ type: 'notice', runId, text: formerDefaultNotice(file) });
-  }
 
   const maxCtx = resolveMaxContext(opts.advertised?.context);
   // Latest tool set offered to the model; kept for the final context event.
