@@ -3052,13 +3052,12 @@ class ChatHost {
             'orchestration',
             'solo',
           );
-          // D49kr: the Academy card confirms first when ~/.plato/ACADEMY.yaml
-          // does not exist. The confirm's Create and switch sends create:true;
-          // the host writes the starter council before it switches, so the
-          // mode is never left pointing at a missing file. A file that already
-          // exists is never overwritten.
-          let createdAcademy = false;
-          if (mode === 'academy' && m.create === true) {
+          // D49kw: Academy just works, like Duo. With no ~/.plato/ACADEMY.yaml
+          // the host writes the default Academy (Plato with Aristotle +
+          // Pythagoras) and switches in the same step. An existing file is
+          // never overwritten; a failed write shows the error and leaves the
+          // mode as it was.
+          if (mode === 'academy') {
             const file = vscode.Uri.file(
               join(this.homePlatoDir(), 'ACADEMY.yaml'),
             );
@@ -3075,7 +3074,6 @@ class ChatHost {
                   this.starterAcademyBody(),
                 );
                 this.ensureHomeWatch();
-                createdAcademy = true;
               } catch (e) {
                 void this.sendSettings(
                   `ACADEMY.yaml could not be created — ${
@@ -3107,11 +3105,7 @@ class ChatHost {
           // repaints the header chip and the Settings flash.
           this.push({ k: 'msg', cls: 'sys', who: 'Plato', text: line });
           this.send('notice', line);
-          void this.sendSettings(
-            createdAcademy
-              ? 'Academy council created — applies from the next message.'
-              : line,
-          );
+          void this.sendSettings(line);
           return;
         }
         // D47: the Settings editors persist the WHOLE model to yaml. Validate
@@ -8104,9 +8098,9 @@ class ChatHost {
   }
 
   /**
-   * D49kr: the starter council's ACADEMY.yaml body (Plato + Aristotle +
-   * Pythagoras). open-academy and the Academy card's "Create and switch"
-   * confirm both write this exact body.
+   * D49kr/D49kw: the default Academy's ACADEMY.yaml body (Plato with
+   * Aristotle + Pythagoras). open-academy, choosing the Academy card, and the
+   * run-time guard when the file is missing all write this exact body.
    */
   private starterAcademyBody(): string {
     const body = emitTeamConfig({
@@ -10461,12 +10455,30 @@ class ChatHost {
       // (D45a-4: ACADEMY.yaml is only surfaced in Academy mode).
     }
     if (team === null && orchestration === 'academy') {
-      this.refuseSend(
-        ctx,
-        'Academy mode needs a council file (~/.plato/ACADEMY.yaml). Open Settings → Orchestration → Academy to create one, or switch to Solo or Duo.',
-        'error',
-      );
-      return;
+      // D49kw: Academy with the file deleted outside the app writes the default
+      // Academy and continues instead of refusing. A broken file was refused
+      // above with its own parse error.
+      try {
+        await this.writeHomeFile(
+          'ACADEMY.yaml',
+          this.starterAcademyBody(),
+        );
+        this.ensureHomeWatch();
+        team = loadTeamConfig(this.homePlatoDir());
+        if (team === null) {
+          throw new Error('the file was not created');
+        }
+        void this.sendSettings();
+      } catch (e) {
+        this.refuseSend(
+          ctx,
+          `ACADEMY.yaml could not be created — ${
+            e instanceof Error ? e.message : 'error'
+          }`,
+          'error',
+        );
+        return;
+      }
     }
     const useAcademy = orchestration === 'academy' && team !== null;
     if (useAcademy && team) {

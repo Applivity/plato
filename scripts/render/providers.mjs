@@ -261,7 +261,7 @@ for (const w of [420, 560, 720, 900]) {
   check('no mode description names a config file', bad.length === 0, bad);
   const acad = mods.find((m) => m.title === 'Academy') || {};
   check('Academy description is the mode, not a path',
-    acad.desc === 'Plato + a council of philosophers.', acad);
+    acad.desc === 'Plato + several philosophers steering the run.', acad);
   await p.close();
 }
 

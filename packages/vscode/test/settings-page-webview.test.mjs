@@ -184,3 +184,43 @@ assert.match(
 );
 
 console.log('settings page: project files copy ok');
+
+/* ---------------- D49kw: the Academy, never "council"; Academy just works */
+
+// No user-visible string literal in the page script says "council".
+const councilLiterals = script.match(/['"`][^'"`\n]*council[^'"`\n]*['"`]/gi) || [];
+assert.deepEqual(councilLiterals, [], 'no page string literal says council');
+assert.equal(script.includes('Create and switch'), false, 'the Academy confirm button is gone');
+assert.equal(script.includes('Academy needs a council file'), false, 'the Academy confirm question is gone');
+assert.equal(html.includes('.acconfirm'), false, 'the confirm CSS is gone');
+assert.match(script, /'Plato \+ several philosophers steering the run\.'/,
+  'the Academy card describes several philosophers');
+assert.match(script, /'Academy name'/, 'the name field is labelled Academy name');
+assert.match(
+  script,
+  /'Default Academy: Plato with Aristotle \+ Pythagoras\. '\s*\+\s*'Switching to Academy, opening ACADEMY\.yaml, or any change here '\s*\+\s*'saves it to ~\/\.plato\/ACADEMY\.yaml\.'/,
+  'the default Academy box copy',
+);
+assert.match(script, /'Remove this philosopher from the Academy\.'/, 'the remove tooltip names the Academy');
+assert.match(script, /'Academy keeps at least two philosophers\.'/, 'the floor tooltip names the Academy');
+assert.match(
+  script,
+  /'Plato is the doer; each philosopher needs its own model\. Academy '\s*\+\s*'keeps 2 to 5 philosophers, and every philosopher can always speak\.'/,
+  'the footer note names the Academy',
+);
+assert.match(
+  script,
+  /'No ~\/\.plato\/ACADEMY\.yaml yet — switching to Academy, '\s*\+\s*'opening ACADEMY\.yaml, or any change here saves the default '\s*\+\s*'Academy to it\.'/,
+  'the missing-file help names the default Academy',
+);
+const pkg = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
+const orchDesc = pkg.contributes.configuration.properties['plato.orchestration'].description;
+assert.equal(/\bcouncil\b/i.test(orchDesc), false,
+  'the orchestration setting description never says council');
+const extSrc = readFileSync(join(HERE, '..', 'src', 'extension.ts'), 'utf8');
+assert.equal(extSrc.includes('Academy mode needs a council file'), false,
+  'the run-time refusal is gone');
+assert.equal(extSrc.includes('Academy council created'), false,
+  'the created-council flash is gone');
+
+console.log('settings page: Academy nomenclature ok');

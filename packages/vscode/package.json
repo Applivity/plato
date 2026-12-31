@@ -166,7 +166,7 @@
             "academy"
           ],
           "default": "solo",
-          "description": "Orchestration mode: solo = Plato alone; duo = Plato + one philosopher; academy = Plato + the council defined in ACADEMY.yaml."
+          "description": "Orchestration mode: solo = Plato alone; duo = Plato + one philosopher; academy = Plato + several philosophers steering the run, defined in ACADEMY.yaml."
         },
         "plato.compaction.threshold": {
           "type": "number",

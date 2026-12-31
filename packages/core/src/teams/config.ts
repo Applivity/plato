@@ -251,7 +251,7 @@ function finishTeam(members: TeamMember[], teamName: string): TeamConfig {
   // D47e: every member is a philosopher; Plato is the implicit doer.
   if (members.length < 2) {
     throw new TeamConfigError(
-      `ACADEMY.yaml: ${members.length} philosopher — a council needs at least 2 (D47e)`,
+      `ACADEMY.yaml: ${members.length} philosopher — an Academy needs at least 2`,
     );
   }
   if (members.length > 5) {

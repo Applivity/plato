@@ -1050,15 +1050,6 @@ export function chatHtml(
   .duo .doer-name { font-size:12.5px; color:var(--vscode-editor-foreground);
                     overflow-wrap:anywhere; }
   .duo .doer-hint { font-size:11.5px; color:var(--pl-muted); }
-  /* D49kr: a small in-page confirm under the mode cards when Academy is
-     chosen and ACADEMY.yaml does not exist yet. */
-  .acconfirm { margin:10px 0 0; padding:10px 12px; border-radius:6px;
-               border:1px solid var(--pl-border);
-               border-left:3px solid var(--pl-accent);
-               display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
-  .acconfirm[hidden] { display:none; }
-  .acconfirm .acconfirm-q { flex:1 1 100%; font-size:12px; line-height:1.5; }
-  .acconfirm .acconfirm-btns { display:flex; gap:8px; }
   .duo .mhead { display:flex; align-items:center; gap:8px; }
   .duo .mhead .mname { flex:1 1 auto; min-width:0; }
   .duo .mhead .mspacer { flex:1 1 auto; }
@@ -4619,35 +4610,15 @@ export function chatHtml(
     const MODES = [
       { id: 'solo', label: 'Solo', desc: 'Plato alone. No philosopher watching.' },
       { id: 'duo', label: 'Duo', desc: 'Plato + one philosopher steering the run.' },
-      { id: 'academy', label: 'Academy', desc: 'Plato + a council of philosophers.' },
+      { id: 'academy', label: 'Academy', desc: 'Plato + several philosophers steering the run.' },
     ];
     const modeRow = el('div', 'modes');
-    // D49kr: this in-page confirm asks before Academy is switched on with no
-    // council file. Create and switch asks the host to write the starter
-    // council and switch; Cancel leaves the mode as it is.
-    const acConfirm = el('div', 'acconfirm');
-    acConfirm.hidden = true;
-    acConfirm.appendChild(el('div', 'acconfirm-q',
-      'Academy needs a council file (~/.plato/ACADEMY.yaml). Create the starter council (Plato + Aristotle + Pythagoras) and switch to Academy?'));
-    const acBtns = el('div', 'acconfirm-btns');
-    const hideAcConfirm = () => { acConfirm.hidden = true; };
-    acBtns.appendChild(sbtn('Create and switch', () => {
-      hideAcConfirm();
-      vsapi.postMessage({ type: 'set-orchestration', mode: 'academy', create: true });
-    }, 'primary'));
-    acBtns.appendChild(sbtn('Cancel', hideAcConfirm, 'secondary'));
-    acConfirm.appendChild(acBtns);
     for (const mode of MODES) {
       const card = el('div', 'mcard' + (orch.mode === mode.id ? ' on' : ''));
       card.addEventListener('click', () => {
-        hideAcConfirm();
-        // D49kr: Academy with no ACADEMY.yaml asks first. A file that exists
-        // (even a broken one) switches as before.
-        const acad = orch.academy || {};
-        if (mode.id === 'academy' && acad.available !== true && !acad.error) {
-          acConfirm.hidden = false;
-          return;
-        }
+        // D49kw: Academy just works, like Duo. The host writes the default
+        // Academy when ~/.plato/ACADEMY.yaml is missing and switches in the
+        // same step; there is no confirm.
         vsapi.postMessage({ type: 'set-orchestration', mode: mode.id });
       });
       card.appendChild(el('div', 'mtitle', mode.label));
@@ -4655,7 +4626,6 @@ export function chatHtml(
       modeRow.appendChild(card);
     }
     oblock.appendChild(modeRow);
-    oblock.appendChild(acConfirm);
 
     // D45a-3: the worker is the one doer in every arrangement, so its
     // project-file block lives in Orchestration (shown for the active mode),
@@ -4828,8 +4798,9 @@ export function chatHtml(
         srcTxt = 'Editing ~/.plato/ACADEMY.yaml - every change saves it. '
           + 'Plato is the doer; philosophers watch, guide, and may pause or cancel.';
       } else {
-        srcTxt = 'No ~/.plato/ACADEMY.yaml yet - Open ACADEMY.yaml or any '
-          + 'change here saves the starter council to it.';
+        srcTxt = 'No ~/.plato/ACADEMY.yaml yet — switching to Academy, '
+          + 'opening ACADEMY.yaml, or any change here saves the default '
+          + 'Academy to it.';
       }
       const head = el('div', 'dhead');
       head.appendChild(el('span', 'dt', 'Academy'));
@@ -4858,7 +4829,7 @@ export function chatHtml(
       // chat composer.
       const topFields = el('div', 'dfields');
       const nameFld = el('div', 'fld');
-      nameFld.appendChild(lab('Council name',
+      nameFld.appendChild(lab('Academy name',
         'Optional. Shown in the header chip when Academy is active.'));
       nameFld.appendChild(nameIn);
       topFields.appendChild(nameFld);
@@ -4866,7 +4837,7 @@ export function chatHtml(
       acBox.appendChild(topFields);
       if (isStarter) {
         const b = el('div', 'starter');
-        b.textContent = 'Starter council: Plato with Aristotle + Pythagoras. '
+        b.textContent = 'Default Academy: Plato with Aristotle + Pythagoras. '
           + 'Switching to Academy, opening ACADEMY.yaml, or any change here '
           + 'saves it to ~/.plato/ACADEMY.yaml.';
         acBox.appendChild(b);
@@ -4899,8 +4870,8 @@ export function chatHtml(
         const canRemove = members.filter((x) => x.kind === 'philosopher').length > 2;
         listEl.appendChild(philosopherCard({
           removeTip: canRemove
-            ? 'Remove this philosopher from the council.'
-            : 'A council keeps at least two philosophers.',
+            ? 'Remove this philosopher from the Academy.'
+            : 'Academy keeps at least two philosophers.',
           hex: colorHex(mi.color),
           name: mi.name,
           namePlaceholder: 'philosopher name',
@@ -5000,7 +4971,7 @@ export function chatHtml(
       foot.appendChild(capEl);
       acBox.appendChild(foot);
       acBox.appendChild(el('div', 'note',
-        'Plato is the doer; each philosopher needs its own model. A council '
+        'Plato is the doer; each philosopher needs its own model. Academy '
         + 'keeps 2 to 5 philosophers, and every philosopher can always speak.'));
       oblock.appendChild(acBox);
     }

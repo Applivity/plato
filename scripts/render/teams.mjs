@@ -90,7 +90,7 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
       && cards[1].desc === 'Plato + one philosopher steering the run.', cards);
   check('Academy keeps the shipped copy',
     cards[2] && cards[2].label === 'Academy'
-      && cards[2].desc === 'Plato + a council of philosophers.', cards);
+      && cards[2].desc === 'Plato + several philosophers steering the run.', cards);
   check('the active arrangement is the one marked on',
     cards.filter((c) => c.on).length === 1 && cards[0].on === true, cards);
 
@@ -309,90 +309,91 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
   await p.close();
 }
 
-// G. D49kr: choosing Academy with no ~/.plato/ACADEMY.yaml asks first.
+// G. D49kw: choosing Academy just works, like Duo — no confirm dialog. With
+//    no ACADEMY.yaml the card still posts set-orchestration at once (the host
+//    writes the default Academy and switches in the same step).
 {
-  const missing = teamSettings('solo');
-  missing.orchestration.academy = { available: false, name: '', members: [], error: '' };
-  const p = await page(720, missing);
-  checkPageClean(p, 'academy confirm');
-  const before = await p.evaluate(
-    () => document.querySelector('[data-sec="orchestration"] .acconfirm').hidden);
-  check('the confirm starts hidden', before === true, before);
-
-  await p.evaluate(() => window.__posted.length = 0);
-  await p.evaluate(() => {
-    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
-  });
-  await p.waitForTimeout(120);
-  const shown = await p.evaluate(() => {
-    const box = document.querySelector('[data-sec="orchestration"] .acconfirm');
-    return {
-      hidden: box.hidden,
-      text: (box.querySelector('.acconfirm-q') || {}).textContent || '',
-      buttons: [...box.querySelectorAll('button')].map((b) => b.textContent),
-      posted: window.__posted.slice(),
-    };
-  });
-  check('Academy with no file shows the in-page confirm', shown.hidden === false, shown);
-  check('the confirm carries the exact question',
-    shown.text === 'Academy needs a council file (~/.plato/ACADEMY.yaml). '
-      + 'Create the starter council (Plato + Aristotle + Pythagoras) and switch to Academy?', shown);
-  check('the confirm offers Create and switch and Cancel',
-    shown.buttons.join('|') === 'Create and switch|Cancel', shown);
-  check('nothing is posted before an answer', shown.posted.length === 0, shown);
-  checkPageClean(p, 'academy confirm shown');
-
-  // Cancel leaves the mode unchanged and posts nothing.
-  await p.evaluate(() => {
-    [...document.querySelectorAll('.acconfirm button')]
-      .find((b) => b.textContent === 'Cancel').click();
-  });
-  await p.waitForTimeout(100);
-  const cancelled = await p.evaluate(() => ({
-    hidden: document.querySelector('.acconfirm').hidden,
-    posted: window.__posted.slice(),
-  }));
-  check('Cancel hides the confirm', cancelled.hidden === true, cancelled);
-  check('Cancel posts nothing', cancelled.posted.length === 0, cancelled);
-
-  // Confirm posts Create-and-switch (mode academy, create:true).
-  await p.evaluate(() => {
-    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
-  });
-  await p.waitForTimeout(80);
-  await p.evaluate(() => {
-    [...document.querySelectorAll('.acconfirm button')]
-      .find((b) => b.textContent === 'Create and switch').click();
-  });
-  await p.waitForTimeout(100);
-  const accepted = await p.evaluate(() => ({
-    hidden: document.querySelector('.acconfirm').hidden,
-    posted: window.__posted.slice(),
-  }));
-  check('Create and switch posts mode academy with create:true',
-    accepted.posted.length === 1
-      && accepted.posted[0].type === 'set-orchestration'
-      && accepted.posted[0].mode === 'academy'
-      && accepted.posted[0].create === true, accepted);
-  check('and closes the confirm', accepted.hidden === true, accepted);
-  await p.close();
+  for (const [tag, available] of [['missing', false], ['present', true]]) {
+    const fixture = teamSettings('solo');
+    if (!available) {
+      fixture.orchestration.academy = { available: false, name: '', members: [], error: '' };
+    }
+    const p = await page(720, fixture);
+    checkPageClean(p, 'academy click ' + tag);
+    const none = await p.evaluate(() => ({
+      confirm: document.querySelectorAll('.acconfirm').length,
+      buttons: document.querySelectorAll('[data-sec="orchestration"] .mcard ~ button').length,
+      cards: document.querySelectorAll('[data-sec="orchestration"] .mcard').length,
+    }));
+    check(`Academy click (${tag}): no confirm dialog or extra buttons exist`,
+      none.confirm === 0 && none.buttons === 0 && none.cards === 3, none);
+    await p.evaluate(() => window.__posted.length = 0);
+    await p.evaluate(() => {
+      document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
+    });
+    await p.waitForTimeout(100);
+    const posted = await p.evaluate(() => window.__posted.slice());
+    check(`Academy click (${tag}): posts set-orchestration academy at once`,
+      posted.length === 1 && posted[0].type === 'set-orchestration'
+        && posted[0].mode === 'academy' && Object.keys(posted[0]).length === 2,
+      posted);
+    await p.close();
+  }
 }
 
+// G2. D49kw: the Academy copy names the Academy, never "council" — mode card
+//     description, name field, tooltips and footer note.
 {
-  // A council file that exists: the card switches at once, as before.
-  const existing = teamSettings('solo');
-  const p = await page(720, existing);
-  await p.evaluate(() => window.__posted.length = 0);
-  await p.evaluate(() => {
-    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
+  for (const mode of ['solo', 'duo', 'academy']) {
+    const fixture = teamSettings(mode, mode === 'duo' ? 'Aristotle' : '', 'Lyceum');
+    const p = await page(720, fixture);
+    checkPageClean(p, 'no council word ' + mode);
+    const bad = await p.evaluate(() => {
+      const t = document.body.innerText;
+      const m = /[^\n]*council[^\n]*/i.exec(t);
+      return m ? m[0] : '';
+    });
+    check(`${mode}: the Settings page never shows the word council`, bad === '', bad);
+    if (mode === 'academy') {
+      const c = await p.evaluate(() => {
+        const lab = document.querySelector('.dfields .fld > label');
+        const removes = [...document.querySelectorAll('.duo .mhead .btn-danger')];
+        if (removes[0]) {
+          removes[0].dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 5, clientY: 5 }));
+        }
+        const tip = document.getElementById('helpTip');
+        return {
+          label: lab ? lab.textContent : '',
+          floorTip: tip ? tip.textContent : '',
+          note: [...document.querySelectorAll('.duo > .note')].map((e) => e.textContent).join(' '),
+        };
+      });
+      check('the name field is labelled Academy name', c.label === 'Academy name?', c);
+      check('the floor remove tooltip names the Academy',
+        c.floorTip === 'Academy keeps at least two philosophers.', c);
+      check('the footer note names the Academy',
+        c.note.includes('Academy keeps 2 to 5 philosophers') && c.note.includes('Plato is the doer'), c);
+    }
+    await p.close();
+  }
+
+  // Three philosophers: Remove is live and its tooltip names the Academy.
+  const three = teamSettings('academy', '', 'Lyceum');
+  three.orchestration.academy.members = council.members.concat([{
+    name: 'Pythagoras', kind: 'philosopher', model: 'anthropic:claude-sonnet-4-5',
+    role: '', persona: 'pythagoras', color: 'teal',
+    guidance: true, pause: false, cancel: false, maxInterventions: 5,
+  }]);
+  const p = await page(720, three);
+  checkPageClean(p, 'remove tooltip');
+  const tipText = await p.evaluate(() => {
+    const b = document.querySelector('.duo .mhead .btn-danger');
+    b.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 5, clientY: 5 }));
+    const t = document.getElementById('helpTip');
+    return t ? t.textContent : '';
   });
-  await p.waitForTimeout(100);
-  const posted = await p.evaluate(() => window.__posted.slice());
-  const hidden = await p.evaluate(() => document.querySelector('.acconfirm').hidden);
-  check('with a council file, clicking Academy posts set-orchestration at once',
-    posted.length === 1 && posted[0].type === 'set-orchestration'
-      && posted[0].mode === 'academy' && posted[0].create === undefined, posted);
-  check('and no confirm is shown', hidden === true, hidden);
+  check('the remove tooltip reads Remove this philosopher from the Academy.',
+    tipText === 'Remove this philosopher from the Academy.', tipText);
   await p.close();
 }
 
@@ -479,4 +480,4 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
   await p.close();
 }
 
-await finish('teams: chip, orchestration cards, council card, observer notices, compact tip, project rules, Academy confirm, background chip, alignment');
+await finish('teams: chip, orchestration cards, council card, observer notices, compact tip, project rules, Academy click, Academy copy, background chip, alignment');

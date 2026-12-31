@@ -129,8 +129,8 @@ members:
     ).toThrowError(/duplicate member name 'x'/);
   });
 
-  // D47e: a council needs at least two philosophers.
-  it('rejects a single-philosopher council', () => {
+  // D47e/D49kw: an Academy needs at least two philosophers.
+  it('rejects a single-philosopher Academy', () => {
     expect(() =>
       parseTeamConfig(`
 members:
@@ -138,7 +138,7 @@ members:
     kind: philosopher
     model: anthropic:claude-3-5-haiku-latest
 `),
-    ).toThrowError(/at least 2/);
+    ).toThrowError('ACADEMY.yaml: 1 philosopher — an Academy needs at least 2');
   });
 
   it('rejects more than five philosophers', () => {
