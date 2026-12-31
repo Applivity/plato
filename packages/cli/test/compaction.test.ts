@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';import {
 } from '@applivity/plato-core';
 import {
   foldConversation,
+  foldNotice,
   requestHistory,
   resolveContextWindow,
   resolveContextWindowInfo,
@@ -128,6 +129,15 @@ describe('conversation fold', () => {
       'Summary added for 2 earlier messages, as you asked. ' +
         'Nothing was removed from the transcript.',
     );
+  });
+
+  it('the idle notice writes the token count in k and M, as the desktop chat does (D49kv)', () => {
+    const tail =
+      ' — earlier messages were summarised so the conversation stays within ' +
+      'the context window. Nothing was removed from the transcript.';
+    expect(foldNotice('idle', 2, 18_948, 0.8)).toBe(`Compacted while idle at 18.9k tok${tail}`);
+    expect(foldNotice('idle', 2, 1_234_567, 0.8)).toBe(`Compacted while idle at 1.2M tok${tail}`);
+    expect(foldNotice('idle', 1, 950, 0.8)).toBe(`Compacted while idle at 950 tok${tail}`);
   });
 
   it('an empty summary leaves the conversation as it was', async () => {

@@ -11,6 +11,7 @@ import {
   completionNudge,
   createProvider,
   emitCompletionCheck,
+  fmtTokens,
   readStashCount,
   createVault,
   modelSupportsReasoning,
@@ -339,15 +340,14 @@ export async function imageMentions(
   };
 }
 
-export function formatCount(value: number): string {
-  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 /** The run's closing line: turns and tokens. Cost stays in the run record, never on the line. */
 export function summary(result: LoopResult): string {
-  return `${result.turns} ${result.turns === 1 ? 'turn' : 'turns'} · ${formatCount(
+  // D49kv: k and M token counts through the shared formatter. The line already
+  // says in/out, so the formatter's " tok" tail is left off.
+  const short = (n: number) => fmtTokens(n).replace(/ tok$/, '');
+  return `${result.turns} ${result.turns === 1 ? 'turn' : 'turns'} · ${short(
     result.inputTokens,
-  )} in · ${formatCount(result.outputTokens)} out`;
+  )} in · ${short(result.outputTokens)} out`;
 }
 
 export function reasonText(reason: RunEndReason): string {

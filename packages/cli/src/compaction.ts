@@ -8,6 +8,7 @@ import {
   compactMaxTokensFor,
   digestToolCall,
   fixedOverheadTokens,
+  fmtTokens,
   isMessageRow,
   lastSummaryIndex,
   parseModelRef,
@@ -422,11 +423,6 @@ export async function resolveContextWindow(options: {
   return (await resolveContextWindowInfo(options)).window;
 }
 
-/** A token count a person can read at a glance. */
-function count(n: number): string {
-  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
 /**
  * The notice a fold leaves. It names the cause, says the transcript is intact,
  * and — for the automatic trigger — the user's own threshold, because that is
@@ -447,7 +443,7 @@ export function foldNotice(
   }
   if (cause === 'idle') {
     return (
-      `Compacted while idle at ${count(tokens)} — earlier messages were summarised ` +
+      `Compacted while idle at ${fmtTokens(tokens)} — earlier messages were summarised ` +
       'so the conversation stays within the context window. ' +
       'Nothing was removed from the transcript.'
     );

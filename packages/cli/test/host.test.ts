@@ -245,9 +245,17 @@ describe('one-shot host', () => {
       costUsd: 0.0123,
     } as unknown as Parameters<typeof summary>[0];
     const line = summary(result);
-    expect(line).toBe('2 turns · 1,234 in · 567 out');
+    expect(line).toBe('2 turns · 1.2k in · 567 out');
     expect(line).not.toContain('$');
     expect(line.endsWith(' out')).toBe(true);
+    // D49kv: a million-scale count reads in M.
+    expect(
+      summary({
+        turns: 2,
+        inputTokens: 1_234_567,
+        outputTokens: 18_948,
+      } as unknown as Parameters<typeof summary>[0]),
+    ).toBe('2 turns · 1.2M in · 18.9k out');
   });
 
   it('writes a transcript in the extension schema, without file content', async () => {
