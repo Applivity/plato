@@ -21,7 +21,9 @@ import {
   waitPost,
 } from './host-harness.mjs';
 
-const FINAL = 'I fixed the bug. All tests pass.';
+// D49ka: no 'tests pass' claim — a claim with no test run trips the B4 flag,
+// which makes the first answer provisional (nudged, not reviewed).
+const FINAL = 'I fixed the bug.';
 const FIRST = 'Run the failing test first.';
 const LAST = 'The test you added contradicts the fix. Remove it.';
 const FOLLOW_UP = 'Removed it. Done.';

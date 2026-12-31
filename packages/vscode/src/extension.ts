@@ -75,6 +75,7 @@ import {
   readStashCount,
   emitCompletionCheck,
   completionNoticeLines,
+  completionNudge,
   type CompletionFlag,
   createWorkspaceDiffReader,
   type WorkspaceDiff,
@@ -11169,9 +11170,12 @@ class ChatHost {
       }
     });
     // Observer hardening B (2026-12-26): at every final-answer attempt, run
-    // the deterministic completion checks (no model call) in every mode. The
-    // event is recorded on the run, the plain notice shows under the final
-    // answer, and observer modes also see the flags in the review digest.
+    // the deterministic completion checks (no model call) in every mode.
+    // D49ka (2026-12-31): computing the flags and recording the run's
+    // completion-check event is separate from showing the notices. The first
+    // flagged final answer gets ONE bounded continuation turn from the worker
+    // carrying core's completion nudge; the notices (with core's suggested
+    // next step) are shown only when the flags still stand on a later answer.
     const runCompletionChecks = async (
       answer: string,
     ): Promise<CompletionFlag[]> => {
@@ -11194,12 +11198,18 @@ class ChatHost {
         timeline: completionTimeline.snapshot(),
         finalAnswer: answer,
       };
-      const flags = emitCompletionCheck(bus, runId, input);
+      return emitCompletionCheck(bus, runId, input);
+    };
+    // Plain one-line notices for the flags that still stand at the end.
+    const emitCompletionNotices = (flags: CompletionFlag[]): void => {
       for (const line of completionNoticeLines(flags)) {
         bus.emit({ type: 'notice', runId, text: line });
       }
-      return flags;
     };
+    // D49ka: this run has spent its one completion-check nudge (the loop keeps
+    // the same bound on its side; the host decides whether to return the nudge
+    // or show the notices).
+    let completionNudged = false;
     // D49bm: the park edges come from the LOOP, not from the click. `pause()`
     // states a request; only `gate()` knows the run has actually stopped, and it
     // may never be reached at all. Relaying a signal to the bus is the pattern
@@ -11592,16 +11602,30 @@ class ChatHost {
         // Observer hardening B (2026-12-26): the deterministic completion
         // checks run at EVERY final answer in EVERY mode, solo included; they
         // add no model call. Observers, when present, also see the flags.
-        finalAnswerReview: async (answer: string) => {
+        finalAnswerReview: async (answer: string): Promise<string | undefined> => {
           const flags = await runCompletionChecks(answer).catch(
             (): CompletionFlag[] => [],
           );
-          if (finalReviewers.length === 0) return;
+          // D49ka: the first flagged final answer is provisional. It gets no
+          // notice and no philosopher final review yet — the worker gets one
+          // extra turn with the nudge to verify (or say what is unverified).
+          if (flags.length > 0 && !completionNudged) {
+            const nudge = completionNudge(flags);
+            if (nudge.length > 0) {
+              completionNudged = true;
+              return nudge;
+            }
+          }
+          // Clean, or the nudge was already spent: show the notices (with the
+          // suggested next step) and let the observers review as before.
+          emitCompletionNotices(flags);
+          if (finalReviewers.length === 0) return undefined;
           await Promise.all(
             finalReviewers.map((review) =>
               review(answer, flags).catch(() => undefined),
             ),
           );
+          return undefined;
         },
         askUser: async (req) => {
           const answer = await this.askUser(req);
