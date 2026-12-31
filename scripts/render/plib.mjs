@@ -41,7 +41,8 @@ const BASE = {
   compaction: { mode: 'auto', threshold: 0.8 },
   // D49bc: the built-in protected names, as the host sends them — taken from
   // core so a suite cannot pass against a list the product no longer has.
-  secrets: { builtin: [...core.SECRET_DENYLIST], extra: [], allow: [] },
+  // D49jy: the allow list is removed from the product and its payload.
+  secrets: { builtin: [...core.SECRET_DENYLIST], extra: [] },
   // D49bt: MCP state, empty by default so every suite renders the section's
   // empty state. A throw from it would abort the whole settings render, which is
   // exactly what each suite's page-clean check is watching for.

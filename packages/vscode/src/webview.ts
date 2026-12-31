@@ -5363,11 +5363,11 @@ export function chatHtml(
     // ---- 4. Protected files (D49bc, collapsed) ----
     //
     // D45c: the panel is where a user finds what they can change, and until now
-    // this list existed only in settings.json. Two lists that must NOT look
-    // alike, because they are different kinds of thing — that asymmetry is the
-    // security property, not a style choice, and the help text under each one
-    // says so in the user's own terms.
-    const secrets = d.secrets || { builtin: [], extra: [], allow: [] };
+    // this list existed only in settings.json. D49jy: the allow list ("Shown
+    // without hiding") is removed from the product; the built-in names cannot
+    // be removed, and the user's own protected names are the only editable
+    // list here.
+    const secrets = d.secrets || { builtin: [], extra: [] };
     const secRec = document.createElement('details');
     secRec.className = 'sec';
     secRec.setAttribute('data-sec', 'secrets');
@@ -5380,10 +5380,10 @@ export function chatHtml(
     recBody.appendChild(el('p', 'shelp',
       'Plato hides the values in these files from the model: it replaces each value with a placeholder, so the model sees the keys and the comments, not the values. A command cannot print a value into the chat either.'));
 
-    // One renderer for both lists, because they differ only in what they hold:
-    // a name matches, a path is exact. D49iu: the list controls sit in a .duo
-    // box so the text field takes the theme's input colours like every other
-    // settings field; a name is typed, a file is picked with the OS dialog.
+    // D49iu: the list controls sit in a .duo box so the text field takes the
+    // theme's input colours like every other settings field. D49jy: the
+    // "Shown without hiding" path list is gone — the built-in list cannot be
+    // emptied and the protected names are the only list the panel edits.
     const recBox = el('div', 'duo');
     recBody.appendChild(recBox);
     const listBlock = (label, help, rows, removeType, add) => {
@@ -5409,30 +5409,22 @@ export function chatHtml(
       block.appendChild(ul);
       if (rows.length === 0) block.appendChild(el('div', 'note', 'None.'));
       const row = el('div', 'row');
-      if (add.pick) {
-        // D49iu: a file is chosen, not typed — the host opens the OS file
-        // picker at the workspace root and adds the workspace-relative path.
-        row.appendChild(sbtn(add.label, () => {
-          vsapi.postMessage({ type: add.type });
-        }, 'secondary'));
-      } else {
-        const input = el('input');
-        input.type = 'text';
-        input.className = 'ctl';
-        input.placeholder = add.placeholder;
-        input.setAttribute('aria-label', add.label);
-        const addBtn = sbtn(add.label, () => {
-          const v = input.value.trim();
-          if (v.length === 0) { return; }
-          vsapi.postMessage({ type: add.type, value: v });
-          input.value = '';
-        }, 'secondary');
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); }
-        });
-        row.appendChild(input);
-        row.appendChild(addBtn);
-      }
+      const input = el('input');
+      input.type = 'text';
+      input.className = 'ctl';
+      input.placeholder = add.placeholder;
+      input.setAttribute('aria-label', add.label);
+      const addBtn = sbtn(add.label, () => {
+        const v = input.value.trim();
+        if (v.length === 0) { return; }
+        vsapi.postMessage({ type: add.type, value: v });
+        input.value = '';
+      }, 'secondary');
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); }
+      });
+      row.appendChild(input);
+      row.appendChild(addBtn);
       block.appendChild(row);
       return block;
     };
@@ -5446,14 +5438,6 @@ export function chatHtml(
       ],
       'secrets-remove-name',
       { label: 'Add name', type: 'secrets-add-name', placeholder: 'File name, for example *.pem' },
-    ));
-
-    recBox.appendChild(listBlock(
-      'Shown without hiding',
-      'Plato does not hide the values in these files: the model reads them as they are. Each entry is one exact path from the workspace root. Wildcards are not allowed here.',
-      (secrets.allow || []).map((v) => ({ value: v, locked: false })),
-      'secrets-remove-allow',
-      { label: 'Add file', type: 'secrets-pick-allow', pick: true },
     ));
 
     // ---- 5. MCP servers (D49bt) ----

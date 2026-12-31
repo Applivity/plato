@@ -42,7 +42,7 @@ const REVEAL = {
   lines: [
     'secrets.json is protected.',
     'Plato hides a value by replacing it with a placeholder, and it cannot do that in this file, because the file does not hold "KEY=value" lines.',
-    'The choice lasts until the session ends. To allow this file in every session, add it to the plato.secrets.allow setting.',
+    'The choice lasts until the session ends.',
   ],
   cost: 'If you show it, every value in this file goes into this conversation. Plato cannot hide the values afterwards.',
   confirm: 'Show it this session',
@@ -62,8 +62,10 @@ const REVEAL = {
   });
   check('the title is the product copy', heading === 'Show this protected file in full?', heading);
   check('it names the file', /secrets\.json is protected/.test(t), t);
-  check('it names the permanent alternative and where it lives',
-    /plato\.secrets\.allow/.test(t), t);
+  // D49jy: the allow list is removed from the product; the card says the
+  // choice lasts for this session only and names no removed setting.
+  check('it says the choice is for this session only and names no allow list',
+    /The choice lasts until the session ends\./.test(t) && !/secrets\.allow/.test(t), t);
   check('it says why this file and not others', /does not hold "KEY=value" lines/.test(t), t);
   check('it states the cost', /goes into this conversation/.test(t), t);
   check('and that the cost cannot be undone', /cannot hide the values afterwards/.test(t), t);

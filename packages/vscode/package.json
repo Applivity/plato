@@ -210,14 +210,6 @@
           "default": [],
           "markdownDescription": "Extra file names to protect, on top of the built-in list (`keystore.properties`, `local.properties`, `.env*`, `*.keystore`, `*.jks`, `secrets.*`). A name matches the file's last path segment, and `*` is allowed at the start or the end (`*.pem`). Values in these files are hidden from the model."
         },
-        "plato.secrets.allow": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "markdownDescription": "Exact workspace-relative paths to take OFF the protected list, so Plato shows them in full. Use this for a file that matches a built-in name but holds no secret in this project, for example `local.properties` or `.env.example`. One path per entry, from the workspace root."
-        },
         "plato.search.respectGitignore": {
           "type": "boolean",
           "default": false,

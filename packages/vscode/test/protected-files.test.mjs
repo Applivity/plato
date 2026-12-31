@@ -1,33 +1,27 @@
 /**
- * D49iu: the Protected files section of Settings.
+ * The Protected files section of Settings.
  *
- * The founder reported that the text field was unstyled (white, unthemed),
- * that "Add file" asked the user to type a path instead of choosing one, and
- * that "Shown in full" was not understood. The field now sits in a .duo box
- * (theme input colours, including the placeholder); "Add file" opens the OS
- * file picker through the host message `secrets-pick-allow` and stores the
- * workspace-relative path (a pick outside the workspace is refused with a
- * plain flash); "Add name" stays a typed field. The second list is now "Shown
- * without hiding".
- *
- * The page assertions read the page both hosts render (`chatHtml()`); the host
- * assertions run the compiled host under the picker shim, which answers
- * showOpenDialog with the path the test queues. Rendered-DOM checks (theme
- * colours, height, narrow width) are in scripts/render/secrets.mjs.
+ * D49iu: the text field sits in a .duo box (theme input colours, including the
+ * placeholder) and "Add name" stays a typed field.
+ * D49jy (founder decision, 2026-12-31): the "Shown without hiding" allow list
+ * is removed from the product. The Protected names list (built-in names shown
+ * and locked, the user's own names removable) is the only list the panel edits;
+ * the file picker and the allow-list host messages are gone. The protected-name
+ * add/remove handlers and their refusals are exercised through the host here;
+ * rendered-DOM checks (theme colours, height, narrow width) are in
+ * scripts/render/secrets.mjs.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import {
-  PICKER_STATE,
-  ROOT,
+  STATE,
   posts,
   settings,
-  startPickerHost,
+  startHost,
   stub,
   waitPost,
 } from './host-harness.mjs';
@@ -35,6 +29,7 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = process.env['PLATO_WEBVIEW_OUT'] ?? join(HERE, '..', 'out', 'webview.js');
 const { chatHtml } = createRequire(import.meta.url)(OUT);
+const pkg = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
 
 const html = chatHtml();
 const script = html.slice(html.indexOf('<script'));
@@ -46,6 +41,8 @@ const ok = (cond, why) => {
 const has = (text, why) => ok(script.includes(text), why);
 const gone = (text, why) => ok(!script.includes(text), why);
 
+/* ------------------------------------------------------------- the page */
+
 has(
   'Plato hides the values in these files from the model: it replaces each value with a placeholder, so the model sees the keys and the comments, not the values. A command cannot print a value into the chat either.',
   'the Protected files intro is short and plain',
@@ -55,30 +52,18 @@ has(
   "'A name protects every file with that name in any folder. A \"*\" is allowed at the start or the end, as in *.pem.'",
   'the names help says what a name matches and allows edge wildcards',
 );
-has("'Shown without hiding'", 'the second list has a heading that says what it means');
-has(
-  "'Plato does not hide the values in these files: the model reads them as they are. Each entry is one exact path from the workspace root. Wildcards are not allowed here.'",
-  'the second list says values are not hidden, paths are exact and wildcards are refused',
-);
-gone("'Shown in full'", 'the old heading is gone');
-gone('unprotect every file that matches it', 'the old long help is gone');
 has(
   "const recBox = el('div', 'duo');\n    recBody.appendChild(recBox);",
   'the list controls sit in a .duo box so the text field takes the theme input colours',
 );
 has(
   "{ label: 'Add name', type: 'secrets-add-name', placeholder: 'File name, for example *.pem' },",
-  'Add name stays a typed field posting secrets-add-name',
+  'Add name is a typed field posting secrets-add-name',
 );
 has(
-  "{ label: 'Add file', type: 'secrets-pick-allow', pick: true },",
-  'Add file is a picker button posting secrets-pick-allow',
+  "vsapi.postMessage({ type: add.type, value: v });",
+  'the add button posts the typed value under the add message',
 );
-has(
-  'vsapi.postMessage({ type: add.type });',
-  'the picker button posts the add message with no typed value',
-);
-gone("'secrets-add-allow'", 'the page no longer sends the typed allow message');
 ok(
   html.includes('.duo .ctl::placeholder { color:var(--vscode-input-placeholderForeground, var(--pl-muted)); }'),
   'the placeholder takes the theme placeholder colour',
@@ -88,103 +73,152 @@ ok(
   'the add-row text field fills the row beside its button',
 );
 
-/* ------------------------------------------------------------ the host */
+// D49jy: the allow list ("Shown without hiding") and the file picker are gone.
+gone("'Shown without hiding'", 'the allow-list heading is gone from the page');
+gone("'Plato does not hide the values in these files", 'the allow-list help is gone');
+gone("'Shown in full'", 'the old heading stays gone');
+gone('secrets-pick-allow', 'the page no longer sends secrets-pick-allow');
+gone('secrets-remove-allow', 'the page no longer sends secrets-remove-allow');
+gone('secrets-add-allow', 'the page never sends secrets-add-allow');
+gone("label: 'Add file'", 'the Add file button is gone');
+gone('if (add.pick) {', 'the picker branch of the list renderer is gone');
+ok(
+  !/secrets\.allow/.test(script),
+  'the page does not mention secrets.allow',
+);
+const props = pkg.contributes.configuration.properties;
+ok(props['plato.secrets.protect'] !== undefined, 'plato.secrets.protect stays in package.json');
+ok(props['plato.secrets.allow'] === undefined, 'plato.secrets.allow is removed from package.json');
+ok(!readFileSync(join(HERE, '..', 'package.json'), 'utf8').includes('plato.secrets.allow'),
+  'no description text about plato.secrets.allow remains');
+
+/* ------------------------------------------------------------- the host */
+
+const settle = (ms = 100) => new Promise((r) => setTimeout(r, ms));
+const stateSettings = () => JSON.parse(readFileSync(join(STATE, 'settings.json'), 'utf8'));
+const extraOf = (list, from) =>
+  list.slice(from)
+    .filter((m) => m.type === 'settings' && Array.isArray(m.secrets?.extra))
+    .map((m) => m.secrets.extra)
+    .at(-1) ?? [];
+
+settings['plato.secrets.protect'] = [];
+delete settings['plato.secrets.allow'];
 
 let failure = null;
 try {
-  // Existing files inside the workspace (root and subfolder) and one outside.
-  writeFileSync(join(ROOT, 'local.properties'), 'sdk.dir=/x\n', 'utf8');
-  mkdirSync(join(ROOT, 'app'), { recursive: true });
-  writeFileSync(join(ROOT, 'app', '.env.example'), 'KEY=\n', 'utf8');
-  const outsideDir = mkdtempSync(join(tmpdir(), 'plato-outside-'));
-  const outside = join(outsideDir, 'secret.env');
-  writeFileSync(outside, 'X=1\n', 'utf8');
+  const host = await startHost();
 
-  settings['plato.secrets.allow'] = [];
-  const dialect = { answer: undefined, calls: [] };
-  globalThis.__openDialog = dialect;
-  const host = await startPickerHost();
-
-  // 1. Pick a file at the root: the dialog opens at the workspace root for one
-  //    file, and the relative path is stored.
-  dialect.answer = [join(ROOT, 'local.properties')];
+  // 1. The settings payload carries the protected names only — no allow list.
   let from = posts.length;
-  host.receive({ type: 'secrets-pick-allow' });
-  const first = await waitPost(
-    (m) => m.type === 'settings' && (m.secrets?.allow ?? []).includes('local.properties'),
-    'the picked file in the allow list',
+  host.receive({ type: 'openSettings' });
+  const s0 = await waitPost((m) => m.type === 'settings' && m.open === true, 'settings', from);
+  ok(
+    Array.isArray(s0.secrets.builtin) && s0.secrets.builtin.length > 0
+      && Array.isArray(s0.secrets.extra) && s0.secrets.extra.length === 0
+      && !('allow' in s0.secrets),
+    'the secrets payload has builtin and extra and no allow field: '
+      + JSON.stringify(Object.keys(s0.secrets)),
+  );
+
+  // 2. Add a protected name: listed and persisted to plato.secrets.protect.
+  from = posts.length;
+  host.receive({ type: 'secrets-add-name', value: 'local.properties' });
+  const s1 = await waitPost(
+    (m) => m.type === 'settings' && (m.secrets?.extra ?? []).includes('local.properties'),
+    'the added name',
     from,
   );
-  ok(first.secrets.allow.includes('local.properties'), 'the picked file is listed by its workspace-relative path');
-  const call = dialect.calls[0];
-  ok(call?.canSelectMany === false && call?.canSelectFiles === true && call?.canSelectFolders === false,
-    'the dialog picks one file, not a folder');
-  ok(call?.defaultUri?.fsPath === ROOT, 'the dialog opens at the workspace root');
-  const stored = JSON.parse(readFileSync(join(PICKER_STATE, 'settings.json'), 'utf8'));
-  ok(Array.isArray(stored['plato.secrets.allow'])
-    && stored['plato.secrets.allow'].includes('local.properties'),
-  'the setting is persisted');
+  ok(s1.secrets.extra.includes('local.properties'), 'the name is listed once added');
+  ok(
+    (stateSettings()['plato.secrets.protect'] ?? []).includes('local.properties'),
+    'the name is persisted to plato.secrets.protect',
+  );
+  ok(!('plato.secrets.allow' in stateSettings()), 'nothing is written to plato.secrets.allow');
 
-  // 2. A nested file keeps its workspace-relative path with forward slashes.
-  dialect.answer = [join(ROOT, 'app', '.env.example')];
+  // 3. An edge wildcard is accepted; a repeat is listed once.
   from = posts.length;
-  host.receive({ type: 'secrets-pick-allow' });
-  const second = await waitPost(
-    (m) => m.type === 'settings' && (m.secrets?.allow ?? []).includes('app/.env.example'),
-    'the nested picked file',
+  host.receive({ type: 'secrets-add-name', value: '*.pem' });
+  await waitPost(
+    (m) => m.type === 'settings' && (m.secrets?.extra ?? []).includes('*.pem'),
+    'the wildcard name',
     from,
   );
-  ok(second.secrets.allow.includes('app/.env.example'), 'a nested file is stored relative to the workspace root');
-
-  // 3. Picking the same file again does not duplicate it.
-  dialect.answer = [join(ROOT, 'local.properties')];
   from = posts.length;
-  host.receive({ type: 'secrets-pick-allow' });
-  const again = await waitPost(
-    (m) => m.type === 'settings' && Array.isArray(m.secrets?.allow),
+  host.receive({ type: 'secrets-add-name', value: 'local.properties' });
+  await waitPost(
+    (m) => m.type === 'settings' && Array.isArray(m.secrets?.extra),
     'the re-rendered settings',
     from,
   );
-  ok(again.secrets.allow.filter((v) => v === 'local.properties').length === 1,
-    'a repeat pick is listed once');
+  await settle(120);
+  ok(
+    extraOf(posts, from).filter((v) => v === 'local.properties').length === 1
+      && JSON.stringify(stateSettings()['plato.secrets.protect']) === '["local.properties","*.pem"]',
+    'a repeat add is listed once: ' + JSON.stringify(stateSettings()['plato.secrets.protect']),
+  );
 
-  // 4. A file outside the workspace is refused with a plain flash, and nothing
-  //    is stored.
-  dialect.answer = [outside];
+  // 4. An entry that could never match is refused with its reason; nothing is stored.
   from = posts.length;
-  host.receive({ type: 'secrets-pick-allow' });
-  const refused = await waitPost(
+  host.receive({ type: 'secrets-add-name', value: 'a/b' });
+  const badPath = await waitPost(
     (m) => m.type === 'settings' && typeof m.flash === 'string',
-    'the outside-workspace flash',
+    'the invalid name flash',
     from,
   );
-  ok(
-    refused.flash === 'That file is outside the workspace. Files here are listed by their path from the workspace root.',
-    'the refusal says plainly that the file is outside the workspace',
-  );
-  ok(refused.flashError === true, 'the refusal carries the error tone');
-  ok(!(refused.secrets?.allow ?? []).some((v) => v.includes('secret.env')),
-    'the outside file is not stored');
+  ok(badPath.flash === 'A protected name is a file name, not a path. Remove the "/".',
+    'a name with a slash is refused in plain words: ' + badPath.flash);
+  ok(badPath.flashError !== true, 'the refusal is a plain flash, not an error tone');
+  ok(JSON.stringify(stateSettings()['plato.secrets.protect']) === '["local.properties","*.pem"]',
+    'the refused name is not stored');
 
-  // 5. Cancel posts nothing and changes nothing. Wait until the host has
-  //    actually asked the dialog, then let its answer settle: a background
-  //    model refresh can post a settings payload at any time, so the assertion
-  //    is on what changed (nothing), not on which messages arrived.
-  dialect.answer = undefined;
-  const callsBefore = dialect.calls.length;
+  // 5. A blank entry changes nothing.
+  from = posts.length;
+  host.receive({ type: 'secrets-add-name', value: '   ' });
+  const blank = await waitPost(
+    (m) => m.type === 'settings' && typeof m.flash === 'string',
+    'the blank name flash',
+    from,
+  );
+  ok(blank.flash === 'Enter a file name.', 'a blank name asks for a name: ' + blank.flash);
+  ok(JSON.stringify(stateSettings()['plato.secrets.protect']) === '["local.properties","*.pem"]',
+    'a blank entry changes nothing');
+
+  // 6. Remove: the name leaves the list; removing one that is not there is a no-op.
+  from = posts.length;
+  host.receive({ type: 'secrets-remove-name', value: 'local.properties' });
+  const s2 = await waitPost(
+    (m) => m.type === 'settings' && Array.isArray(m.secrets?.extra)
+      && !m.secrets.extra.includes('local.properties'),
+    'the removed name',
+    from,
+  );
+  ok(JSON.stringify(s2.secrets.extra) === '["*.pem"]', 'the removed name is gone: '
+    + JSON.stringify(s2.secrets.extra));
+  ok(JSON.stringify(stateSettings()['plato.secrets.protect']) === '["*.pem"]',
+    'the removal is persisted');
+  host.receive({ type: 'secrets-remove-name', value: 'not-there.txt' });
+  await settle(150);
+  ok(JSON.stringify(stateSettings()['plato.secrets.protect']) === '["*.pem"]',
+    'removing a name that is not listed changes nothing');
+
+  // 7. The removed allow-list messages are ignored: no list change, no flash.
+  from = posts.length;
   host.receive({ type: 'secrets-pick-allow' });
-  const deadline = Date.now() + 8000;
-  while (dialect.calls.length === callsBefore && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  await new Promise((r) => setTimeout(r, 250));
-  const afterCancel = JSON.parse(readFileSync(join(PICKER_STATE, 'settings.json'), 'utf8'));
-  ok(dialect.calls.length === callsBefore + 1, 'the dialog was asked once for the cancel');
-  ok((afterCancel['plato.secrets.allow'] ?? []).join('|') === 'local.properties|app/.env.example',
-    'cancelling the dialog changes nothing');
+  host.receive({ type: 'secrets-remove-allow', value: '*.pem' });
+  host.receive({ type: 'secrets-add-allow', value: 'app/.env.example' });
+  await settle(300);
+  ok(JSON.stringify(stateSettings()['plato.secrets.protect']) === '["*.pem"]',
+    'the removed allow-list messages do not touch the protect list');
+  ok(!('plato.secrets.allow' in stateSettings()),
+    'and write nothing to plato.secrets.allow');
+  ok(
+    !posts.slice(from).some((m) => m.type === 'settings' && typeof m.flash === 'string'),
+    'and raise no flash',
+  );
 
   // Let activation's background model fetch settle before the stub is stopped.
-  await new Promise((r) => setTimeout(r, 400));
+  await new Promise((r) => setTimeout(r, 300));
 } catch (error) {
   failure = error;
 } finally {
@@ -193,3 +227,4 @@ try {
 
 if (failure !== null) throw failure;
 console.log(`protected files: ${checks} checks passed`);
+process.exit(0);

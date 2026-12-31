@@ -22,7 +22,6 @@ try {
       'plato.orchestration': 'solo',
       'plato.compaction.threshold': 0.8,
       'plato.secrets.protect': [],
-      'plato.secrets.allow': [],
       'plato.search.respectGitignore': false,
     },
   });
@@ -93,7 +92,6 @@ try {
       'plato.orchestration': 'solo',
       'plato.compaction.threshold': 0.8,
       'plato.secrets.protect': [],
-      'plato.secrets.allow': [],
       'plato.search.respectGitignore': false,
     },
     beforeReady: async (_from, coldHost) => {

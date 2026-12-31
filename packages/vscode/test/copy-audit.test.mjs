@@ -63,7 +63,7 @@ eq(
   'plato.compaction.idle description',
 );
 
-// 8. secrets.protect / secrets.allow
+// 8. secrets.protect (D49jy: secrets.allow is removed from the product)
 ok(
   desc('plato.secrets.protect').startsWith('Extra file names to protect, on top of the built-in list'),
   'protect description starts with the plain sentence',
@@ -76,14 +76,6 @@ ok(
   desc('plato.secrets.protect').includes('(`*.pem`). Values in these files are hidden from the model.'),
   'the new sentence follows the pattern sentence',
 );
-ok(
-  desc('plato.secrets.allow').startsWith('Exact workspace-relative paths to take OFF the protected list'),
-  'allow description drops the rule-number prefix',
-);
-ok(
-  desc('plato.secrets.allow').includes('protected list'),
-  'allow description names the protected list',
-);
 
 // no decision number in any of these descriptions
 for (const k of [
@@ -92,7 +84,6 @@ for (const k of [
   'plato.compaction.idle',
   'plato.chat.hideBeforeSummary',
   'plato.secrets.protect',
-  'plato.secrets.allow',
 ]) {
   eq(/\bD\d+[a-z]?\b/.test(desc(k)), false, `${k} description leaks a decision number`);
 }

@@ -4,18 +4,15 @@ import { check, page, openAll, finish, checkPageClean, S } from './plib.mjs';
  * D49bc: the Protected files section — the panel half of D45c.
  *
  * The section exists because the list lived only in settings.json, and the
- * assertions below are about the two things that must not go wrong in a UI that
+ * assertions below are about the things that must not go wrong in a UI that
  * edits a SECURITY list:
  *
  * 1. **The built-in names are shown and cannot be removed.** They appear, so the
  *    user can see what is protected without reading a document, and they carry
- *    no Remove — because removing `.env` everywhere is a silent hole. The
- *    deliberate way to unprotect one file is a path on the second list, where
- *    the user can see WHICH file they meant.
- * 2. **The two lists cannot be confused for each other.** Names match the last
- *    path segment and take `*` at the ends; paths are exact and take no
- *    wildcard. The help text under each says which is which, and the asymmetry
- *    is the security property rather than a style choice.
+ *    no Remove — because removing `.env` everywhere is a silent hole.
+ * 2. **It is the only list.** D49jy removed the "Shown without hiding" allow
+ *    list and its file picker from the product: the section has one list, the
+ *    protected names, with one typed Add name control.
  *
  * What this does NOT prove: that an entry does anything. The matching, and the
  * refusal of an entry that could never match, are core's — `secretReveal.test.ts`
@@ -51,7 +48,6 @@ const WITH_LISTS = S({
   secrets: {
     builtin: ['keystore.properties', 'local.properties', '.env', '.env.*', '*.keystore', '*.jks', 'secrets.*'],
     extra: ['*.pem'],
-    allow: ['app/.env.example'],
   },
 });
 
@@ -76,32 +72,29 @@ const WITH_LISTS = S({
   await p.close();
 }
 
-// B. The two lists, and the asymmetry between them.
+// B. ONE list: the protected names; the allow list and its picker are gone.
 {
   const p = await page(720, WITH_LISTS);
   await openAll(p);
   const s = await section(p);
-  const [names, allow] = s.blocks;
-  check('there are two lists', s.blocks.length === 2, s.blocks.length);
-  check('the first holds names', names.label === 'Protected names', names.label);
-  // D49iu: "Shown in full" was not understood. The heading now says what
-  // happens to the values, and the help says the model reads them as they are.
-  check('the second holds exact paths', allow.label === 'Shown without hiding', allow.label);
+  const [names] = s.blocks;
+  check('there is one list', s.blocks.length === 1, s.blocks.length);
+  check('it holds names', names.label === 'Protected names', names.label);
   check('the names help allows a wildcard at the ends',
     /\*/.test(names.help) && /start or the end/.test(names.help), names.help);
-  // The asymmetry, said in the user's own terms: a wildcard exception could not
-  // be seen to be one, so it is refused.
-  check('the paths help says a wildcard is not allowed here',
-    /Wildcards are not allowed here/.test(allow.help), allow.help);
-  check('and says the values are not hidden',
-    /does not hide the values in these files/.test(allow.help)
-      && /reads them as they are/.test(allow.help), allow.help);
-  // D49iu: the two lists stay visibly different kinds of thing — a name is
-  // typed, a file is picked with the OS dialog, so only the name list has a field.
-  check('a name is typed, a file is picked',
-    names.hasInput === true && allow.hasInput === false,
-    [names.hasInput, allow.hasInput]);
-  checkPageClean(p, 'two lists');
+  check('the list has the typed Add name field',
+    names.hasInput === true && names.addLabel === 'Add name',
+    [names.hasInput, names.addLabel]);
+  const text = await p.evaluate(() => {
+    const sec = [...document.querySelectorAll('#sbody .sec')]
+      .find((x) => x.getAttribute('data-sec') === 'secrets');
+    return sec.textContent;
+  });
+  check('the allow list heading and help are gone',
+    !text.includes('Shown without hiding')
+      && !text.includes('does not hide the values in these files')
+      && !text.includes('Add file'), text.slice(0, 200));
+  checkPageClean(p, 'one list');
   await p.close();
 }
 
@@ -119,15 +112,11 @@ const WITH_LISTS = S({
     builtin.every((r) => r.tag === 'built in'), builtin.map((r) => r.tag));
   check('a name the user added CAN be removed',
     mine.length === 1 && mine[0].buttons.join('|') === 'Remove', mine);
-  check('and the allowed path can be removed too',
-    s.blocks[1].rows.length === 1 && s.blocks[1].rows[0].buttons.join('|') === 'Remove',
-    s.blocks[1].rows);
   checkPageClean(p, 'built-ins');
   await p.close();
 }
 
-// D. Removing posts the value, and only the value — a Remove that guessed at the
-//    list it belonged to would delete from the wrong one.
+// D. Removing posts the value, and the removed allow-list messages are never sent.
 {
   const p = await page(720, WITH_LISTS);
   await openAll(p);
@@ -135,18 +124,15 @@ const WITH_LISTS = S({
   await p.evaluate(() => {
     const sec = [...document.querySelectorAll('#sbody .sec')]
       .find((s) => s.getAttribute('data-sec') === 'secrets');
-    const blocks = [...sec.querySelectorAll('.pblock')];
-    // The user's OWN name in the first list, and the path in the second.
-    const rows = [...blocks[0].querySelectorAll('.plist-row')];
+    const rows = [...sec.querySelectorAll('.plist-row')];
     rows[rows.length - 1].querySelector('button').click();
-    blocks[1].querySelector('.plist-row button').click();
   });
   await p.waitForTimeout(200);
   const all = await p.evaluate(() => window.__posted);
   check('removing a protected name posts it',
     all.some((m) => m.type === 'secrets-remove-name' && m.value === '*.pem'), all);
-  check('removing an allowed path posts it, to its own list',
-    all.some((m) => m.type === 'secrets-remove-allow' && m.value === 'app/.env.example'), all);
+  check('no allow-list remove message is ever posted',
+    !all.some((m) => m.type === 'secrets-remove-allow'), all);
   checkPageClean(p, 'remove');
   await p.close();
 }
@@ -164,17 +150,14 @@ const WITH_LISTS = S({
     const inName = blocks[0].querySelector('input');
     inName.value = 'id_rsa';
     [...blocks[0].querySelectorAll('button')].pop().click();
-    // D49iu: "Add file" opens the OS picker through the host; it posts the
-    // picker message and no typed value.
-    [...blocks[1].querySelectorAll('button')].pop().click();
     return { name: inName.value };
   });
   await p.waitForTimeout(200);
   const all = await p.evaluate(() => window.__posted);
   check('adding a protected name posts it',
     all.some((m) => m.type === 'secrets-add-name' && m.value === 'id_rsa'), all);
-  check('Add file asks the host to open the file picker',
-    all.some((m) => m.type === 'secrets-pick-allow' && Object.keys(m).length === 1), all);
+  check('no picker message is ever posted',
+    !all.some((m) => m.type === 'secrets-pick-allow' || m.type === 'secrets-add-allow'), all);
   check('and the field is cleared after sending', cleared.name === '', cleared);
   checkPageClean(p, 'add');
   await p.close();
@@ -189,8 +172,6 @@ const WITH_LISTS = S({
   await p.evaluate(() => {
     const sec = [...document.querySelectorAll('#sbody .sec')]
       .find((s) => s.getAttribute('data-sec') === 'secrets');
-    // Only the typed list has a field to leave empty; the picker button is
-    // proved in E.
     const b = [...sec.querySelectorAll('.pblock')][0];
     [...b.querySelectorAll('button')].pop().click();
   });
@@ -207,12 +188,11 @@ const WITH_LISTS = S({
   const p = await page(300, WITH_LISTS);
   await openAll(p);
   const s = await section(p);
-  check('the add labels say what they add',
-    s.blocks[0].addLabel === 'Add name' && s.blocks[1].addLabel === 'Add file',
-    [s.blocks[0].addLabel, s.blocks[1].addLabel]);
+  check('the add label says what it adds',
+    s.blocks.length === 1 && s.blocks[0].addLabel === 'Add name',
+    s.blocks.map((b) => b.addLabel));
   check('the field says what to type',
-    /\*\.pem/.test(s.blocks[0].placeholder) && s.blocks[1].placeholder === undefined,
-    [s.blocks[0].placeholder, s.blocks[1].placeholder]);
+    /\*\.pem/.test(s.blocks[0].placeholder), s.blocks[0].placeholder);
   // D49iu: the text field takes the editor theme's input colours, not the
   // browser's white default. The render page defines no theme variables, so
   // the suite sets them and reads the resolved colours back.
@@ -259,19 +239,18 @@ const WITH_LISTS = S({
   await p.close();
 }
 
-// H. No lists at all is a real state — a project with no protected files and no
-//    exceptions — and it must read as a statement, not as a broken table.
+// H. No user names is a real state — only the built-in names — and it must read
+//    as a statement, not as a broken table.
 {
-  const p = await page(720, S({ secrets: { builtin: ['keystore.properties'], extra: [], allow: [] } }));
+  const p = await page(720, S({ secrets: { builtin: ['keystore.properties'], extra: [] } }));
   await openAll(p);
   const s = await section(p);
   check('the header counts only what is there', /1 protected/.test(s.title), s.title);
-  check('an empty list has no rows', s.blocks[1].rows.length === 0, s.blocks[1].rows);
-  // A heading with nothing under it reads as a failure to load. The list says
-  // "None." in words, so an empty state is a statement rather than a blank.
-  check('and it says so in words', s.blocks[1].note === 'None.', s.blocks[1].note);
-  check('and the section is still complete', s.blocks.length === 2, s.blocks.length);
-  checkPageClean(p, 'empty lists');
+  check('the list still holds the built-in name',
+    s.blocks[0].rows.length === 1 && s.blocks[0].rows[0].tag === 'built in',
+    s.blocks[0].rows);
+  check('and there is still only one list', s.blocks.length === 1, s.blocks.length);
+  checkPageClean(p, 'empty list');
   await p.close();
 }
 

@@ -350,7 +350,6 @@ export const settings = {
   'plato.orchestration': 'duo',
   'plato.compaction.threshold': 0.8,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 
@@ -485,60 +484,6 @@ export async function startAttentionHost(options = {}) {
     root: options.root ?? ROOT,
     stateDir: options.stateDir ?? STATE,
     settings: options.settings ?? settings,
-    secrets: { 'plato.providers.stub.apiKey': 'test-key' },
-    transport,
-  });
-  await host.execute('plato.openChat');
-  host.receive({ type: 'ready' });
-  await waitPost((m) => m.type === 'restore', 'restore', from);
-  return host;
-}
-
-/* ------------------------------------------- the file-picker shim (D49iu) */
-
-const PICKER_SHIM = join(HERE, 'picker-shim.ts');
-export const PICKER_STATE = mkdtempSync(join(tmpdir(), 'plato-picker-state-'));
-let pickerStart;
-
-async function pickerHostStarter() {
-  if (pickerStart === undefined) {
-    assert.ok(existsSync(PICKER_SHIM), `${PICKER_SHIM} is missing`);
-    const pickerBundle = join(BUILD, 'host-picker.cjs');
-    await esbuild.build({
-      entryPoints: [HOST_ENTRY],
-      bundle: true,
-      platform: 'node',
-      target: 'node22',
-      format: 'cjs',
-      outfile: pickerBundle,
-      logLevel: 'silent',
-      define: { 'import.meta.url': '"file:///"' },
-      plugins: [
-        {
-          name: 'vscode-picker-shim',
-          setup(build_) {
-            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: PICKER_SHIM }));
-          },
-        },
-      ],
-    });
-    pickerStart = createRequire(import.meta.url)(pickerBundle).start;
-  }
-  return pickerStart;
-}
-
-/**
- * D49iu: the host with a file dialog a test answers. Seed
- * `globalThis.__openDialog = { answer: [path] | undefined, calls: [] }`
- * before each pick; the shim reads it live.
- */
-export async function startPickerHost() {
-  const startPicker = await pickerHostStarter();
-  const from = posts.length;
-  const host = startPicker({
-    root: ROOT,
-    stateDir: PICKER_STATE,
-    settings,
     secrets: { 'plato.providers.stub.apiKey': 'test-key' },
     transport,
   });

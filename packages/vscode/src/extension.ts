@@ -124,7 +124,6 @@ import {
   // in core — an entry that would silently match nothing is refused there.
   SECRET_DENYLIST,
   protectNameError,
-  allowPathError,
   revealCard,
   outsidePathCard,
   type RevealCard,
@@ -321,7 +320,7 @@ import {
 } from './skills.js';
 import { attachmentTarget, isAbsoluteAttachmentPath } from './attachments.js';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import {
   PendingQuote,
   PendingSelection,
@@ -551,7 +550,6 @@ function applySecretPolicy(): void {
   const cfg = vscode.workspace.getConfiguration('plato');
   configureSecrets({
     extra: readStringList(cfg, 'secrets.protect'),
-    allow: readStringList(cfg, 'secrets.allow'),
   });
 }
 
@@ -3035,108 +3033,23 @@ class ChatHost {
         // D49bc: the Protected files section. Add and remove only — the entries
         // themselves are validated in core, where the matcher is, so an entry
         // that could never match is refused with a reason instead of being saved
-        // as a silent no-op.
-        if (
-          (m.type === 'secrets-add-name' || m.type === 'secrets-add-allow') &&
-          typeof m.value === 'string'
-        ) {
-          const protect = m.type === 'secrets-add-name';
-          const key = protect ? 'secrets.protect' : 'secrets.allow';
-          const bad = protect ? protectNameError(m.value) : allowPathError(m.value);
+        // as a silent no-op. D49jy: the allow list is removed from the product;
+        // the protected names are the only list this panel edits.
+        if (m.type === 'secrets-add-name' && typeof m.value === 'string') {
+          const bad = protectNameError(m.value);
           if (bad !== null) {
             void this.sendSettings(bad);
             return;
           }
           const value = m.value.trim();
-          const next = this.secretSetting(key);
+          const next = this.secretSetting();
           if (!next.includes(value)) next.push(value);
-          await this.setSecretSetting(key, next);
+          await this.setSecretSetting(next);
           return;
         }
-        // D49iu: "Add file" in Protected files opens the OS file picker at the
-        // workspace root. Only a file inside the workspace has a path relative
-        // to its root, so a pick outside it is refused with a plain flash.
-        if (m.type === 'secrets-pick-allow') {
-          const root = this.workspaceRoot();
-          if (root === null) {
-            void this.sendSettings(
-              noFolderNotice(
-                this.opts.capabilities.host ?? 'vscode',
-                'add a protected file',
-              ),
-              false,
-              true,
-            );
-            return;
-          }
-          const picker = vscode.window as unknown as {
-            showOpenDialog?: (o: unknown) => Thenable<vscode.Uri[] | undefined>;
-          };
-          if (typeof picker.showOpenDialog !== 'function') {
-            void this.sendSettings(
-              'This editor cannot open a file picker. Type the path in the plato.secrets.allow setting instead.',
-              false,
-              true,
-            );
-            return;
-          }
-          let picks: vscode.Uri[] | undefined;
-          try {
-            picks = await picker.showOpenDialog({
-              canSelectMany: false,
-              canSelectFiles: true,
-              canSelectFolders: false,
-              openLabel: 'Add',
-              defaultUri: vscode.Uri.file(root),
-            });
-          } catch {
-            picks = undefined;
-          }
-          const picked = picks?.[0]?.fsPath;
-          if (picked === undefined) return; // cancelled
-          // Resolve symlinks on both sides (macOS /var vs /private/var) before
-          // asking whether the pick is under the workspace root.
-          let realRoot = root;
-          let realPicked = picked;
-          try {
-            realRoot = await realpath(root);
-            realPicked = await realpath(picked);
-          } catch {
-            // keep the literal paths
-          }
-          const rel = relative(realRoot, realPicked);
-          if (
-            rel.length === 0 ||
-            rel === '..' ||
-            rel.startsWith('..' + sep) ||
-            isAbsolute(rel)
-          ) {
-            void this.sendSettings(
-              'That file is outside the workspace. Files here are listed by their path from the workspace root.',
-              false,
-              true,
-            );
-            return;
-          }
-          const value = rel.split(sep).join('/');
-          const bad = allowPathError(value);
-          if (bad !== null) {
-            void this.sendSettings(bad, false, true);
-            return;
-          }
-          const next = this.secretSetting('secrets.allow');
-          if (!next.includes(value)) next.push(value);
-          await this.setSecretSetting('secrets.allow', next);
-          return;
-        }
-        if (
-          (m.type === 'secrets-remove-name' || m.type === 'secrets-remove-allow') &&
-          typeof m.value === 'string'
-        ) {
-          const key = m.type === 'secrets-remove-name' ? 'secrets.protect' : 'secrets.allow';
+        if (m.type === 'secrets-remove-name' && typeof m.value === 'string') {
           await this.setSecretSetting(
-            key,
-            this.secretSetting(key).filter((s) => s !== m.value),
+            this.secretSetting().filter((s) => s !== m.value),
           );
           return;
         }
@@ -7610,16 +7523,13 @@ class ChatHost {
         compactTip,
       },
       workers: await this.workersState(),
-      // D49bc: the protected-file lists, so the panel can show and edit them
+      // D49bc: the protected-file names, so the panel can show and edit them
       // (D45c — a knob that exists only in settings.json is not discoverable).
       // The built-in names ride along to be SHOWN and not edited: removing
-      // `.env` everywhere is a silent hole, so the deliberate way to unprotect
-      // one is a path on the allow list, where the user can see which file they
-      // meant.
+      // `.env` everywhere is a silent hole. D49jy: the allow list is removed.
       secrets: {
         builtin: [...SECRET_DENYLIST],
-        extra: this.secretSetting('secrets.protect'),
-        allow: this.secretSetting('secrets.allow'),
+        extra: this.secretSetting(),
       },
       // D49bt: MCP configuration + the last run's outcome. A sibling of
       // `secrets`, deliberately NOT inside `orchestration` — that object is the
@@ -12329,17 +12239,17 @@ class ChatHost {
    * setting: the entries are names and workspace-relative paths, and a workspace
    * override still wins for anyone who wants one.
    */
-  private secretSetting(key: 'secrets.protect' | 'secrets.allow'): string[] {
-    return readStringList(vscode.workspace.getConfiguration('plato'), key);
+  private secretSetting(): string[] {
+    return readStringList(
+      vscode.workspace.getConfiguration('plato'),
+      'secrets.protect',
+    );
   }
 
-  private async setSecretSetting(
-    key: 'secrets.protect' | 'secrets.allow',
-    values: string[],
-  ): Promise<void> {
+  private async setSecretSetting(values: string[]): Promise<void> {
     await vscode.workspace
       .getConfiguration('plato')
-      .update(key, values, vscode.ConfigurationTarget.Global);
+      .update('secrets.protect', values, vscode.ConfigurationTarget.Global);
     // `onDidChangeConfiguration` re-applies the policy to core; this redraws the
     // list. The row appearing IS the confirmation, so success adds no flash.
     void this.sendSettings();
