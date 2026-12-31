@@ -206,7 +206,8 @@ describe('persisted compaction boundary mapping (2026-12-19)', () => {
 
   it('counts the core fixed layer in the legacy overhead estimate (D49jk)', () => {
     // The built-in core layer plus the bundled body and the host's default
-    // tools: 4,851 tokens, not the 4,278 of the bundled body alone.
+    // tools — compared with the current prompt, not a frozen number, because
+    // the core prompt keeps moving (D49jm, D49jo).
     const tools = toolDeclarations({
       modeRequest: true,
       listSessions: true,
@@ -217,11 +218,8 @@ describe('persisted compaction boundary mapping (2026-12-19)', () => {
       tools,
     );
     expect(LEGACY_OVERHEAD_TOKENS).toBe(withCore);
-    expect(LEGACY_OVERHEAD_TOKENS).toBeGreaterThan(
-      fixedOverheadTokens(DEFAULT_PLATO_BODY, tools),
-    );
-    expect(withCore).toBe(4851);
-    expect(fixedOverheadTokens(DEFAULT_PLATO_BODY, tools)).toBe(4278);
+    // The core layer adds real weight over the bundled body alone.
+    expect(withCore).toBeGreaterThan(fixedOverheadTokens(DEFAULT_PLATO_BODY, tools));
   });
 
   it('measures status with the request cap while the fold threshold stays uncapped', () => {

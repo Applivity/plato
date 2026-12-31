@@ -159,8 +159,8 @@ const LEGACY_TOOLS = toolDeclarations({
  *
  * D49jk: the base worker prompt now starts with the built-in core layer before
  * the bundled body (D49jh), so the estimate adds it the way the run joins them.
- * With the core layer and the default tools this is 4,851 tokens, matching
- * Core's estimate.
+ * It matches Core's own estimate of the default overhead; the figure moves
+ * with the core prompt.
  */
 export const LEGACY_OVERHEAD_TOKENS = fixedOverheadTokens(
   CORE_FIXED_PROMPT + '\n\n' + DEFAULT_PLATO_BODY,
