@@ -15159,3 +15159,170 @@ Founder review of a real run (2026-12-31):
 - **Commits.** 7317b8b.
 - **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
+
+**D49kl — build and type-check commands count as verification for B3 only (not yet released; Core; Repairs; 2026-12-31).**
+
+A real C# run fired B3 after the worker re-ran `dotnet build` and a
+`dotnet run` probe following its last edit. `isVerificationCommand(command)`
+is `isTestCommand` plus conservative build/type-check patterns: `dotnet
+build`, `msbuild`, `cargo build`/`check`, `go build`/`vet`, package-manager
+`run build`, `tsc`, `make` with any target other than `install`/`clean`,
+`cmake --build`, `ninja`, `gradle build`/`assemble`, `mvn
+compile`/`package`/`verify`. No install or download verbs and no `dotnet
+run`.
+
+`CompletionTimeline` tracks `lastVerifyAt` and `verifyRunCount` separately;
+B3 reads them (falling back to the test fields for callers that do not
+observe verification) with evidence "test or verification commands run: N".
+B4 and B5 still read the test fields, so only a real test command counts for
+a "tests pass" claim.
+
+- **Why.** Founder approved after a real C# run (2026-12-31).
+- **Files.** `packages/core/src/runtime/completion-check.ts`; tests
+  `packages/core/test/completion-check.test.ts` (+177 lines).
+- **Commits.** 2529fae.
+- **Verification.** Core suite (`completion-check.test.ts`); core at
+  `37d01f5` (Docs re-run, clean worktree): 69 files, 1,833 passed | 1
+  skipped.
+
+**Founder decision (2026-12-31) — Full results is Plato's default memory behaviour; Short notes is hidden on every surface (not yet released).**
+
+Full results becomes Plato's default memory behaviour. Short notes is hidden
+from the chat and from Settings on every surface; its code stays in the
+product, dormant, for later consideration. The surfaces carry it as Core
+D49kn (`b4f33f2`: `DEFAULT_MEMORY_MODE` is `'full'`), CLI D49kp (`861f55c`:
+effective mode always full, `/memory` gone, `memoryMode` hidden from the
+config), VS Code D49ko (`37d01f5`: popover and Settings memory UI and
+`plato.memory.mode` removed; stored-short chats continue via the canonical
+prefix), D49km (`53ebf7c`: context ring and live-only memory line), and
+Visual Studio through the shared host.
+
+- **Why.** The 2026-12-20 proving-ground study
+  (`plato-artifacts/REPORT-context-proving-ground-20261220.md`): with Short
+  notes (stripped receipts) the exact markers were present in the turn-2
+  request in 4/24 slots against 24/24 with Full results; repeated
+  `read_file` groups were 17 against 7; task success was equal (54/54
+  accepted) only because re-reading the files was possible. Together with
+  the founder's real-project experience, this decided the default.
+- **Kept.** The `MemoryMode` type, explicit `'short'` handling and every
+  short-mode code path (raw history helpers, folds, overflow, compaction,
+  the switch engine) are unchanged and dormant.
+
+**D49kn — Full results is the default memory mode; Short notes stays in the code (not yet released; Core; Capability; 2026-12-31).**
+
+Founder decision (2026-12-31; see the founder-decision entry above).
+`DEFAULT_MEMORY_MODE` is `'full'`, so `normalizeMemoryMode` falls back to
+`'full'` for unknown, null or absent values. The `MemoryMode` type, explicit
+`'short'` handling and every short-mode code path are unchanged.
+
+- **Files.** `packages/core/src/runtime/memory.ts`; test
+  `packages/core/test/memory.test.ts`.
+- **Commits.** b4f33f2.
+- **Verification.** Core suite (`memory.test.ts`).
+
+**D49km — readable context ring; the popover loses the estimate note and shows a live-only line (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+
+Founder review (2026-12-31): the percentage inside the ring was too small to
+read, double digits were never checked, and the popover hint text was
+cryptic.
+
+- **Ring.** `.ring-wrap` and `#contextRing` grow from 24px to 36px; the SVG
+  viewBox is `0 0 36 36` with `r=14.5` and stroke 3.6 (same circle
+  proportions), `ring-wrap` top:9 right:13, breakdown bottom:48px, `#q`
+  right padding 54px so text stays clear; the short-pane ring sits at top:0
+  in its 36px box. The label font is 11px; four-character labels ("100%")
+  take `.label.long` at 9px via a class toggled in `setRing`. `RING_CIRC`
+  and the SVG dash numbers follow `r=14.5`. Measured in the render suite
+  against the inner circle (12.7px radius): 4% 14.7×13px corner 9.8; 44%
+  20.2×13px corner 12.0; 100% 21×10px corner 11.63 at 9px; ? 4.9×13px corner
+  6.94; "--" also fits.
+- **Popover.** `#ctxb-note` (the estimate note) is removed. `#ctxb-next-note`
+  is live-only and plain: while a run is in progress it reads "This run is
+  using N% of the window · Plato compacts at 80%"; when idle it is hidden.
+  Heading, breakdown rows, Memory and Compaction sections and the ring
+  aria-label are unchanged; warn/crit/unknown states are unchanged.
+- **Tests.** `scripts/render/context.mjs` updated for the removed note, the
+  live-only line and the wording; adds the label-fit measurements for 4%,
+  44%, 100%, ?, "--" and the `.long` class. `composerring.mjs` passes with
+  the new geometry.
+- **Files.** `packages/vscode/src/webview.ts`; `scripts/render/context.mjs`.
+- **Commits.** 53ebf7c.
+- **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
+  `packages/vs` bundle builds clean.
+
+**D49kp — Full results is the CLI default; Short notes is hidden from chat and settings (not yet released; CLI; Capability; 2026-12-31).**
+
+Founder decision 2026-12-31 (with Core D49kn): Full results becomes the
+default memory behaviour and Short notes is hidden from users in the CLI.
+
+- **Effective mode is always full.** The config default is `'full'` and a
+  stored `'short'` is validated then ignored; a saved chat reads as full (a
+  stored short chat has no trusted raw history, so its rows become the
+  canonical prefix); session, plain, one-shot and ACP force full.
+- **`/memory` is gone** from the command table (help, menu, completion), the
+  dispatch, plain and the run-safe list; typing it is an unknown command.
+  The memory card, the switch notices, the pending-switch state and the
+  status-line memory label are removed. Overflow and fold notices stay.
+- **`plato config`** hides `memoryMode` from the help, the printout and
+  get/set; its parser case stays dormant.
+- The short-mode engine (raw history helpers, folds, overflow, compaction)
+  is unchanged and dormant.
+- **Tests.** A fresh chat runs full; a stored-short chat continues full with
+  its history; `/memory` is unknown; the config help and printout list no
+  `memoryMode`; raw history is recorded and replayed (session, one-shot,
+  ACP).
+- **Files.** `packages/cli/src/acp/agent.ts`, `cli.ts`, `completion.ts`,
+  `config.ts`, `configCommand.ts`, `memory.ts`, `plain.ts`, `session.ts`,
+  `sessions.ts`, `tui/App.tsx`, `tui/statusLine.ts`; tests `acp.test.ts`,
+  `completion.test.ts`, `config.test.ts`, `configCommand.test.ts`,
+  `contextCarry.test.ts`, `host.test.ts`, `memory.test.ts`,
+  `replay.test.ts`, `statusLine.test.ts`.
+- **Commits.** 861f55c.
+- **Verification.** CLI suite 42 files / 622 passed at `861f55c` and
+  re-run by Docs at `37d01f5` in a clean worktree: 42 files, 622 passed.
+
+**D49ko — Full results is the default memory; the Short notes UI and setting are hidden (not yet released; VS Code and Visual Studio; Capability; 2026-12-31).**
+
+Founder decision (2026-12-31); Core D49kn (`b4f33f2`) made
+`DEFAULT_MEMORY_MODE` `'full'`. The memory engine (raw history, folds, mode
+switch functions) stays in the code; only its UI and its setting go away.
+
+- **webview.ts.** The chat popover no longer has the "Plato Memory: …" label
+  or the `#ctxb-memory-controls` block (heading, ?, This chat toggle,
+  pending line); the in-page confirmation dialog and its CSS/JS are removed;
+  the Settings page has no "2b. Plato Memory" section or default cards. The
+  overflow warning (`#ctxb-overflow`) stays and still reads the memory
+  payload for the raw-history overflow notice.
+- **extension.ts.** Every chat runs Full results. `memoryMode` and
+  `runMemoryMode` resolve to `DEFAULT_MEMORY_MODE` (`'full'`) for new chats
+  and for chats stored with `'short'`; a stored-short chat keeps its history
+  and its next message uses the canonical-prefix path
+  (`shortHistoryToRawMessages`), then raw turns accumulate. The per-tab mode
+  key is neither read nor written (`persistMemoryMode` is a no-op hook); the
+  `plato.memory.mode` setting is not read or written; `set-memory-default` /
+  `set-memory-mode` handlers are gone. The memory payload stays and always
+  says full (pending null). Raw history persistence, folds, overflow notice
+  and compaction are unchanged; the switch engine (`applyMemoryMode`,
+  `setChatMemoryMode`, raw-fold cleanup) stays in place, unreachable from
+  the UI.
+- **package.json.** The `plato.memory.mode` contribution is removed.
+- **Tests.** `memory-mode.test.mjs` rewritten (fresh chat runs full and
+  replays raw; the removed messages are ignored; a chat stored with 'short'
+  loads as full and its next message carries the canonical prefix; no
+  per-tab mode key written; an archived Short chat reopens as full);
+  `memory-prefix.test.mjs` seeds a stored-short chat and proves the prefix;
+  `memory-full.test.mjs` and `memory-compact.test.mjs` drop the unreachable
+  Short switch/pending cases; `memory-webview.test.mjs` pins the absence of
+  the UI and the setting and the kept overflow warning;
+  attachments-history / attachment-limits / context-retained /
+  context-compaction follow the Full-mode truth; copy-audit drops the
+  removed dialog copy. Render suite `memory.mjs` rewritten for the removed
+  UI and the kept overflow warning.
+- **Files.** `packages/vscode/package.json`, `src/extension.ts`,
+  `src/webview.ts`; `packages/vscode/test/` (memory-mode rewritten;
+  attachments-history, attachment-limits, context-compaction,
+  context-retained, copy-audit, memory-compact, memory-full, memory-prefix,
+  memory-webview updated); `scripts/render/memory.mjs`.
+- **Commits.** 37d01f5.
+- **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
+  `packages/vs` bundle builds clean.
