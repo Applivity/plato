@@ -712,8 +712,13 @@ export interface LoopOptions {
    * Guidance queued by the callback continues the same run in a fresh turn;
    * a pause parks at the gate; a cancel ends the run as cancelled with the
    * answer kept. A callback error never ends the run.
+   *
+   * D49jz: the callback may also return a non-empty string — the host's
+   * completion-check nudge (see completionNudge). The loop pushes that text
+   * unchanged as a user turn and continues the run, at most ONCE per run; a
+   * later returned string is ignored. The loop adds nothing to the text.
    */
-  finalAnswerReview?: (answer: string) => Promise<void>;
+  finalAnswerReview?: (answer: string) => Promise<string | void>;
   /** Bound provider adapter (D25b). Replaces the old apiKey field. */
   provider: ChatProvider;
   /**
@@ -1199,6 +1204,8 @@ async function runLoop(
   let stuckNote: string | undefined;
   /** D49jc: the one dead-answer nudge a run may send; a second trip stops it. */
   let deadAnswerNudged = false;
+  /** D49jz: the one completion-check nudge a run may take; later ones are ignored. */
+  let completionNudged = false;
   const judge = (
     tool: string,
     args: ToolArgs,
@@ -2510,25 +2517,40 @@ async function runLoop(
         turnText.trim().length > 0 &&
         opts.finalAnswerReview !== undefined
       ) {
+        let returned: string | void;
         try {
-          await opts.finalAnswerReview(turnText);
+          returned = await opts.finalAnswerReview(turnText);
         } catch {
           // A review failure never ends or alters the run.
+          returned = undefined;
         }
         if (!(await ctrl.gate())) {
           reason = 'cancelled';
           break;
         }
         const reviewGuidance = ctrl.drainGuidance();
-        if (reviewGuidance.length > 0) {
+        // D49jz: a non-empty string from the host is its completion-check
+        // nudge. ONE per run: the first continues the run with the flag text
+        // and the instruction to verify; a later returned string is ignored,
+        // so the run ends and the host shows the notice with a next step.
+        let nudge: string | undefined;
+        if (
+          typeof returned === 'string' &&
+          returned.trim().length > 0 &&
+          !completionNudged
+        ) {
+          completionNudged = true;
+          nudge = returned;
+        }
+        if (reviewGuidance.length > 0 || nudge !== undefined) {
           stuck.reset();
-          pushMessage(
-            {
-              role: 'user',
-              content: reviewGuidance.map(guidanceBlock),
-            },
-            lastHostAnchor(),
-          );
+          // Both may arrive on one pass: the host's nudge first, then any
+          // observer guidance, in the same user turn.
+          const content: CanonicalContent[] = [
+            ...(nudge === undefined ? [] : [{ type: 'text' as const, text: nudge }]),
+            ...reviewGuidance.map(guidanceBlock),
+          ];
+          pushMessage({ role: 'user', content }, lastHostAnchor());
           continue;
         }
       }

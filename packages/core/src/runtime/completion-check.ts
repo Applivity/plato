@@ -479,9 +479,62 @@ export function formatCompletionFlags(flags: readonly CompletionFlag[]): string 
   return lines.join('\n');
 }
 
-/** Plain one-line notices for the final answer, same wording in every host. */
+/**
+ * D49jz: the one plain next step a person reads beside each flag — what to do
+ * about it. User-facing, so it says what happened can be fixed, not how the
+ * check works.
+ */
+const COMPLETION_SUGGESTIONS: Record<CompletionFlagName, string> = {
+  'existing-test-modified': 'Put the test back, or say why it changed.',
+  'stash-left': 'Check the stash — the change may be in it.',
+  'no-test-after-edit': 'Run the tests, or say what is unverified.',
+  'claim-without-recent-run': 'Run the tests, or correct the claim.',
+  'claim-without-any-tool': 'Make the tool calls, or correct the claim.',
+};
+
+/**
+ * D49jz: what the MODEL is told to do about a flag, in the completion nudge.
+ * An instruction to verify, never a push to claim that something was tested.
+ */
+const COMPLETION_NUDGE_ACTIONS: Record<CompletionFlagName, string> = {
+  'existing-test-modified': 'restore the test or state why it changed',
+  'stash-left': 'check the stash, the change may be in it',
+  'no-test-after-edit':
+    'run the relevant check after your last edit or state plainly what is unverified',
+  'claim-without-recent-run': 'run the tests or correct the claim',
+  'claim-without-any-tool': 'make the tool call or correct the claim',
+};
+
+/** D49jz: the suggested next step for one flag, as the user reads it. */
+export function completionSuggestion(flag: Pick<CompletionFlag, 'name'>): string {
+  return COMPLETION_SUGGESTIONS[flag.name];
+}
+
+/**
+ * Plain one-line notices for the final answer, same wording in every host.
+ * D49jz: each line carries the suggested next step after the message:
+ * `Completion check: <message> <suggestion>`.
+ */
 export function completionNoticeLines(flags: readonly CompletionFlag[]): string[] {
-  return flags.map((f) => `Completion check: ${f.message}`);
+  return flags.map((f) => `Completion check: ${f.message} ${completionSuggestion(f)}`);
+}
+
+/**
+ * D49jz: the note handed to the worker for ONE bounded continuation turn after
+ * a flag fired on its final answer. It lists each flag with what to do and
+ * asks the model to verify or say plainly what is unverified, then answer
+ * again — it never asks the model to claim a check it did not run.
+ */
+export function completionNudge(flags: readonly CompletionFlag[]): string {
+  if (flags.length === 0) return '';
+  const lines = ['[plato] Completion check on your last answer:'];
+  for (const f of flags) {
+    lines.push(`- ${f.message} — ${COMPLETION_NUDGE_ACTIONS[f.name]}`);
+  }
+  lines.push(
+    'Do this now, or state plainly what is unverified, then give your final answer again.',
+  );
+  return lines.join('\n');
 }
 
 /**

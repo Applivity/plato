@@ -12,11 +12,18 @@ import {
   claimsTestsPass,
   completionChecks,
   completionNoticeLines,
+  completionNudge,
+  completionSuggestion,
   emitCompletionCheck,
   formatCompletionFlags,
   isSourceEditPath,
   isTestCommand,
   isTestFile,
+} from '../src/runtime/completion-check.js';
+import type {
+  CompletionFlag,
+  CompletionFlagId,
+  CompletionFlagName,
 } from '../src/runtime/completion-check.js';
 import { ObserverAgent } from '../src/runtime/observer.js';
 import { TranscriptWriter } from '../src/runtime/transcript.js';
@@ -232,8 +239,9 @@ describe('completion checks: B5 claim-without-any-tool (D49jd)', () => {
     expect(claimsRanOrObserved(sentence)).toBe(sentence);
     const flags = completionChecks({ timeline: zeroTools, finalAnswer: sentence });
     expect(flags[0]!.evidence).toContain(sentence);
+    // D49jz: the notice line now carries the suggested next step.
     expect(completionNoticeLines(flags)).toEqual([
-      'Completion check: The final answer says a command ran or a result was observed, but no tool call was made in this run.',
+      'Completion check: The final answer says a command ran or a result was observed, but no tool call was made in this run. Make the tool calls, or correct the claim.',
     ]);
     const block = formatCompletionFlags(flags)!;
     expect(block).toContain('- B5 claim-without-any-tool:');
@@ -549,5 +557,89 @@ describe('completion checks: digest and diff parsing (change B)', () => {
     git(dir, 'stash', 'push', '-q', '-m', 'worker-change');
     expect(await readStashCount(dir)).toBe(1);
     expect(await readStashCount(tempDir('plato-not-git-'))).toBeUndefined();
+  });
+});
+
+/**
+ * D49jz (2026-12-31): completion checks now carry a plain next step on the
+ * notice line and a bounded nudge for the worker — one continuation turn to
+ * verify or say plainly what is unverified.
+ */
+describe('completion check next steps and the worker nudge (D49jz)', () => {
+  const flag = (name: CompletionFlagName, message: string, id: CompletionFlagId = 'B1'): CompletionFlag => ({
+    id,
+    name,
+    message,
+    evidence: 'evidence',
+  });
+
+  const ONE: Record<CompletionFlagName, { id: CompletionFlagId; message: string; suggestion: string }> = {
+    'existing-test-modified': {
+      id: 'B1',
+      message: 'Existing test file tests/test_app.py has 3 removed or replaced lines.',
+      suggestion: 'Put the test back, or say why it changed.',
+    },
+    'stash-left': {
+      id: 'B2',
+      message: 'A git stash was made during this run and 1 stash entry remain.',
+      suggestion: 'Check the stash — the change may be in it.',
+    },
+    'no-test-after-edit': {
+      id: 'B3',
+      message: 'No test or verification command ran after the last source edit.',
+      suggestion: 'Run the tests, or say what is unverified.',
+    },
+    'claim-without-recent-run': {
+      id: 'B4',
+      message: 'The final answer says tests pass, but no test command ran in this run.',
+      suggestion: 'Run the tests, or correct the claim.',
+    },
+    'claim-without-any-tool': {
+      id: 'B5',
+      message:
+        'The final answer says a command ran or a result was observed, but no tool call was made in this run.',
+      suggestion: 'Make the tool calls, or correct the claim.',
+    },
+  };
+
+  it('gives each flag name a plain suggestion and puts it on the notice line', () => {
+    for (const name of Object.keys(ONE) as CompletionFlagName[]) {
+      const def = ONE[name];
+      const f = flag(name, def.message, def.id);
+      expect(completionSuggestion(f)).toBe(def.suggestion);
+      expect(completionNoticeLines([f])).toEqual([
+        `Completion check: ${def.message} ${def.suggestion}`,
+      ]);
+    }
+  });
+
+  it('builds the worker nudge with each flag, what to do, and the verify-or-say instruction', () => {
+    const b3 = flag('no-test-after-edit', ONE['no-test-after-edit'].message, 'B3');
+    expect(completionNudge([b3])).toBe(
+      [
+        '[plato] Completion check on your last answer:',
+        '- No test or verification command ran after the last source edit. — run the relevant check after your last edit or state plainly what is unverified',
+        'Do this now, or state plainly what is unverified, then give your final answer again.',
+      ].join('\n'),
+    );
+    const b1 = flag('existing-test-modified', ONE['existing-test-modified'].message, 'B1');
+    const b5 = flag('claim-without-any-tool', ONE['claim-without-any-tool'].message, 'B5');
+    const both = completionNudge([b1, b5]);
+    expect(both).toContain('- Existing test file tests/test_app.py has 3 removed or replaced lines. — restore the test or state why it changed');
+    expect(both).toContain('- The final answer says a command ran or a result was observed, but no tool call was made in this run. — make the tool call or correct the claim');
+    // Every flag has an action; the nudge never pushes the model to claim a check it did not run.
+    for (const name of Object.keys(ONE) as CompletionFlagName[]) {
+      const text = completionNudge([flag(name, ONE[name].message, ONE[name].id)]);
+      expect(text).toContain('state plainly what is unverified');
+      expect(text).not.toMatch(/say (?:that )?(?:the )?tests pass/i);
+    }
+    expect(completionNudge([])).toBe('');
+  });
+
+  it('names every flag name in the suggestion maps (no missing branch)', () => {
+    // Type-level completeness plus a runtime check that none is empty.
+    for (const name of Object.keys(ONE) as CompletionFlagName[]) {
+      expect(completionSuggestion({ name }).length).toBeGreaterThan(0);
+    }
   });
 });

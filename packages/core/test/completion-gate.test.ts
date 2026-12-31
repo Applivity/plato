@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { AgentBus, RunController } from '../src/runtime/bus.js';
 import type { AgentEvent } from '../src/runtime/bus.js';
 import { runAgentLoop } from '../src/runtime/loop.js';
+import { completionNudge } from '../src/runtime/completion-check.js';
 import type {
   ChatProvider,
   TurnRequest,
@@ -308,5 +309,158 @@ describe('live turn review (turnReview)', () => {
     });
     expect(result.reason).toBe('complete');
     expect(result.finalText).toContain('finished');
+  });
+});
+
+/**
+ * D49jz (2026-12-31): the completion gate may return a nudge string — the
+ * host's completion-check note. The loop pushes that text unchanged as a user
+ * turn and continues the run, at most ONCE per run; a later returned string
+ * is ignored and the run ends as complete.
+ */
+describe('completion gate: the one bounded nudge turn (D49jz)', () => {
+  /** Snapshots each request: the loop keeps mutating the live messages array. */
+  function snapshotting(turns: TurnResponse[]): { provider: ChatProvider; requests: TurnRequest[] } {
+    const requests: TurnRequest[] = [];
+    let i = 0;
+    return {
+      requests,
+      provider: {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          requests.push({
+            ...req,
+            messages: req.messages.map((m) => ({
+              ...m,
+              content: m.content.map((b) => ({ ...b })),
+            })),
+          });
+          const next = turns[i];
+          i += 1;
+          if (next === undefined) throw new Error('unexpected extra turn');
+          return next;
+        },
+      },
+    };
+  }
+
+  const FLAG = {
+    id: 'B3' as const,
+    name: 'no-test-after-edit' as const,
+    message: 'No test or verification command ran after the last source edit.',
+    evidence: 'e',
+  };
+  const NUDGE = completionNudge([FLAG]);
+
+  it('continues the run once with the returned nudge as a user message, then completes', async () => {
+    const root = tempDir();
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const { provider, requests } = snapshotting([answerTurn('first answer'), answerTurn('second answer')]);
+    const seen: string[] = [];
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus,
+      controller,
+      provider,
+      finalAnswerReview: async (answer) => {
+        seen.push(answer);
+        if (seen.length === 1) return NUDGE;
+        return undefined;
+      },
+    });
+    expect(seen).toEqual(['first answer', 'second answer']);
+    expect(requests).toHaveLength(2);
+    // The nudge reached the model as the last user turn, unchanged.
+    const messages = requests[1]!.messages;
+    const last = messages[messages.length - 1]!;
+    expect(last.role).toBe('user');
+    const texts = last.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text);
+    expect(texts).toEqual([NUDGE]);
+    expect(NUDGE).toContain('[plato] Completion check on your last answer:');
+    expect(NUDGE).toContain('then give your final answer again.');
+    expect(result.reason).toBe('complete');
+    expect(result.turns).toBe(2);
+    expect(result.finalText).toContain('second answer');
+  });
+
+  it('ignores a second returned string: the run still ends after the second answer', async () => {
+    const root = tempDir();
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const provider = recording([answerTurn('first answer'), answerTurn('second answer')]);
+    const seen: string[] = [];
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus,
+      controller,
+      provider,
+      finalAnswerReview: async (answer) => {
+        seen.push(answer);
+        return seen.length === 1 ? NUDGE : 'SECOND-RETURNED-NUDGE-MUST-BE-IGNORED';
+      },
+    });
+    expect(seen).toEqual(['first answer', 'second answer']);
+    expect(provider.requests).toHaveLength(2);
+    // The ignored text never reached the model.
+    expect(JSON.stringify(provider.requests[1]!.messages)).not.toContain(
+      'SECOND-RETURNED-NUDGE-MUST-BE-IGNORED',
+    );
+    expect(result.reason).toBe('complete');
+    expect(result.turns).toBe(2);
+  });
+
+  it('returning undefined behaves as today: one answer ends the run', async () => {
+    const root = tempDir();
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const provider = recording([answerTurn('only answer')]);
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus,
+      controller,
+      provider,
+      finalAnswerReview: async () => undefined,
+    });
+    expect(provider.requests).toHaveLength(1);
+    expect(result.reason).toBe('complete');
+    expect(result.turns).toBe(1);
+  });
+
+  it('delivers the nudge and observer guidance together in one user turn', async () => {
+    const root = tempDir();
+    const bus = new AgentBus();
+    const controller = new RunController();
+    const { provider, requests } = snapshotting([answerTurn('first answer'), answerTurn('second answer')]);
+    let calls = 0;
+    const result = await runAgentLoop({
+      ...BASE,
+      root,
+      bus,
+      controller,
+      provider,
+      finalAnswerReview: async () => {
+        calls += 1;
+        if (calls === 1) {
+          controller.sendGuidance('check the failing test before finishing');
+          return NUDGE;
+        }
+        return undefined;
+      },
+    });
+    expect(result.reason).toBe('complete');
+    expect(requests).toHaveLength(2);
+    const messages = requests[1]!.messages;
+    const last = messages[messages.length - 1]!;
+    expect(last.role).toBe('user');
+    const texts = last.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text);
+    expect(texts).toEqual([NUDGE, '[observer guidance] check the failing test before finishing']);
   });
 });
