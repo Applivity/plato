@@ -5,8 +5,16 @@
  * `fmtTokens` already ends in "tok", and the sentence appended the word again.
  * One definition, one sentence, one test — the two cannot drift apart again.
  */
+/**
+ * D49kt: k under a million, M from there on. The M threshold is 999,950 so the
+ * k form never prints "1000.0k" after rounding.
+ */
+const MILLION_THRESHOLD = 999_950;
+
 export function fmtTokens(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k tok` : `${n} tok`;
+  if (n >= MILLION_THRESHOLD) return `${(n / 1_000_000).toFixed(1)}M tok`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k tok`;
+  return `${n} tok`;
 }
 
 export interface CompactedFacts {
