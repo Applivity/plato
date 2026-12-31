@@ -984,10 +984,13 @@ async function runLoop(
         // D49ix (founder 2026-12-30): name the files, nothing else. The
         // `[plato]` prefix, `(s)`, the mechanism sentence and the reassurance
         // tail are gone; the host shows this once per conversation.
+        // D49kd (founder 2026-12-31): the notice stays on the bus and in the
+        // run record (the audit trail), but hosts do not show it in the chat.
         bus.emit({
           type: 'notice',
           runId,
           text: `Read ${seeded.files} protected ${seeded.files === 1 ? 'file' : 'files'}: ${seeded.names.join(', ')}.`,
+          quiet: true,
         });
       }
     } catch {

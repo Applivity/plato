@@ -2433,35 +2433,68 @@ describe('a protected file is readable, with its values masked (D49bb)', () => {
     expect(lastToolResult(requests[1]!)).toContain('protected file');
   });
 
-  it('announces one protected file in the singular, naming it (D49ix)', async () => {
+  it('announces one protected file in the singular, naming it, as a quiet notice (D49ix, D49kd)', async () => {
     const root = ws();
     writeFileSync(join(root, '.env'), ENV);
-    const notices: string[] = [];
+    const notices: { text: string; quiet?: boolean }[] = [];
     const bus = new AgentBus();
     bus.on((e) => {
-      if (e.type === 'notice') notices.push(e.text);
+      if (e.type === 'notice') notices.push({ text: e.text, quiet: e.quiet });
     });
     const { p } = capturing([done]);
     await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
-    expect(notices).toContain('Read 1 protected file: .env.');
-    expect(notices.some((n) => n.includes('[plato]') || n.includes('(s)'))).toBe(false);
+    // The notice still rides the bus (and the run record) with the same text,
+    // but carries quiet so hosts do not show it in the chat.
+    expect(notices).toContainEqual({ text: 'Read 1 protected file: .env.', quiet: true });
+    expect(notices.some((n) => n.text.includes('[plato]') || n.text.includes('(s)'))).toBe(false);
   });
 
-  it('announces several protected files by name (D49ix)', async () => {
+  it('announces several protected files by name, as one quiet notice (D49ix, D49kd)', async () => {
     const root = ws();
     writeFileSync(join(root, '.env'), ENV);
     writeFileSync(
       join(root, 'local.properties'),
       'sdk.dir=/opt/sdk\napiKey=sk-live-two-000000\n',
     );
-    const notices: string[] = [];
+    const notices: { text: string; quiet?: boolean }[] = [];
     const bus = new AgentBus();
     bus.on((e) => {
-      if (e.type === 'notice') notices.push(e.text);
+      if (e.type === 'notice') notices.push({ text: e.text, quiet: e.quiet });
     });
     const { p } = capturing([done]);
     await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
-    expect(notices).toContain('Read 2 protected files: .env, local.properties.');
+    expect(notices).toContainEqual({
+      text: 'Read 2 protected files: .env, local.properties.',
+      quiet: true,
+    });
+  });
+
+  it('no other notice carries quiet (D49kd)', async () => {
+    // The protected-files notice is quiet; the stuck notice in the same run
+    // is not. The flag marks that one notice, not a class of them.
+    const root = ws();
+    writeFileSync(join(root, '.env'), ENV);
+    const same: TurnResponse = callTurn('todo_write', {
+      todos: [{ content: 'the same step', status: 'in_progress' }],
+    });
+    let i = 0;
+    const p: ChatProvider = {
+      id: 'anthropic',
+      async completeTurn(): Promise<TurnResponse> {
+        i += 1;
+        return i <= 3 ? same : done;
+      },
+    };
+    const notices: { text: string; quiet?: boolean }[] = [];
+    const bus = new AgentBus();
+    bus.on((e) => {
+      if (e.type === 'notice') notices.push({ text: e.text, quiet: e.quiet });
+    });
+    await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
+    expect(notices.some((n) => n.text.includes('protected') && n.quiet === true)).toBe(true);
+    const others = notices.filter((n) => !n.text.includes('protected'));
+    expect(others.length).toBeGreaterThan(0);
+    expect(others.every((n) => n.quiet === undefined)).toBe(true);
   });
 
   it('seeds the vault silently when announceProtectedFiles is false (D49ix)', async () => {

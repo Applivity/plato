@@ -207,6 +207,40 @@ describe('TranscriptWriter', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('keeps a quiet notice in the record — the record is the audit trail (D49kd)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'plato-t-quiet-'));
+    const runsDir = join(dir, 'runs');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 'audit', root: dir });
+    writer.attach(bus);
+    bus.emit({
+      type: 'run-started',
+      runId: 'q1',
+      task: 'audit',
+      model: 'm',
+      mode: 'edit',
+    });
+    bus.emit({
+      type: 'notice',
+      runId: 'q1',
+      text: 'Read 1 protected file: .env.',
+      quiet: true,
+    });
+    writer.close();
+
+    const name = readdirSync(runsDir).find((f) => f.endsWith('.jsonl'));
+    const lines = readFileSync(join(runsDir, name!), 'utf8')
+      .split('\n')
+      .filter((l) => l.length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.find((l) => l['type'] === 'notice')).toMatchObject({
+      type: 'notice',
+      text: 'Read 1 protected file: .env.',
+      quiet: true,
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('ignores events that arrive before a run-started anchor', () => {
     const dir = mkdtempSync(join(tmpdir(), 'plato-t2-'));
     const bus = new AgentBus();

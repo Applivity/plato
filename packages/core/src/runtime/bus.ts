@@ -337,8 +337,11 @@ export type AgentEvent =
    *
    * `color` is a UI tag that rides the same event, so the saved record and the
    * screen carry the same line once.
+   *
+   * `quiet` (D49kd): the event still rides the bus and the run record, but a
+   * host does not show it to the user.
    */
-  | { type: 'notice'; runId: string; text: string; color?: string };
+  | { type: 'notice'; runId: string; text: string; color?: string; quiet?: boolean };
 
 export type AgentListener = (event: AgentEvent) => void;
 
