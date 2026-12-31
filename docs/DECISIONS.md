@@ -14170,3 +14170,66 @@ and D49ja; the compaction copy is D49it; the file-link focus fix is D49iv.
   only because it expected a drive-letter path to be listed; the shared host
   lists `/…` and `~/…` only, so that check is POSIX-only. No VSIX rebuilt
   (the release round builds).
+
+**D49jl — Visual Studio: tests follow the Worker prompt view, working notes and the dead-answer stop; real-window check and VSIX (not yet released; Visual Studio; Capability; 2026-12-31).**
+
+The shared code the Visual Studio sidecar bundles changed after D49iz: the
+read-only Worker prompt view replaces the PLATO.md write on `/system-prompt`
+and `Edit my PLATO.md` creates core's short starter (D49jj/D49jk); narration
+from a turn with tool calls and a stopped dead reply are stored as working
+notes (D49je); a repeated-line reply with no tool call is nudged once and then
+stops the run as stuck (D49jc); the additive prompt layers grew the system
+prompt (D49jh).
+
+- **Tests.** `test/m4b.test.mjs` section 3a now waits for the
+  `{type:'system-prompt', view}` post, checks the section order (`1 · Core
+  prompt`, `2 · Built-in guidance`, `3 · Your files`, `Host paragraphs`) and a
+  positive total, and asserts that opening `/system-prompt` writes no PLATO.md
+  and opens no editor. It then sends `{type:'plato-edit'}` and checks the
+  notice "PLATO.md created from the short starter", that the file equals
+  core's `PLATO_MD_STARTER` and is not `DEFAULT_PLATO_BODY`, and that
+  `editor.open` is called for it. New section 6 runs a narration-plus-tool
+  turn (a `{type:'work'}` post, a stored `cls: 'work'` row, the final answer
+  as the bot row) and a dead-answer run (two repeated-line replies: the done
+  note "Stopped — the reply repeated itself and made no tool call.", 0 tools,
+  no error post, two consecutive work rows holding the reply, no bot row with
+  it).
+  `test/approval-lifecycle.test.mjs` raised its fixture window from 8,192 to
+  10,240 tokens (pool and stub): the additive prompt added ~470 tokens of
+  fixed overhead (measured 5,030 = base prompt 2,870 + tool definitions
+  2,160), so at 8,192 the filler tripped the in-run auto-compaction at filler
+  run 10 and the later manual `/compact` had nothing older to fold. At 10,240
+  the 95% trigger is 9,728 (last filler request ~9.3k) and the finished
+  history (~3,180 tokens) still outgrows the 2,560-token keep budget, so the
+  manual fold runs once and carries the card pair.
+- **Files.** `packages/vs/test/m4b.test.mjs`,
+  `packages/vs/test/approval-lifecycle.test.mjs`.
+- **Why.** Founder feedback round (2026-12-30): the shared host changes had to
+  reach Visual Studio and be proven in the installed extension.
+- **Verification.** macOS host suite: spike + 36/36 files, exit 0. Windows
+  10.0.10.10 host suite: spike + 36/36 files, `ALL_OK`, exit 0. The bundle
+  rebuilt on both machines to the same sha256
+  `a165cf9de969092cb1cacb7ea332c5a21d5b871ee6b71343ea73ba9854c5a26d`
+  (2,227,517 B) at HEAD `63d4d0b`. VSIX built on the Windows box with no
+  version bump: `Plato.Vs.0.5.53-prompt-view.vsix`, 34,186,583 B, sha256
+  `c846415fa87a361c5fa187c69880295101f01a859fbbcec2472f33f5ebfbfea9`
+  (`Plato.Vs.dll` `043c6925…`; sidecar inside the bundle hash above). Real
+  window on the Windows 11 box, Visual Studio 2026, scripted stub model (no
+  paid calls): (a) a run with narration and a `list_dir` call shows one
+  collapsed muted "Working notes · 2 lines" block that expands to the
+  narration, the tool line separate and the final answer normal; (b) the
+  dead-answer script shows "Working notes · 16 lines" (both 8-line replies in
+  one block) and the done line with the stop sentence, no answer row; (c)
+  `/system-prompt` opens the Worker prompt view with the four sections in
+  order and every details closed; with the Demo PLATO.md (a former-default
+  copy) the row reads "A copy of a built-in Plato prompt — not sent." with
+  Reset to built-in; with PLATO.md moved aside and a temporary AGENTS.md
+  added, AGENTS.md reads "65 characters — added" with a closed details, opening
+  the view writes nothing, and Edit my PLATO.md creates PLATO.md (222 bytes,
+  sha256 `f0b26212…` = core's starter, not the 8,470-character default and
+  not the former copy), opens it in the editor and refreshes the view ("220
+  characters — added"); (d) a 30-message conversation from 2026-12-21 opened
+  from History renders as before. Screenshots and logs:
+  `plato-artifacts/vs-ui-20261231/`. The Demo workspace files were restored
+  after the check. The box's VSIXInstaller did not exit after logging success
+  for both Visual Studio 2026 and 2022; the founder ended those processes.
