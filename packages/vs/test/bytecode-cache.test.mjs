@@ -254,7 +254,10 @@ try {
           },
         ],
       },
-      { text: 'Done. All tests pass.' },
+      // D49kc: a claim that tests pass with no test command in the run trips
+      // completion check B4 and becomes a provisional answer (nudged, not
+      // reviewed). This fixture is about the observer evidence digest.
+      { text: 'Done. I added the test file and tidied src_existing.py.' },
     ],
     Array.from({ length: 12 }, () => ({ action: 'noop' })),
   );
