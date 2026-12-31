@@ -8,6 +8,7 @@ import {
   TranscriptWriter,
   approvalHeading,
   completionNoticeLines,
+  completionNudge,
   createProvider,
   emitCompletionCheck,
   readStashCount,
@@ -647,8 +648,10 @@ export async function executeTask(
       }
     }
   });
-  // Runs at every final-answer attempt: computes B1–B4, records the
-  // `completion-check` event, and shows one plain notice line per flag.
+  // D49kb: runs at every final-answer attempt: computes B1–B5 and records the
+  // `completion-check` event. Showing the notices waits for the review
+  // callback below, so a flagged first answer can be nudged before anything
+  // is shown.
   const completionChecksAt = async (answer: string): Promise<CompletionFlag[]> => {
     const ws = await workspaceDiff?.();
     const listCount = ws === undefined ? undefined : await readStashCount(options.root);
@@ -659,10 +662,11 @@ export async function executeTask(
       timeline: completionTimeline.snapshot(),
       finalAnswer: answer,
     };
-    const flags = emitCompletionCheck(bus, currentRunId, input);
-    for (const line of completionNoticeLines(flags)) sink.notice(line);
-    return flags;
+    return emitCompletionCheck(bus, currentRunId, input);
   };
+  // D49kb: at most one completion nudge per run. Set when the first flagged
+  // final answer is sent back to the worker for an extra turn.
+  let completionNudged = false;
   const watchers = watchObservers(
     handles,
     {
@@ -803,10 +807,20 @@ export async function executeTask(
       // D49hi: the completion gate. Each philosopher reviews the final answer
       // against the working-tree diff and latest command output before done.
       // Observer hardening B: the deterministic checks run on every final
-      // answer in every mode; solo shows the flags and adds no model turn.
+      // answer in every mode. D49kb (parity with VS Code D49ka): a flagged
+      // first answer is provisional — the worker gets one nudge and an extra
+      // turn, with no notice and no philosopher review yet. After that, or on
+      // any clean answer, the notices (with their suggestions) and the review
+      // run as before.
       finalAnswerReview: async (answer: string) => {
         const flags = await completionChecksAt(answer);
+        if (flags.length > 0 && !completionNudged) {
+          completionNudged = true;
+          return completionNudge(flags);
+        }
+        for (const line of completionNoticeLines(flags)) sink.notice(line);
         if (handles.length > 0) await watchers.reviewFinal(answer, flags);
+        return undefined;
       },
       onText: (text: string, working?: boolean) => sink.textCommitted(text, working),
       onTextDelta: (textSoFar) => sink.textDelta(textSoFar),

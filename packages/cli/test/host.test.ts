@@ -1653,40 +1653,48 @@ describe('deterministic completion checks (observer hardening B)', () => {
   ];
 
   it.skipIf(!hasGit)(
-    'runs in a solo run, records the event, prints one plain notice line per flag, and adds no model turn',
+    'runs in a solo run: one nudge, then one plain notice line per standing flag',
     async () => {
       const root = gitRepo('plato-cli-completion-solo-');
       const env = environment();
-      let turns = 0;
+      const requests: TurnRequest[] = [];
       const result = await run({
         root,
         env,
         mode: 'auto',
-        provider: scripted(editExistingTest(), () => {
-          turns += 1;
-        }),
+        provider: scripted(editExistingTest(), (request) => requests.push(request)),
       });
       expect(result.code).toBe(0);
-      expect(turns).toBe(2);
+      // Two model turns for the edit and the first answer, then one nudged
+      // turn for the final answer.
+      expect(requests).toHaveLength(3);
+      // The provisional answer's flags went to the worker as the nudge, not
+      // to the person as notices.
+      const nudged = sentText(requests[2]);
+      expect(nudged).toContain('[plato] Completion check on your last answer:');
+      expect(nudged).toContain('restore the test or state why it changed');
+      expect(nudged).toContain('run the tests or correct the claim');
+      // On the final answer the standing flags (B1, B3) are shown with their
+      // suggested next step; the provisional B4 claim is not shown.
       expect(result.err).toContain(
-        'Completion check: Existing test file test_a.py has 1 removed or replaced line.',
+        'Completion check: Existing test file test_a.py has 1 removed or replaced line. Put the test back, or say why it changed.',
       );
       expect(result.err).toContain(
-        'Completion check: No test or verification command ran after the last source edit.',
+        'Completion check: No test or verification command ran after the last source edit. Run the tests, or say what is unverified.',
       );
-      expect(result.err).toContain(
-        'Completion check: The final answer says tests pass, but no test command ran in this run.',
-      );
+      expect(result.err).not.toContain('The final answer says tests pass');
       const events = transcript(root, env);
       const recorded = events.filter((e) => e['type'] === 'completion-check');
-      expect(recorded).toHaveLength(1);
-      const flags = recorded[0]?.['flags'] as Array<{ id: string }>;
-      expect(flags.map((f) => f.id)).toEqual(['B1', 'B3', 'B4']);
+      expect(recorded).toHaveLength(2);
+      const firstFlags = recorded[0]?.['flags'] as Array<{ id: string }>;
+      const secondFlags = recorded[1]?.['flags'] as Array<{ id: string }>;
+      expect(firstFlags.map((f) => f.id)).toEqual(['B1', 'B3', 'B4']);
+      expect(secondFlags.map((f) => f.id)).toEqual(['B1', 'B3']);
     },
   );
 
   it.skipIf(!hasGit)(
-    'records the event once and puts the flags in the final-answer digest in a team run',
+    'records each attempt and puts the standing flags in the final-answer digest in a team run',
     async () => {
       const root = gitRepo('plato-cli-completion-team-');
       const env = environment();
@@ -1712,14 +1720,114 @@ describe('deterministic completion checks (observer hardening B)', () => {
         observerProvider: () => observer,
       });
       expect(result.code).toBe(0);
-      const finalDigest = seen.find((text) => text.includes('FINAL ANSWER REVIEW')) ?? '';
-      expect(finalDigest).toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
-      expect(finalDigest).toContain('B1');
+      // Only the answer after the nudge goes to the philosophers' final
+      // review; the provisional flagged answer is not reviewed.
+      const finals = seen.filter((text) => text.includes('FINAL ANSWER REVIEW'));
+      expect(finals).toHaveLength(1);
+      expect(finals[0]).toContain('DETERMINISTIC COMPLETION CHECK FLAGS');
+      expect(finals[0]).toContain('B1');
       expect(result.err).toContain('Completion check: ');
       const events = transcript(root, env);
-      expect(events.filter((e) => e['type'] === 'completion-check')).toHaveLength(1);
+      const recorded = events.filter((e) => e['type'] === 'completion-check');
+      expect(recorded).toHaveLength(2);
+      const finalFlags = recorded[1]?.['flags'] as Array<{ id: string }>;
+      expect(finalFlags.map((f) => f.id)).toEqual(['B1', 'B3']);
     },
   );
+
+  const CLAIM_AND_RUN = 'All tests passed after I ran the command.';
+
+  it('sends the completion nudge to the next request and posts no notice for a clean second answer (D49kb)', async () => {
+    const root = tempDir('plato-cli-completion-nudge-');
+    const env = environment();
+    const sent: string[] = [];
+    const result = await run({
+      root,
+      env,
+      mode: 'auto',
+      provider: scripted(
+        [
+          { text: CLAIM_AND_RUN },
+          { text: 'The repository is unchanged; there is nothing to report yet.' },
+        ],
+        (request) => sent.push(sentText(request)),
+      ),
+    });
+    expect(result.code).toBe(0);
+    expect(sent).toHaveLength(2);
+    // The first answer was flagged (B4 claim without a test run, B5 claim with
+    // no tool call); the worker got the nudge on its next turn.
+    const nudge = sent[1] ?? '';
+    expect(nudge).toContain('[plato] Completion check on your last answer:');
+    expect(nudge).toContain('The final answer says tests pass, but no test command ran in this run.');
+    expect(nudge).toContain('run the tests or correct the claim');
+    expect(nudge).toContain('The final answer says a command ran or a result was observed, but no tool call was made in this run.');
+    expect(nudge).toContain('make the tool call or correct the claim');
+    expect(nudge).toContain(
+      'Do this now, or state plainly what is unverified, then give your final answer again.',
+    );
+    // The clean second answer posts no notice and completes the run.
+    expect(result.err).not.toContain('Completion check:');
+    expect(result.err).toContain('2 turns');
+    const recorded = transcript(root, env).filter((e) => e['type'] === 'completion-check');
+    expect(recorded).toHaveLength(2);
+    expect((recorded[0]?.['flags'] as Array<{ id: string }>).map((f) => f.id)).toEqual(['B4', 'B5']);
+    expect(recorded[1]?.['flags']).toEqual([]);
+  });
+
+  it('posts the notice with its suggestion when the flag stands after the nudged turn (D49kb)', async () => {
+    const root = tempDir('plato-cli-completion-standing-');
+    const env = environment();
+    const sent: string[] = [];
+    const result = await run({
+      root,
+      env,
+      mode: 'auto',
+      provider: scripted(
+        [{ text: CLAIM_AND_RUN }, { text: CLAIM_AND_RUN }],
+        (request) => sent.push(sentText(request)),
+      ),
+    });
+    expect(result.code).toBe(0);
+    expect(sent).toHaveLength(2);
+    expect(result.err).toContain(
+      'Completion check: The final answer says tests pass, but no test command ran in this run. Run the tests, or correct the claim.',
+    );
+    expect(result.err).toContain(
+      'Completion check: The final answer says a command ran or a result was observed, but no tool call was made in this run. Make the tool calls, or correct the claim.',
+    );
+    // The second flagged answer still completes the run (the notice is the
+    // end), so the final answer is the second one.
+    expect(result.out).toContain(CLAIM_AND_RUN);
+    const recorded = transcript(root, env).filter((e) => e['type'] === 'completion-check');
+    expect(recorded).toHaveLength(2);
+    expect((recorded[1]?.['flags'] as Array<{ id: string }>).map((f) => f.id)).toEqual(['B4', 'B5']);
+  });
+
+  it('nudges at most once per run (D49kb)', async () => {
+    const root = tempDir('plato-cli-completion-once-');
+    const env = environment();
+    const sent: string[] = [];
+    const result = await run({
+      root,
+      env,
+      mode: 'auto',
+      // Three flagged answers are available; the run must stop after two.
+      provider: scripted(
+        [{ text: CLAIM_AND_RUN }, { text: CLAIM_AND_RUN }, { text: CLAIM_AND_RUN }],
+        (request) => sent.push(sentText(request)),
+      ),
+    });
+    expect(result.code).toBe(0);
+    expect(sent).toHaveLength(2);
+    const nudges = sent.filter((text) =>
+      text.includes('[plato] Completion check on your last answer:'),
+    );
+    expect(nudges).toHaveLength(1);
+    // One notice per standing flag, shown once.
+    expect((result.err.match(/Completion check: /g) ?? []).length).toBe(2);
+    expect(transcript(root, env).filter((e) => e['type'] === 'completion-check')).toHaveLength(2);
+  });
 });
 
 describe('observer digest provenance (A′–D′)', () => {
