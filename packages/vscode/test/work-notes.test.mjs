@@ -8,7 +8,7 @@
  * with core's `working` flag and is stored as `cls: 'work'`:
  *   - the host commits it as a work row BEFORE that turn's tool rows, and posts
  *     a `work` message so the page folds the streamed text into the collapsed
- *     Working notes block instead of leaving it as an answer;
+ *     Thoughts block instead of leaving it as an answer;
  *   - the final answer is still a `bot` row and nothing else is;
  *   - the row is TRANSCRIPT-ONLY: core's isMessageRow ignores it, so the
  *     request built from the log (planRequest) carries the user's messages,
@@ -49,16 +49,32 @@ const has = (text, why) => ok(script.includes(text), why);
 
 /* ------------------------------------------------------------- the page */
 
-has("function addWorkItem(html, text, at) {", 'the page has the working-notes block builder');
-has("className = 'work-block';", 'a working block is a .work-block');
+has("function addWorkItem(html, text, at, live) {", 'the page has the Thoughts block builder');
+has("className = 'work-block';", 'a Thoughts block is a .work-block');
 has("className = 'msg work-summary';", 'its header is a .msg.work-summary button');
-has("'Working notes' + (n > 0 ?", 'the header says Working notes and a line count');
-has("if (t.cls === 'work') {", 'replay draws a stored work row as a working block');
+has("'Thoughts' + (n > 0 ?", 'the header says Thoughts and a line count');
+has("if (t.cls === 'work') {", 'replay draws a stored work row as a Thoughts block');
 has("case 'work': {", 'the live work message folds the streamed text into the block');
+has("addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true);",
+  'the live message passes live=true so the newest block opens while the run works');
+has("addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false);",
+  'replay passes live=false so a reload shows every block collapsed');
+has("function setWorkOpen(wrap, open) {", 'one helper opens and closes a block');
+has("function settleThoughts() {", 'the newest live block settles when the next element arrives');
+has('new MutationObserver((records) => {', 'the page watches for the next element after the live block');
+// D49jv: distinct from the tool chain — proportional italic header, tinted card
+// with an accent left rule, a three-dot glyph; the tool chain keeps its look.
 ok(
-  html.includes('.msg.work-summary { color:var(--pl-muted); font-size:10.5px;'),
-  'the header is muted and smaller than the prose',
+  html.includes('.msg.work-summary { color:var(--pl-muted); font-size:11.5px; line-height:1.6;\n                      font-style:italic; font-family:inherit;'),
+  'the Thoughts header is muted, italic and proportional (not the tool chain\'s monospace)',
 );
+ok(
+  html.includes('.work-block { margin:2px 0 12px; padding:3px 8px 4px 10px;\n                border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border));\n                background:color-mix(in srgb, var(--pl-accent) 6%, transparent);'),
+  'the Thoughts block is a soft tinted card with an accent left rule',
+);
+ok(html.includes("glyph.className = 'think-glyph';"), 'the header has its own three-dot glyph');
+ok(html.includes('.msg.tool-summary { color:var(--pl-muted); font-size:10.5px; line-height:1.6;\n                      font-family:var(--vscode-editor-font-family, monospace);'),
+  'the tool chain keeps its muted monospace line');
 ok(html.includes('.work-body[hidden] { display:none; }'), 'the notes stay hidden until asked for');
 ok(
   html.includes('.msg.bot.work-note { color:var(--pl-muted); font-size:12px;'),

@@ -1396,27 +1396,30 @@ export function chatHtml(
   /* D49fj: room under a reply for its copy control, and the air the answers
      were missing. The person's own turn keeps its measured bubble spacing. */
   .msg.bot { position:relative; margin:18px 0 14px; padding-bottom:20px; }
-  /* D49je: Working notes. The model's narration while it works is muted and
-     collapsed to one quiet line, like a tool chain; a click opens the same
-     rendered markdown, smaller and muted, so it never competes with the
-     person's messages, the final answer, the tool lines or the notices. */
-  .work-block { margin:0 0 12px; }
-  .msg.work-summary { color:var(--pl-muted); font-size:10.5px; line-height:1.6;
-                      font-family:var(--vscode-editor-font-family, monospace);
+  /* D49je / D49jv: Thoughts. The model's narration while it works is muted
+     and folded into one quiet block. It must not read like the tool chain (a
+     muted monospace line with a chevron), so it is a soft tinted card with a
+     thin accent left rule, and its header is proportional italic text beside
+     a three-dot glyph. The newest block stays open while the run works and
+     collapses when the next element arrives; a click still toggles. The notes
+     themselves are the same rendered markdown, smaller and muted. */
+  .work-block { margin:2px 0 12px; padding:3px 8px 4px 10px;
+                border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border));
+                background:color-mix(in srgb, var(--pl-accent) 6%, transparent);
+                border-radius:0 6px 6px 0; }
+  .msg.work-summary { color:var(--pl-muted); font-size:11.5px; line-height:1.6;
+                      font-style:italic; font-family:inherit;
                       background:none; border:0; padding:1px 0; margin:0;
                       display:block; width:100%; text-align:left; cursor:pointer; }
-  .msg.work-summary .chev { display:inline-flex; align-items:center;
-                            justify-content:center; width:13px; height:13px;
-                            margin-right:5px; vertical-align:-3px; opacity:.75; }
-  .msg.work-summary .chev svg { display:block; width:13px; height:13px;
-                                transition:transform .12s ease; }
-  .work-block.open .msg.work-summary .chev svg { transform:rotate(90deg); }
-  .msg.work-summary:hover .chev,
-  .msg.work-summary:focus-visible .chev { color:var(--pl-accent); opacity:1; }
+  .msg.work-summary .think-glyph { display:inline-flex; align-items:center;
+                                   vertical-align:-2px; margin-right:6px; opacity:.8; }
+  .msg.work-summary .think-glyph svg { display:block; width:14px; height:14px; }
+  .work-block.open .msg.work-summary .think-glyph { opacity:1; color:var(--pl-accent); }
+  .msg.work-summary:hover,
+  .msg.work-summary:focus-visible { color:var(--vscode-editor-foreground, #ccc); }
   .msg.work-summary:focus-visible { outline:1px solid var(--pl-accent);
                                     outline-offset:2px; }
-  .work-body { margin:4px 0 0 13px; padding:1px 0 1px 10px;
-               border-left:1px solid var(--pl-border); }
+  .work-body { margin:3px 0 1px; padding:0; }
   .work-body[hidden] { display:none; }
   .msg.bot.work-note { color:var(--pl-muted); font-size:12px; line-height:1.55;
                        margin:0 0 8px; padding:0; border-left:0; opacity:.95; }
@@ -7331,8 +7334,11 @@ export function chatHtml(
   /** The chain on screen: its line, the calls behind it, and its detail block. */
   let chain = null;
   let chainCounts = new Map();
-  // D49je: the Working notes block the next consecutive work row joins.
+  // D49je: the Thoughts block the next consecutive work row joins.
   let openWorkBlock = null;
+  // D49jv: the newest live Thoughts block, auto-opened while the run works
+  // (until the next element arrives or the user toggles it by hand).
+  let liveThoughts = null;
 
   /** 400ms, 1.2s, 2m 05s: a duration a person reads without converting it. */
   function spent(ms) {
@@ -7497,50 +7503,84 @@ export function chatHtml(
     const line = wrap.querySelector('.msg.work-summary');
     const n = Number(wrap.dataset.lines || 0);
     line.textContent = '';
-    const chev = document.createElement('span');
-    chev.className = 'chev';
-    chev.setAttribute('aria-hidden', 'true');
-    chev.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"'
-      + ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-      + '<path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>';
-    line.appendChild(chev);
+    // D49jv: a three-dot glyph, not the tool chain's chevron: at a glance the
+    // tinted card and italic header read as the model thinking, not as calls.
+    const glyph = document.createElement('span');
+    glyph.className = 'think-glyph';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.innerHTML = '<svg viewBox="0 0 16 16" fill="currentColor">'
+      + '<circle cx="3.4" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/>'
+      + '<circle cx="12.6" cy="8" r="1.4"/></svg>';
+    line.appendChild(glyph);
     line.appendChild(document.createTextNode(
-      'Working notes' + (n > 0 ? ' \u00b7 ' + n + (n === 1 ? ' line' : ' lines') : '')));
+      'Thoughts' + (n > 0 ? ' \u00b7 ' + n + (n === 1 ? ' line' : ' lines') : '')));
+  }
+
+  /** D49jv: open or close one Thoughts block; header, body and title agree. */
+  function setWorkOpen(wrap, open) {
+    const body = wrap.querySelector('.work-body');
+    const line = wrap.querySelector('.msg.work-summary');
+    if (body) { body.hidden = !open; }
+    wrap.classList.toggle('open', open);
+    if (line) {
+      line.setAttribute('aria-expanded', open ? 'true' : 'false');
+      line.title = open ? 'Hide thoughts' : 'Show thoughts';
+    }
   }
 
   /**
-   * D49je: one working-notes row. Consecutive rows share ONE block, collapsed
-   * by default; any other entry (a tool call, a notice, the answer) ends the
-   * run and the next work row starts a new block. The same rule holds live
-   * and on replay: pending tool rows are flushed first, so the block can join
-   * the previous one only when that block is still the last thing on screen.
+   * D49jv: the newest Thoughts block is opened live as a sign of progress and
+   * collapses when the next conversation element arrives. A block the user
+   * toggled by hand is left as the user left it; replay never opens a block.
    */
-  function addWorkItem(html, text, at) {
+  function settleThoughts() {
+    if (liveThoughts === null) { return; }
+    const block = liveThoughts;
+    liveThoughts = null;
+    if (!block.userSet) { setWorkOpen(block.wrap, false); }
+  }
+
+  function buildWorkBlock() {
+    const wrap = document.createElement('div');
+    wrap.className = 'work-block';
+    wrap.dataset.lines = '0';
+    const line = document.createElement('button');
+    line.type = 'button';
+    line.className = 'msg work-summary';
+    line.setAttribute('aria-expanded', 'false');
+    line.title = 'Show thoughts';
+    const body = document.createElement('div');
+    body.className = 'work-body';
+    body.hidden = true;
+    wrap.appendChild(line);
+    wrap.appendChild(body);
+    // The handler closes over ITS OWN block, so an earlier block still opens
+    // itself after a newer one has started. Toggling the newest live block by
+    // hand marks it so the auto-collapse leaves it as the user set it.
+    line.addEventListener('click', () => {
+      const opening = body.hidden;
+      setWorkOpen(wrap, opening);
+      if (liveThoughts !== null && liveThoughts.wrap === wrap) {
+        liveThoughts.userSet = true;
+      }
+      scroll();
+    });
+    return wrap;
+  }
+
+  /**
+   * D49je/D49jv: one Thoughts row. Consecutive rows share ONE block; any other
+   * entry (a tool call, a notice, the answer, a card) ends the run and the
+   * next row starts a new block. The same join rule holds live and on replay.
+   * live opens the newest block while the run works; replay passes false so
+   * a reload or History shows everything collapsed.
+   */
+  function addWorkItem(html, text, at, live) {
     flushToolBuffer();
     let wrap = openWorkBlock;
-    if (wrap === null || log.lastElementChild !== wrap) {
-      wrap = document.createElement('div');
-      wrap.className = 'work-block';
-      wrap.dataset.lines = '0';
-      const line = document.createElement('button');
-      line.type = 'button';
-      line.className = 'msg work-summary';
-      line.setAttribute('aria-expanded', 'false');
-      line.title = 'Show working notes';
-      const body = document.createElement('div');
-      body.className = 'work-body';
-      body.hidden = true;
-      wrap.appendChild(line);
-      wrap.appendChild(body);
-      // The handler closes over ITS OWN block, so an earlier block still opens
-      // itself after a newer one has started.
-      line.addEventListener('click', () => {
-        const opening = body.hidden;
-        body.hidden = !opening;
-        wrap.classList.toggle('open', opening);
-        line.setAttribute('aria-expanded', opening ? 'true' : 'false');
-        scroll();
-      });
+    const joining = wrap !== null && log.lastElementChild === wrap;
+    if (!joining) {
+      wrap = buildWorkBlock();
       log.appendChild(wrap);
     }
     openWorkBlock = wrap;
@@ -7553,8 +7593,36 @@ export function chatHtml(
     paintWorkHead(wrap);
     scanPaths(note);
     decorateCopy(note);
+    if (live && !joining) {
+      // A new block while the run is live: the previous newest closes (unless
+      // the user toggled it), and this one opens as the current progress sign.
+      settleThoughts();
+      setWorkOpen(wrap, true);
+      liveThoughts = { wrap, userSet: false };
+    }
     scroll();
   }
+
+  // D49jv: any element appended AFTER the newest live Thoughts block — the
+  // tool chain, a notice, the answer, a card — closes it. A block appended
+  // before it (a tool chain flushed just before a new block) does not. Work
+  // blocks are handled in addWorkItem; replay adds nothing to watch because
+  // liveThoughts is null during a restore.
+  const thoughtsWatch = new MutationObserver((records) => {
+    if (liveThoughts === null) { return; }
+    const live = liveThoughts.wrap;
+    for (const rec of records) {
+      for (const n of rec.addedNodes) {
+        if (n.nodeType !== 1 || n === live) { continue; }
+        if (n.classList && n.classList.contains('work-block')) { continue; }
+        if (live.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          settleThoughts();
+          return;
+        }
+      }
+    }
+  });
+  thoughtsWatch.observe(log, { childList: true });
 
   function scheduleToolFlush() {
     if (toolFlushTimer) clearTimeout(toolFlushTimer);
@@ -7862,12 +7930,12 @@ export function chatHtml(
       case 'md': flushToolBuffer(); streamHtml(String(m.text || '')); refreshChip(); setStatus('writing'); break;
       // D49je: working notes from a turn that also calls tools. The text was
       // streamed live like an answer; the moment the turn ends, it folds into
-      // the collapsed Working notes block instead of staying as an answer.
+      // the Thoughts block instead of staying as an answer.
       case 'work': {
         const el = document.getElementById('streaming');
         if (el) { el.remove(); }
         streaming = false;
-        addWorkItem(String(m.html || ''), String(m.text || ''), m.t);
+        addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true);
         refreshChip();
         setStatus('Plato is thinking');
         break;
@@ -8169,6 +8237,7 @@ export function chatHtml(
   function render(entries) {
     log.textContent = '';
     openWorkBlock = null;
+    liveThoughts = null;
     stick = true;
     clearStatus();
     for (let i = 0; i < entries.length; i += 1) {
@@ -8212,7 +8281,7 @@ export function chatHtml(
         // D49je: working notes replay as the collapsed block they collapsed
         // into live; the host sent their rendered markdown with the row.
         if (t.cls === 'work') {
-          addWorkItem(String(t.html || ''), String(t.text || ''), t.t);
+          addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false);
           break;
         }
         if (t.cls === 'bot' && t.html) {

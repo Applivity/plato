@@ -11772,12 +11772,12 @@ class ChatHost {
           this.cancelStreamTimer();
           if (t.trim().length > 0) {
             if (working === true) {
-              // D49je: working notes — the model's narration from a turn that
-              // also calls tools (or a degenerate reply the loop stopped). It
-              // is committed at once, before the turn's tool rows, as `cls:
-              // 'work'`: the page folds it into the collapsed Working notes
-              // block, and core's isMessageRow ignores it, so it never goes
-              // back to the model as an assistant message.
+              // D49je/D49jv: the model's narration from a turn that also
+              // calls tools (or a degenerate reply the loop stopped). It is
+              // committed at once, before the turn's tool rows, as `cls:
+              // 'work'`: the page folds it into the Thoughts block (open
+              // while the run works), and core's isMessageRow ignores it, so
+              // it never goes back to the model as an assistant message.
               const text = this.replyBuffer + t;
               this.replyBuffer = '';
               this.push({ k: 'msg', cls: 'work', who: 'Plato', text });
