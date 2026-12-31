@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentLoop, resolveRecommended } from '../src/runtime/loop.js';
 import { AgentBus, RunController } from '../src/runtime/bus.js';
+import { TranscriptWriter } from '../src/runtime/transcript.js';
 import { createVault, placeholder } from '../src/security/mask.js';
 import { isWindows } from '../src/tools/shellPlatform.js';
 import { createSkillGrantStore, SkillRuntime } from '../src/skills/tool.js';
@@ -2467,6 +2468,32 @@ describe('a protected file is readable, with its values masked (D49bb)', () => {
       text: 'Read 2 protected files: .env, local.properties.',
       quiet: true,
     });
+  });
+
+  it('keeps the quiet protected-files notice in the run record (D49kd)', async () => {
+    const root = ws();
+    writeFileSync(join(root, '.env'), ENV);
+    const runsDir = join(root, '.plato', 'runs');
+    const bus = new AgentBus();
+    const writer = new TranscriptWriter(runsDir, { task: 'audit', root });
+    writer.attach(bus);
+    const { p } = capturing([done]);
+    await runAgentLoop({ ...BASE, root, provider: p, secretVault: createVault(), bus });
+    writer.close();
+    const names = readdirSync(runsDir).filter((f) => f.endsWith('.jsonl'));
+    expect(names).toHaveLength(1);
+    const events = readFileSync(join(runsDir, names[0]!), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const notice = events.findIndex(
+      (e) => e.type === 'notice' && e.text === 'Read 1 protected file: .env.',
+    );
+    const started = events.findIndex((e) => e.type === 'run-started');
+    // After run-started (the event that opens the record), with quiet: true.
+    expect(started).toBeGreaterThanOrEqual(0);
+    expect(notice).toBeGreaterThan(started);
+    expect(events[notice]).toMatchObject({ quiet: true });
   });
 
   it('no other notice carries quiet (D49kd)', async () => {

@@ -977,6 +977,7 @@ async function runLoop(
   // check is the only guard — is scrubbed out of the tool result that carries
   // it. `seedVault` explains what this does and does not close; a run must never
   // fail because one file could not be read, so it never throws.
+  let protectedFilesNotice: string | undefined;
   if (opts.secretVault !== undefined) {
     try {
       const seeded = await seedVault(opts.root, opts.secretVault);
@@ -984,14 +985,10 @@ async function runLoop(
         // D49ix (founder 2026-12-30): name the files, nothing else. The
         // `[plato]` prefix, `(s)`, the mechanism sentence and the reassurance
         // tail are gone; the host shows this once per conversation.
-        // D49kd (founder 2026-12-31): the notice stays on the bus and in the
-        // run record (the audit trail), but hosts do not show it in the chat.
-        bus.emit({
-          type: 'notice',
-          runId,
-          text: `Read ${seeded.files} protected ${seeded.files === 1 ? 'file' : 'files'}: ${seeded.names.join(', ')}.`,
-          quiet: true,
-        });
+        // D49kd (founder 2026-12-31): the notice is emitted after run-started
+        // (see below) so the run record keeps it, and it carries quiet so
+        // hosts do not show it in the chat.
+        protectedFilesNotice = `Read ${seeded.files} protected ${seeded.files === 1 ? 'file' : 'files'}: ${seeded.names.join(', ')}.`;
       }
     } catch {
       // A seeding failure is not a security failure: the map is empty and the
@@ -2019,6 +2016,11 @@ async function runLoop(
     model: opts.model,
     mode: opts.getMode(),
   });
+  // D49kd: emitted after run-started so the run record (opened by that event)
+  // keeps the protected-files notice; quiet hides it from the chat.
+  if (protectedFilesNotice !== undefined) {
+    bus.emit({ type: 'notice', runId, text: protectedFilesNotice, quiet: true });
+  }
 
   const maxCtx = resolveMaxContext(opts.advertised?.context);
   // Latest tool set offered to the model; kept for the final context event.
