@@ -151,6 +151,13 @@ namespace Plato.Vs
                 };
                 commands.AddCommand(addToChat);
             }
+
+            // D49jw: a frame can be initialized before this method assigns
+            // Solutions (its root then read null); if the solution is already
+            // open when this method finishes, its Opened event has passed, so
+            // recover the windows already registered here too.
+            await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+            OnSolutionRootChanged();
         }
 
         /// <summary>
