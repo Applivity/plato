@@ -10,9 +10,8 @@
  *       table is sent with it;
  *     - /queue holds message and advances run; bare /queue gives guidance notice;
  *     - /compact mid-run requests compaction; idle folds conversation;
- *     - /system-prompt opens the read-only Worker prompt view ({type:'system-prompt', view})
- *       and writes nothing; 'Edit my PLATO.md' ({type:'plato-edit'}) creates
- *       PLATO.md from the short starter (not the bundled default);
+ *     - /system-prompt opens PLATO.md in workspace root, creating it from the
+ *       bundled default when it is missing (D45a-2 restored by D49jn);
  *     - /history triggers history import;
  *     - unknown / command reports honest notice ("Unknown command: /<id>");
  *   - Plan and todos:
@@ -22,7 +21,7 @@
  *     - fully completed plan produces no unfinished note;
  *     - todo cards persist in the chat log (restore);
  *   - Open-file actions:
- *     - 'Edit my PLATO.md' creates PLATO.md from the short starter and opens it via editor.open;
+ *     - /system-prompt opens PLATO.md via editor.open;
  *     - Settings' Open mcp.json opens ~/.plato/mcp.json via editor.open;
  *     - Settings' Open DUO.yaml opens ~/.plato/DUO.yaml via editor.open;
  *     - Settings' Open ACADEMY.yaml opens ~/.plato/ACADEMY.yaml via editor.open;
@@ -224,6 +223,17 @@ try {
   await host.execute('plato.openChat');
   assert.ok(transport.html.includes('<title>Plato</title>'), 'chat HTML');
 
+  // D49jn: the Worker prompt view page is gone, and the old Settings Workers
+  // block and empty-composer card copy are back.
+  assert.ok(
+    transport.html.includes('This project has no PLATO.md yet. Plato ships a bundled default that') &&
+      transport.html.includes('Create custom PLATO.md') &&
+      transport.html.includes('no PLATO.md in this project') &&
+      !transport.html.includes('promptPage') &&
+      !transport.html.includes('show-prompt'),
+    'the old Workers block and empty-composer card are in the page and the prompt view is gone',
+  );
+
   /* ================================================================== */
   /* 1. Slash commands and completion metadata                          */
   /* ================================================================== */
@@ -245,6 +255,13 @@ try {
     assert.ok(typeof c.usage === 'string' && c.usage.startsWith('/'), `cmd ${c.id} has usage`);
     assert.ok(typeof c.blurb === 'string' && c.blurb.length > 0, `cmd ${c.id} has blurb`);
   }
+
+  // D49jm/D49jn: /system-prompt's blurb names the reopened PLATO.md action.
+  assert.equal(
+    slashMeta.commands.find((c) => c.id === 'system-prompt')?.blurb,
+    'Open PLATO.md — create it from the bundled default if you have none',
+    'the /system-prompt blurb names the PLATO.md open/create action',
+  );
 
   const toolWordsMsg = await waitPost((m) => m.type === 'tool-words', 'tool-words', mark);
   assert.ok(typeof toolWordsMsg.words === 'object' && toolWordsMsg.words !== null, 'tool-words sent');
@@ -374,57 +391,30 @@ try {
   /* ================================================================== */
   requests.length = 0; // Clear recorded editor requests
 
-  // 3a. /system-prompt opens the read-only Worker prompt view and writes nothing.
-  // D49jj: the view replaces writing PLATO.md; nothing on disk changes until
-  // the user asks for 'Edit my PLATO.md' (message {type:'plato-edit'}).
-  mark = posts.length;
-  host.receive({ type: 'slash-run', id: 'system-prompt', text: '' });
-  const viewPost = await waitPost(
-    (m) => m.type === 'system-prompt' && m.view !== undefined,
-    'Worker prompt view',
-    mark,
-  );
-  assert.deepEqual(
-    viewPost.view.sections.map((s) => s.title),
-    ['1 · Core prompt', '2 · Built-in guidance', '3 · Your files', 'Host paragraphs'],
-    'the view lists the prompt sections in send order',
-  );
-  assert.ok(
-    typeof viewPost.view.total?.chars === 'number' && viewPost.view.total.chars > 0,
-    'the view reports the total prompt size',
-  );
-  await settle();
-  assert.ok(
-    !existsSync(join(ROOT, 'PLATO.md')),
-    'opening /system-prompt wrote no PLATO.md',
-  );
-  assert.ok(
-    !requests.some(
-      (r) => r.method === 'editor.open' && r.params.path === join(ROOT, 'PLATO.md'),
-    ),
-    'opening /system-prompt opened no editor',
-  );
-
-  // 'Edit my PLATO.md' creates the file from the short starter and opens it.
-  const { PLATO_MD_STARTER, DEFAULT_PLATO_BODY } = await import(
+  // 3a. /system-prompt opens PLATO.md, creating it from the bundled default
+  // when missing (D49jn restored the D45a-2 behaviour; the read-only prompt
+  // view and the former-default notice are gone).
+  const { DEFAULT_PLATO_BODY } = await import(
     pathToFileURL(join(REPO, 'packages/core/dist/src/index.js')).href
   );
   mark = posts.length;
-  host.receive({ type: 'plato-edit' });
+  host.receive({ type: 'slash-run', id: 'system-prompt', text: '' });
   await waitPost(
     (m) =>
       m.type === 'notice' &&
-      m.text.includes('PLATO.md created from the short starter'),
-    'PLATO.md starter notice',
+      m.text.includes('Created PLATO.md from the bundled default'),
+    'PLATO.md creation notice',
     mark,
   );
   assert.ok(
     existsSync(join(ROOT, 'PLATO.md')),
     'PLATO.md was created in the workspace root',
   );
-  const created = readFileSync(join(ROOT, 'PLATO.md'), 'utf8');
-  assert.equal(created, PLATO_MD_STARTER, 'PLATO.md holds the short starter');
-  assert.notEqual(created, DEFAULT_PLATO_BODY, 'PLATO.md is not the bundled default');
+  assert.equal(
+    readFileSync(join(ROOT, 'PLATO.md'), 'utf8'),
+    DEFAULT_PLATO_BODY,
+    'PLATO.md holds the bundled default',
+  );
   await settle();
   assert.ok(
     requests.some(
@@ -433,6 +423,12 @@ try {
         r.params.path === join(ROOT, 'PLATO.md'),
     ),
     'editor.open was called for PLATO.md',
+  );
+  assert.ok(
+    !posts
+      .slice(mark)
+      .some((m) => m.type === 'prompt-copy' || m.type === 'system-prompt'),
+    'no former-default notice or prompt view was posted',
   );
 
   // 3b. Settings -> Open mcp.json
