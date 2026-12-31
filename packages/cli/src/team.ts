@@ -18,6 +18,7 @@ import {
   duoObserverSpec,
   evidenceStats,
   failureEvidence,
+  fmtTokens,
   guidanceDigestNote,
   loadDuoConfig,
   loadTeamConfig,
@@ -791,7 +792,9 @@ export function observerSummary(handles: readonly ObserverHandle[]): string | un
   }
   const tokens = totals.inputTokens + totals.outputTokens;
   if (tokens > 0) {
-    parts.push(`${tokens.toLocaleString('en-US')} tok`);
+    // D49ku: the shared token formatter, so 18,948 reads "18.9k tok" and
+    // 1,234,567 reads "1.2M tok".
+    parts.push(fmtTokens(tokens));
   }
   return parts.join(' · ');
 }

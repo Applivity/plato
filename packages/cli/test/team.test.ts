@@ -1178,6 +1178,41 @@ describe('philosopher context (D49hd)', () => {
     expect(line).toBe('observer 1 check · 0 interventions · 2 tok');
     expect(line).not.toContain('$');
   });
+
+  it('writes observer token totals in k and M (D49ku)', async () => {
+    const summaryFor = async (inputTokens: number, outputTokens: number): Promise<string> => {
+      const provider: ChatProvider = {
+        id: 'openai',
+        async completeTurn(): Promise<TurnResponse> {
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens, outputTokens },
+            stopReason: 'stop',
+          };
+        },
+      };
+      const { handles } = await createObservers(
+        [
+          {
+            name: 'Aristotle',
+            ref: 'stub:test-model',
+            role: '',
+            guidance: true,
+            pause: false,
+            cancel: false,
+            maxInterventions: 5,
+            hex: '#ffffff',
+          },
+        ],
+        { config: config(), env: { PLATO_KEY_STUB: 'sk-test' }, provider: () => provider },
+      );
+      await handles[0]!.agent.observe('t', []);
+      return observerSummary(handles) ?? '';
+    };
+    expect(await summaryFor(18_000, 948)).toBe('observer 1 check · 0 interventions · 18.9k tok');
+    expect(await summaryFor(1_000_000, 234_567)).toBe('observer 1 check · 0 interventions · 1.2M tok');
+    expect(await summaryFor(5, 2)).toBe('observer 1 check · 0 interventions · 7 tok');
+  });
 });
 
 describe('completion gate (reviewFinal)', () => {
