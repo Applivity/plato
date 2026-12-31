@@ -38,7 +38,7 @@ namespace Plato.Vs.Bridge
         private readonly string _entryPath;
         private readonly string _workingDirectory;
         private readonly string _logPath;
-        private readonly string _windowId;
+        private string _windowId;
         private readonly string _version;
         private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
         private readonly Dictionary<long, PendingRequest> _pending = new Dictionary<long, PendingRequest>();
@@ -128,6 +128,22 @@ namespace Plato.Vs.Bridge
                     return _disposed || _stop != null;
                 }
             }
+        }
+
+        /// <summary>
+        /// D49jw: a frame restored before its solution opened first received
+        /// a provisional state id. Once the root is known its saved state id
+        /// is adopted, before the sidecar starts: it names the workspace
+        /// state file the conversation is restored from.
+        /// </summary>
+        internal void AdoptStateId(string stateId)
+        {
+            if (IsRunning || string.IsNullOrEmpty(stateId))
+            {
+                return;
+            }
+
+            _windowId = stateId;
         }
 
         public async Task StartAsync(string root)

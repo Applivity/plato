@@ -107,6 +107,7 @@ namespace Plato.Vs
         private int _browserChildCount = -1;
         private bool _chatOpenRequested;
         private readonly bool _skipAutoOpen;
+        private readonly bool _rootPending;
         private int _misses;
         private int _faultsInjected;
         private bool _postPumpScheduled;
@@ -126,11 +127,15 @@ namespace Plato.Vs
         private DependencyObject? _occluder;
         private bool _focusWasInBrowser;
 
-        internal PlatoWebViewControl(SidecarHost sidecar, bool skipAutoOpen = false)
+        internal PlatoWebViewControl(
+            SidecarHost sidecar,
+            bool skipAutoOpen = false,
+            bool rootPending = false)
         {
             InitializeComponent();
             _sidecar = sidecar;
             _skipAutoOpen = skipAutoOpen;
+            _rootPending = rootPending;
             _jtf = ThreadHelper.JoinableTaskFactory;
             Loaded += OnLoaded;
             Unloaded += OnUnloaded;
@@ -185,7 +190,11 @@ namespace Plato.Vs
                 _chatOpenRequested = true;
                 if (_skipAutoOpen)
                 {
-                    _sidecar.LogNote("restored pane has no saved conversation; waiting for an explicit open");
+                    // D49jw: a frame restored before the solution loaded has
+                    // no root yet; the package opens it when the root arrives.
+                    _sidecar.LogNote(_rootPending
+                        ? "restored pane is waiting for its solution root"
+                        : "restored pane has no saved conversation; waiting for an explicit open");
                 }
                 else
                 {
@@ -741,7 +750,7 @@ namespace Plato.Vs
             }, IntPtr.Zero);
         }
 
-        private async Task OpenChatGuardedAsync()
+        internal async Task OpenChatGuardedAsync()
         {
             try
             {

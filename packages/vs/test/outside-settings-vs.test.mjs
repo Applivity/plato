@@ -244,7 +244,6 @@ try {
       'plato.orchestration': 'solo',
       'plato.compaction.threshold': 0.8,
       'plato.secrets.protect': ['*.vs-secret'],
-      'plato.secrets.allow': [],
       'plato.search.respectGitignore': false,
     },
     secrets: { 'plato.providers.stub.apiKey': 'test-key' },

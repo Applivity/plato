@@ -109,6 +109,10 @@ namespace Plato.Vs
                 Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)
                 ?? AppDomain.CurrentDomain.BaseDirectory;
             Solutions = new SolutionService(this);
+            // D49jw: a restored frame can be built before its solution is
+            // loaded (the root reads null then); recover it when the root
+            // arrives.
+            Solutions.RootChanged += OnSolutionRootChanged;
 
             if (await GetServiceAsync(typeof(IMenuCommandService)) is OleMenuCommandService commands)
             {
@@ -409,6 +413,102 @@ namespace Plato.Vs
 
             slot.Root = root;
             RememberWindow(slot);
+        }
+
+        /// <summary>
+        /// D49jw: Visual Studio can restore a tool-window frame before the
+        /// solution has loaded. At restore time the root read null, so the
+        /// frame's mapping could not be read, the pane got a provisional
+        /// state id and no sidecar ever started — the window stayed blank
+        /// (founder report, 2026-12-31). When the workspace root arrives,
+        /// every restored frame that was not bound to it adopts the state id
+        /// and number its mapping saved and opens its chat: the saved
+        /// conversation when there is one, a live page otherwise.
+        /// </summary>
+        private void OnSolutionRootChanged()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (Solutions == null)
+            {
+                return;
+            }
+
+            var root = Solutions.GetRoot();
+            if (string.IsNullOrEmpty(root))
+            {
+                return;
+            }
+
+            foreach (var window in _windows.ToArray())
+            {
+                try
+                {
+                    RecoverRestoredWindow(window, root!);
+                }
+                catch (Exception error)
+                {
+                    window.Sidecar.LogNote(
+                        "restore recovery failed: " + error.GetType().Name + ": " + error.Message);
+                }
+            }
+        }
+
+        private void RecoverRestoredWindow(PlatoToolWindow window, string root)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var slot = window.Slot;
+            if (slot.InstanceId < 0)
+            {
+                // Not a frame Visual Studio restored by instance number.
+                return;
+            }
+
+            if (string.Equals(slot.Root, root, StringComparison.OrdinalIgnoreCase))
+            {
+                // Bound to this root at restore time: the ordinary path has
+                // already opened it, or waits because its state has no chat.
+                return;
+            }
+
+            if (window.Sidecar.IsRunning)
+            {
+                // A live pane follows solution changes through the control's
+                // own solution.changed message.
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(slot.Root))
+            {
+                // It had been provisionally bound to another root; that
+                // mapping no longer owns this frame.
+                ForgetWindow(slot);
+            }
+
+            WindowRecord? record = null;
+            lock (_recordGate)
+            {
+                if (LoadRecordsLocked(root))
+                {
+                    _records.TryGetValue(slot.InstanceId, out record);
+                }
+            }
+
+            if (record != null)
+            {
+                slot.StateId = record.StateId;
+                slot.Number = record.Number;
+                window.RefreshCaption();
+                window.Sidecar.AdoptStateId(record.StateId);
+            }
+
+            slot.Root = root;
+            RememberWindow(slot);
+            window.Sidecar.LogNote(
+                "restored frame " + slot.InstanceId + " bound to " + root
+                + (record != null
+                    ? " (saved state " + record.StateId + ")"
+                    : " (no saved state for this frame)"));
+            _ = window.WebViewControl.OpenChatGuardedAsync();
         }
 
         private bool LoadRecordsLocked(string root)
@@ -916,6 +1016,11 @@ namespace Plato.Vs
                 catch (Exception)
                 {
                     // A sidecar that is already gone needs no further stop.
+                }
+
+                if (Solutions != null)
+                {
+                    Solutions.RootChanged -= OnSolutionRootChanged;
                 }
 
                 Solutions?.Dispose();

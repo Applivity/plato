@@ -6,6 +6,9 @@ namespace Plato.Vs
     /// live-state file and is never reused, so a new window cannot inherit a
     /// closed window's conversation. A restored frame keeps the state id and
     /// number its mapping saved, and opens no chat when that state has none.
+    /// D49jw: a frame restored before its solution opened has no root yet;
+    /// once the root is known it adopts the state id and number the mapping
+    /// saved for its frame, so the conversation is still found.
     /// </summary>
     public sealed class WindowSlot
     {
@@ -25,10 +28,10 @@ namespace Plato.Vs
 
         public int InstanceId { get; }
 
-        public string StateId { get; }
+        public string StateId { get; internal set; }
 
         /// <summary>The number the user sees in the caption; 1 for the first.</summary>
-        public int Number { get; }
+        public int Number { get; internal set; }
 
         /// <summary>The project whose mapping owns this window, when there is one.</summary>
         public string? Root { get; internal set; }

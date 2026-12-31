@@ -45,7 +45,6 @@ const DEFAULTS = {
   'plato.orchestration': 'solo',
   'plato.compaction.threshold': 0.8,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 writeFileSync(SETTINGS, JSON.stringify(DEFAULTS));

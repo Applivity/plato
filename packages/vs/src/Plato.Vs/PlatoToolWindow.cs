@@ -46,7 +46,12 @@ namespace Plato.Vs
                 ThreadHelper.JoinableTaskFactory,
                 package.ExtensionDirectory,
                 Slot.StateId);
-            WebViewControl = new PlatoWebViewControl(_sidecar, Slot.SkipAutoOpen);
+            // D49jw: a frame restored before its solution opened has no root
+            // yet; its mapping (and saved chat) is read when the root arrives.
+            WebViewControl = new PlatoWebViewControl(
+                _sidecar,
+                Slot.SkipAutoOpen,
+                rootPending: Slot.Root == null && Slot.InstanceId >= 0);
             Content = WebViewControl;
             _sidecar.PanelAttention += OnPanelAttention;
             package.RegisterWindow(this);
@@ -60,6 +65,15 @@ namespace Plato.Vs
         internal SidecarHost Sidecar => _sidecar;
 
         public Task ShutdownAsync() => _sidecar.StopAsync(true);
+
+        /// <summary>
+        /// D49jw: the caption follows the number the restored mapping saved,
+        /// once the solution root has arrived and the slot adopted it.
+        /// </summary>
+        internal void RefreshCaption()
+        {
+            Caption = "Plato " + Slot.Number;
+        }
 
         /// <summary>
         /// D49ik: an approval or a question card is waiting in this chat and

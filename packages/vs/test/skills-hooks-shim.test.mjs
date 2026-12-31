@@ -154,7 +154,6 @@ const settings = {
   'plato.orchestration': 'solo',
   'plato.compaction.threshold': 0.8,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
 };
 
 const posts = [];

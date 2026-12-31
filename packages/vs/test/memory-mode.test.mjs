@@ -48,7 +48,6 @@ const BASE_SETTINGS = {
   'plato.orchestration': 'solo',
   'plato.compaction.threshold': 0.8,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 

@@ -89,7 +89,7 @@ function waitPost(predicate, label, from = 0, timeoutMs = 30_000) {
   });
 }
 
-const settings = { 'plato.secrets.protect': [], 'plato.secrets.allow': [] };
+const settings = { 'plato.secrets.protect': [] };
 
 let failure = null;
 try {

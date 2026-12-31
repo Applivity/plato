@@ -139,7 +139,6 @@ const settings = {
   'plato.compaction.threshold': 0.8,
   // The protect list the run is given. The maskable file and the blob both match.
   'plato.secrets.protect': ['*.m4a-secret'],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 
@@ -767,7 +766,7 @@ try {
   assert.deepEqual(revealCard.lines, [
     'blob.m4a-secret is protected.',
     'Plato hides a value by replacing it with a placeholder, and it cannot do that in this file, because the file does not hold "KEY=value" lines.',
-    'The choice lasts until the session ends. To allow this file in every session, add it to the plato.secrets.allow setting.',
+    'The choice lasts until the session ends.',
   ]);
   assert.equal(
     revealCard.cost,

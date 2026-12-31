@@ -27,6 +27,23 @@ import type {
 } from './shim/vscode.ts';
 import { __setRoot, __setPanelVisible } from './shim/vscode.ts';
 
+/**
+ * D49jw: the shell's solution.changed request. The shim's workspace folders
+ * follow the new root and the shared host reads the root fresh at each run
+ * start (the Environment paragraph and the project's PLATO.md follow it).
+ * Exported so a test can drive the root change through the sidecar's own
+ * handler.
+ */
+export function applySolutionChanged(root: unknown): void {
+  if (typeof root === 'string') {
+    // 2026-12-09: an empty root is no folder. The shim clears its
+    // workspace folders, so the shared host answers a send or an attach
+    // with the missing-folder notice instead of acting on a closed
+    // solution's folder.
+    __setRoot(root);
+  }
+}
+
 /* -------------------------------------------------------------- transport */
 
 let nextRequestId = 1;
@@ -316,14 +333,7 @@ async function handleRequest(message: {
         break;
       }
       case 'solution.changed': {
-        const root = params['root'];
-        if (typeof root === 'string') {
-          // 2026-12-09: an empty root is no folder. The shim clears its
-          // workspace folders, so the shared host answers a send or an attach
-          // with the missing-folder notice instead of acting on a closed
-          // solution's folder.
-          __setRoot(root);
-        }
+        applySolutionChanged(params['root']);
         result = { ok: true };
         break;
       }

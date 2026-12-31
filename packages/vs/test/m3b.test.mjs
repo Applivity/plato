@@ -121,7 +121,6 @@ const settings = {
   'plato.compaction.threshold': 0.8,
   // The reveal card needs a protected text file the masker cannot parse.
   'plato.secrets.protect': ['*.m3b-secret'],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 

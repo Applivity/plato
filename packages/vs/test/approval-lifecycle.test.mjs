@@ -116,7 +116,6 @@ const settings = {
   'plato.orchestration': 'solo',
   'plato.compaction.threshold': 0.95,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 

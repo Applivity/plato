@@ -103,7 +103,6 @@ const settings = {
   'plato.orchestration': 'solo',
   'plato.compaction.threshold': 0.8,
   'plato.secrets.protect': [],
-  'plato.secrets.allow': [],
   'plato.search.respectGitignore': false,
 };
 const settingsPath = join(STATE, 'settings.json');
