@@ -15,6 +15,9 @@ import {
   teamParagraph,
 } from '../src/runtime/workerRole.js';
 import { shellDescription, shellInvocation } from '../src/tools/shellPlatform.js';
+import { ObserverAgent } from '../src/runtime/observer.js';
+import type { DigestEntry } from '../src/runtime/observer.js';
+import type { ChatProvider } from '../src/providers/types.js';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -689,9 +692,16 @@ describe('the worker prompt describes the team', () => {
     const one = r.system.replace(/\s+/g, ' ');
     expect(one).toContain('1 philosopher (Aristotle) is watching this run');
     expect(one).toContain('same Plato process');
-    expect(one).toContain('digest of your tool calls');
+    // D49jr: the paragraph names what the watcher really sees in its digest.
+    expect(one).toContain('sees a digest: your recent tool calls');
+    expect(one).toContain(
+      'a shortened view of the conversation, recent shell commands and the latest output, the working-tree diff, and your recent replies',
+    );
     expect(one).toContain('[observer guidance]');
     expect(one).toContain('Watchers never approve, edit, or run anything');
+    // D49jr: the old false claim is gone.
+    expect(one).not.toContain('not tool output or the rest of the conversation');
+    expect(one).not.toContain('digest of your tool calls');
   });
 
   it('names every watcher, and stays grammatical with more than one', async () => {
@@ -1164,5 +1174,105 @@ describe('the fixed rules and host facts stand above user files (D49jq)', () => 
     expect(r.system).toContain('Team: 1 philosopher (Aristotle) is watching this run.');
     // The clause comes before the user's file in the assembled prompt.
     expect(r.system.indexOf(clause)).toBeLessThan(r.system.indexOf('My own rules.'));
+  });
+});
+
+/**
+ * D49jr (2026-12-31): the team paragraph is checked against a REAL observer
+ * digest, not against the source. Each category the paragraph names must be
+ * in the digest ObserverAgent.digest() actually builds, and the old false
+ * claim (a watcher does not see tool output or the rest of the conversation)
+ * must be gone.
+ */
+describe('the team paragraph matches the real observer digest (D49jr)', () => {
+  const provider = (): ChatProvider => ({
+    id: 'anthropic',
+    async completeTurn(): Promise<{ content: { type: 'text'; text: string }[]; usage: { inputTokens: number; outputTokens: number } }> {
+      return {
+        content: [{ type: 'text', text: '{"action":"noop"}' }],
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    },
+  });
+
+  function realDigest(): string {
+    const o = new ObserverAgent(provider(), {
+      model: 'anthropic:claude-3-5-haiku-latest',
+      guidance: true,
+      pause: true,
+      cancel: true,
+      maxInterventions: 5,
+      recap: 'EARLIER-RECAP-MARKER: the user asked for a fix.',
+    });
+    const entries: DigestEntry[] = [
+      { kind: 'tool', text: 'shell npm test requested' },
+      { kind: 'tool', text: 'shell npm test done' },
+    ];
+    const evidence = {
+      changes: [],
+      recentCommands: [{ command: 'npm test' }],
+      output: 'OUTPUT-MARKER: 3 passed',
+      diff: 'diff --git a/a.ts b/a.ts\n-DIFF-MARKER\n+DIFF-MARKER-2',
+    };
+    return o.digest('fix the bug', entries, evidence, 'REPLY-MARKER: I am looking.', 'FINAL-MARKER');
+  }
+
+  it('every category the paragraph names is present in the real digest', () => {
+    const paragraph = teamParagraph({ mode: 'duo', watchers: ['Aristotle'] });
+    const digest = realDigest();
+    const categories: Array<{ name: string; para: RegExp; digest: RegExp }> = [
+      { name: 'recent tool calls', para: /recent tool calls/, digest: /\[tool\] shell npm test done/ },
+      {
+        name: 'shortened view of the conversation',
+        para: /shortened view of the conversation/,
+        digest: /EARLIER CONVERSATION: EARLIER-RECAP-MARKER/,
+      },
+      {
+        name: 'recent shell commands',
+        para: /recent shell commands/,
+        digest: /RECENT SHELL COMMANDS[\s\S]*npm test/,
+      },
+      {
+        name: 'latest output',
+        para: /latest output/,
+        digest: /LAST COMMAND OUTPUT[\s\S]*OUTPUT-MARKER/,
+      },
+      {
+        name: 'working-tree diff',
+        para: /working-tree diff/,
+        digest: /WORKING TREE DIFF[\s\S]*DIFF-MARKER/,
+      },
+      {
+        name: 'recent replies',
+        para: /your recent replies/,
+        digest: /CODER RECENT REPLY[\s\S]*REPLY-MARKER/,
+      },
+    ];
+    for (const c of categories) {
+      // The paragraph names the category...
+      expect(paragraph, `paragraph names ${c.name}`).toMatch(c.para);
+      // ...and the real digest carries it, so the claim is true.
+      expect(digest, `real digest carries ${c.name}`).toMatch(c.digest);
+    }
+  });
+
+  it('no longer claims the watcher cannot see tool output or the conversation', () => {
+    const paragraph = teamParagraph({ mode: 'duo', watchers: ['Aristotle'] });
+    expect(paragraph).not.toContain('not tool output');
+    expect(paragraph).not.toContain('rest of the conversation');
+    expect(paragraph).not.toContain('digest of your tool calls');
+    // The real digest does carry output and a conversation recap, so such a
+    // claim would be false.
+    expect(realDigest()).toContain('OUTPUT-MARKER');
+    expect(realDigest()).toContain('EARLIER CONVERSATION');
+  });
+
+  it('keeps the solo and no-watcher-started sentences as they were', () => {
+    expect(teamParagraph({ mode: 'solo', watchers: [] })).toBe(
+      'No philosopher is watching this run; you are working alone.',
+    );
+    expect(teamParagraph({ mode: 'duo', watchers: [] })).toBe(
+      'No philosopher could start for this run; you are working alone.',
+    );
   });
 });

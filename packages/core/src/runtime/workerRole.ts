@@ -196,16 +196,21 @@ export function teamParagraph(team: TeamContext | undefined): string {
   }
   const count = team.watchers.length;
   const names = team.watchers.join(', ');
+  // D49jr: the old paragraph said a watcher does NOT see tool output or the
+  // rest of the conversation. That was false: the observer digest carries
+  // the latest command output, recent shell commands, a working-tree diff
+  // excerpt and a shortened conversation recap. The paragraph now names what
+  // the digest really shows (pinned against a real digest in the tests).
   return (
     `Team: ${count} philosopher${count === 1 ? '' : 's'} (${names}) ` +
     `${count === 1 ? 'is' : 'are'} watching this run. A watcher runs in the ` +
-    'same Plato process on the same run, and sees a digest of your tool calls ' +
-    '(the tool, its target, and whether it succeeded) and the latest part of ' +
-    'your reply — not tool output or the rest of the conversation. At a safe ' +
-    'point a watcher may send you a short instruction (it arrives as ' +
-    '"[observer guidance] …"), pause the run, or cancel it. Watchers never ' +
-    'approve, edit, or run anything; the work and the approvals are yours. ' +
-    'If the user asks how the team works, say this.'
+    'same Plato process on the same run, and sees a digest: your recent tool ' +
+    'calls, a shortened view of the conversation, recent shell commands and ' +
+    'the latest output, the working-tree diff, and your recent replies. It ' +
+    'may send a short instruction (it arrives as "[observer guidance] …"), ' +
+    'pause, or cancel. Watchers never approve, edit, or run anything; the ' +
+    'work and the approvals are yours. If the user asks how the team works, ' +
+    'say this.'
   );
 }
 
