@@ -14285,3 +14285,83 @@ essence to the fixed prompt.
   made no tool call…", no answer row) still pass. Screenshots and logs:
   `plato-artifacts/vs-ui-20261231-restore/`. The Demo workspace files and the
   box settings were restored after the check.
+
+**D49jw / D49kc — Visual Studio: restored windows recover, the solution-change prompt, Thoughts, the completion nudge and the allow-list removal (not yet released; Visual Studio; Capability; 2026-12-31).**
+
+Founder report: after reopening a solution in Visual Studio 2026, two restored
+Plato tool windows ("Plato 1" and "Plato 5") came up completely blank. The box
+logs (`host-20261231-0517*`, `host-20261231-0518*`) show restored panes logging
+"restored pane has no saved conversation; waiting for an explicit open" with
+coreReady=False: Visual Studio restored the frames before the solution root was
+readable, so `RestoreWindowSlot` took the no-root branch, issued a provisional
+state id, never started a sidecar, and nothing retried when the solution opened.
+D49hn's rule "a restored frame whose state has no chat waits for an explicit
+open" also left such a pane blank.
+
+- **Shell fix (D49jw).** `PlatoPackage` listens for `Solutions.RootChanged`
+  (and runs the same recovery once at the end of `InitializeAsync` in case the
+  frame was created before `Solutions` existed). A restored frame not bound to
+  the arriving root adopts the state id and number its root mapping saved
+  (`WindowSlot` settable, caption refreshed, `SidecarHost.AdoptStateId` before
+  start) and opens its chat: the saved conversation when mapped, a live page
+  otherwise. A restored pane with a known root always opens now (the blank
+  waiting rule is gone; `skipAutoOpen` is true only while the root is unknown).
+  Log line for the pending state: "restored pane is waiting for its solution
+  root". `test/restored-window-vs.test.mjs` pins the C# wiring.
+- **Solution-change prompt (D49jw).** `packages/vs/host/main.ts` exports
+  `applySolutionChanged`, the handler the shell's `solution.changed` request
+  calls. `test/workspace-change.test.mjs` reads the logged systemText of three
+  runs across two root changes: root A's PLATO.md, root B's PLATO.md (A gone,
+  bundled default absent), root C with no PLATO.md (bundled default back); the
+  Environment paragraph is core's `environmentParagraph` for each root.
+  Mutation: skipping `__setRoot` in `applySolutionChanged` made the test fail
+  ("the Environment paragraph names the NEW workspace root B" showed root A).
+- **Thoughts and completion nudge (D49kc).** VS Code's D49jv (Thoughts label,
+  tinted card with 2px accent rule, italic 11.5px header, three-dot glyph, live
+  block open until the next element) and D49jz/D49ka (completion-check nudge)
+  arrive through the rebuilt bundle. `test/bytecode-cache.test.mjs`'s final
+  line no longer claims tests pass without a run (it tripped B4 and became a
+  provisional, reviewed-never answer); it now says what was done.
+- **Allow-list removal (D49jw pass, after Core D49jx / VS Code D49jy).**
+  `host/defaults.ts` regenerated without `plato.secrets.allow` (12 keys); the
+  setting dropped from every VS test fixture; `m4a` reveal-card copy follows
+  core (session-only, no allow sentence); `test/picker-vs.test.mjs` removed
+  with the removed picker; package.json test list updated.
+- **Files.** `packages/vs/src/Plato.Vs/PlatoPackage.cs`, `WindowSlot.cs`,
+  `PlatoToolWindow.cs`, `PlatoWebViewControl.xaml.cs`,
+  `Bridge/SidecarHost.cs`; `packages/vs/host/main.ts`,
+  `packages/vs/host/defaults.ts`, `packages/vs/package.json`;
+  `packages/vs/test/` (workspace-change, restored-window-vs new; bytecode-cache,
+  m4a and fixture edits; picker-vs removed).
+- **Commits.** 93f46eb, f8bf649, 4ef7eb2 (D49jw); bc9bb3e (D49kc); plus the
+  DECISIONS commit. Build and real-window records:
+  `plato-artifacts/vs-ui-20261231-d49kc/`.
+- **Verification.** macOS and Windows 10.0.10.10 suites: spike + 37/37 files,
+  exit 0 / ALL_OK; bundle rebuilt on both to the same sha256
+  `aa1ed59c5ac56a26f725d8f1e3db9fc567de9c4b4970dbe64f821fd9626f99a1`
+  (2,202,119 B). VSIX (no bump): `Plato.Vs.0.5.53-restored-windows.vsix`,
+  34,180,410 B, sha256
+  `f183e7032b44dc9965953f484dcd4bb80a5ce3104be7825dae89239a99556c69`
+  (`Plato.Vs.dll` `2bbbaf66…`, sidecar `aa1ed59c…`). Real window (Visual Studio
+  2026 on the Windows 11 box, stub model, no paid calls): after a normal reopen
+  the restored pane with no saved conversation started its sidecar by itself and
+  showed the live welcome page (`host-20261231-061903-f67189b5.log`; before the
+  fix the founder logs show the waiting line and a white pane); after giving the
+  pane a conversation and reopening again, the restored pane showed that
+  conversation ("Say hello after reopen."). Thoughts: while the second reply was
+  delayed the block was open and live ("Thoughts · 8 lines", italic 11.5px
+  header, 2px accent rule, tinted card, one three-dot glyph, no chevron), then
+  settled collapsed ("Thoughts · 16 lines") with the dead-answer stop line.
+  Completion: a standing "All tests pass." with no tool call got the worker the
+  `[plato] Completion check on your last answer: …` user turn (stub log; it
+  continued to a second answer), and the notice "Completion check: The final
+  answer says tests pass, but no test command ran in this run. Run the tests, or
+  correct the claim." appeared once; a follow-up whose second answer said the
+  claim was unverified got the same nudge and posted no notice. Not witnessed
+  live: the late-root recovery itself could not be forced (the root was readable
+  at restore in our runs; it is pinned by `restored-window-vs.test.mjs` and the
+  founder's before-fix logs), and a multi-window session did not persist every
+  top-level Plato window across restart (VS restored one frame), so the saved-
+  chat and no-conversation restore cases were each shown by their own reopen;
+  window PrintWindow capture was partial while the desktop was in use, so the
+  page screenshots and host logs are the evidence.
