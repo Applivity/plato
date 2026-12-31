@@ -15326,3 +15326,56 @@ switch functions) stays in the code; only its UI and its setting go away.
 - **Commits.** 37d01f5.
 - **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
+
+**D49kj / D49kq — Visual Studio: quiet notices, the Thought(s) header and time, Full results as the only memory mode (not yet released; Visual Studio; Capability; 2026-12-31).**
+
+The Visual Studio sidecar bundle carries the shared changes of D49ke/D49kd
+(quiet notices: the protected-files line and the diagnostics "not checked in
+…" / "none new in …" lines stay in the run record with `quiet: true` and are
+not posted to the chat; "N new errors in …" stays visible), D49ki/D49jv
+(Thoughts: header "Thought · N.Ns" / "Thoughts · N.Ns" from the summed turn
+time, no tint, no italics, no line count, three-dot glyph), D49km and
+D49kn/D49ko (Full results is the only memory mode; the Plato Memory popover
+and Settings UI and the `plato.memory.mode` setting are gone).
+
+- **Tests.** D49kg (9ced2a7): `m4b.test.mjs` and
+  `outside-settings-vs.test.mjs` updated for the quiet notices (absent from
+  the posts, present in the run transcript / record with `quiet: true`; the
+  visible "N new errors" line and the protected notice on first run and after
+  a new chat checked in the record). D49kq (bdf7382): `host/defaults.ts`
+  regenerated to 11 keys without `plato.memory.mode`; `memory-mode.test.mjs`
+  rewritten for the VS bundle (no memory setting or UI in defaults/bundle;
+  fresh chat memory payload and settings defaultMode say full; removed
+  `set-memory-mode` / `set-memory-default` ignored; a chat stored as short
+  loads as full with its key untouched; workspaceState delete/large-write
+  kept). D49kj changed no repository file.
+- **Files.** `packages/vs/host/defaults.ts`, `packages/vs/test/memory-mode.test.mjs`
+  (D49kq); `packages/vs/test/m4b.test.mjs`,
+  `packages/vs/test/outside-settings-vs.test.mjs` (D49kg).
+- **Verification.** macOS and Windows 10.0.10.10, every round: spike + 37/37
+  files, exit 0 / `ALL_OK`. Bundles identical on both machines: D49kg
+  `537e70ad…` (2,202,406 B), D49kj `eea31c59…` (2,203,262 B), D49kq
+  `4a5ebce9…` (2,195,352 B). One final VSIX (no bump):
+  `Plato.Vs.0.5.53-thoughts-full-results.vsix`, 34,179,054 B, sha256
+  `0f0a5c70f57c930b5ea787639f4b20f9058f7e8ba74a544a3681bddc5bcfbabd`
+  (`Plato.Vs.dll` `2bbbaf66…`, sidecar `4a5ebce9…`), installed at
+  `…\18.0_a5c2be9c\Extensions\500jvw2x.u5g`. Real window (Visual Studio 2026,
+  stub, no paid calls, the shim's `.broken.ts` diagnostics hook): a run that
+  wrote `probe.broken.ts` and `probe-plain.txt` showed "Thought · 17ms" and
+  "Thought · 20ms" (normal 11.5px, no tint, 2px accent rule, glyph, no line
+  count); the chat showed no protected-files line and no "not checked" line,
+  while the run record held both with `quiet: true`; "diagnostics: 1 new
+  error in probe.broken.ts …" was visible (record `quiet: false`); the
+  completion nudge reached the worker and the completion-check notice
+  appeared; Settings had no Plato Memory section and the page had no memory
+  controls; the window state held 8 raw history entries for the chat plus a
+  stale `memoryMode: "short"` left by the earlier build that was not read.
+  Limitations: `none new in …` cannot be produced through the VS shim (no
+  language server; shared host test covers it); the memory setting not being
+  written is pinned by the Node test; PrintWindow capture is partial while
+  the desktop is in use. Records and screenshots:
+  `plato-artifacts/vs-ui-20261231-d49kg/`. Visual Studio was then reopened on
+  the founder's `C:\Users\Applivity\Desktop\CviConnector\CviConnector\CviConnector.sln`
+  with his real model (`deepseek:deepseek-flash`), showing the restored
+  conversation; title `CviConnector - ConnectorService.cs - Microsoft Visual
+  Studio`.
