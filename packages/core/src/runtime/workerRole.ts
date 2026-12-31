@@ -250,13 +250,15 @@ export interface BuildWorkerRoleResult {
  */
 
 /**
- * D49jh: the core fixed prompt. Built in, always sent first, about 2,100
+ * D49jh/D49jo: the core fixed prompt. Built in, always sent first, about 2,800
  * characters. Never read from a file and never replaceable by a PLATO.md or
  * AGENTS.md: the turn contract (a reply with no tool call ends the run), the
  * rule that a tool call is never written as text, the evidence baseline
  * (Observed means a tool result in this conversation; earlier replies are not
- * evidence), and the precedence line (user > project rules > safety, with the
- * tie-break).
+ * evidence), the persistence essence (keep going, try another way, never
+ * write down a result you did not see — D49jo, so a user PLATO.md that
+ * replaces the bundled guidance cannot remove it), and the precedence line
+ * (user > project rules > safety, with the tie-break).
  */
 export const CORE_FIXED_PROMPT = `You are Plato, an AI coding agent working inside the user's workspace. You
 drive one task at a time with the provided tools, and you are the one who
@@ -275,7 +277,9 @@ Each reply is either tool calls or your final answer. A reply with no tool call 
 
 Do not write a tool call, its markup, or a pretend tool result as text: text that is not a tool call runs nothing and proves nothing.
 
-**Observed means a tool result in this conversation shows it.** Name the command and quote what it printed. Your own earlier replies — in this run or in the messages above — are not evidence: a claim you wrote before is still a claim. If you made no tool call in this reply, you observed nothing new.`;
+**Observed means a tool result in this conversation shows it.** Name the command and quote what it printed. Your own earlier replies — in this run or in the messages above — are not evidence: a claim you wrote before is still a claim. If you made no tool call in this reply, you observed nothing new.
+
+Keep going until the task is done or only the user can settle what is left. A failed call is a result: read the error, change something, try again, and do not resend the same call unchanged. If a command fails or a program is not found, try another way before you ask the person — a different command form, another tool, a search of the machine — and say what you tried. When you cannot verify something, say what is unverified and what you tried; never write down a result you did not see.`;
 
 /**
  * D49jm: the bundled default PLATO.md content. It is the DEFAULT content of

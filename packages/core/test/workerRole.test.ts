@@ -927,10 +927,11 @@ describe('the core fixed prompt carries the rules that must always hold (D49jh)'
   const core = CORE_FIXED_PROMPT.replace(/\s+/g, ' ');
 
   it('is short and always sent first', async () => {
-    expect(CORE_FIXED_PROMPT.length).toBeGreaterThan(1500);
-    // D49jj/D49jm: the precedence line says layer 1 decides how the work is
-    // done and user files decide conventions; still about 2.3k chars.
-    expect(CORE_FIXED_PROMPT.length).toBeLessThanOrEqual(2400);
+    expect(CORE_FIXED_PROMPT.length).toBeGreaterThan(2000);
+    // D49jh/D49jj/D49jm/D49jo: the fixed core carries the rules no user file
+    // may remove, including the Getting unstuck essence (~490 chars added):
+    // 2,814 chars, about 704 estimated tokens.
+    expect(CORE_FIXED_PROMPT.length).toBeLessThanOrEqual(2900);
     const r = await buildWorkerRole({ root: dir });
     expect(r.system.startsWith(CORE_FIXED_PROMPT)).toBe(true);
   });
@@ -962,6 +963,21 @@ describe('the core fixed prompt carries the rules that must always hold (D49jh)'
       'Your own earlier replies — in this run or in the messages above — are not evidence: a claim you wrote before is still a claim.',
     );
     expect(core).toContain('If you made no tool call in this reply, you observed nothing new.');
+  });
+
+  it('carries the essence of Getting unstuck after the evidence baseline (D49jo)', () => {
+    expect(core).toContain(
+      'Keep going until the task is done or only the user can settle what is left. A failed call is a result: read the error, change something, try again, and do not resend the same call unchanged.',
+    );
+    expect(core).toContain(
+      'If a command fails or a program is not found, try another way before you ask the person — a different command form, another tool, a search of the machine — and say what you tried.',
+    );
+    expect(core).toContain(
+      'When you cannot verify something, say what is unverified and what you tried; never write down a result you did not see.',
+    );
+    expect(core.indexOf('Keep going until')).toBeGreaterThan(
+      core.indexOf('Observed means a tool result'),
+    );
   });
 
   it('the replaceable bundled body does not repeat those rules', () => {

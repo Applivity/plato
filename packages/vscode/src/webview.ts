@@ -4745,11 +4745,14 @@ export function chatHtml(
     const w = d.workers || { noRoot: true, plato: 'default', agentsFile: null };
     const wh = el('h3', 'shead3 workers-head', 'Plato — project files');
     // D47f: the explainer moved behind a "?" so the block leads with state.
+    // D49jn: the additive truth — the built-in rules always apply; a project
+    // PLATO.md replaces the bundled guidance (creating one starts it as a copy
+    // of that guidance); the agents files still join.
     wh.appendChild(iHelp(
-      'A project PLATO.md overrides the global default; with neither, Plato ' +
-      'uses the bundled default. Creating one writes that default so the file ' +
-      'starts where the shipped role leaves off. Your AGENTS.md / CLAUDE.md ' +
-      'stays yours.'));
+      'The built-in rules always apply. A project PLATO.md replaces the ' +
+      'bundled guidance; without one, Plato uses the bundled default. ' +
+      'Creating a PLATO.md starts it as a copy of the bundled default. ' +
+      'Your AGENTS.md / CLAUDE.md still join.'));
     oblock.appendChild(wh);
     const wBlock = el('div', 'workers');
     if (w.noRoot) {
