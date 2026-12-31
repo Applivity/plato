@@ -5,11 +5,14 @@
  * Real DOM cases:
  *   - a restore carries the retained breakdown; the popover shows retained,
  *     base prompt, tool definitions, receipts + excerpts, summary (hidden when
- *     zero), user, assistant, max and last request, the new next-message note
- *     and the last-run peak line;
+ *     zero), user, assistant, max and last request. D49km: the estimate note
+ *     is gone, and the second note is live-only — while a run is in progress
+ *     it says "This run is using N% of the window · Plato compacts at 80%",
+ *     and it is hidden when idle;
  *   - a context event that omits lastInputTokens keeps the last request;
- *     a running context says "This run reached ...", an idle one "Last run
- *     reached ...", and an explicit null clears it;
+ *     an explicit null clears it;
+ *   - D49km: the 36px ring's percentage is readable and never overflows the
+ *     inner circle — "4%", "44%", "100%" (.long), "?" and "--" measured;
  *   - context-compacted's live afterTokens NEVER drives the ring;
  *   - a model change re-sizes the ring from the new window; an unknown window
  *     goes back to "?" while the retained total stays a number;
@@ -28,8 +31,25 @@ const ring = (p) => p.evaluate(() => {
   const txt = (id) => document.getElementById(id).textContent;
   const note = document.getElementById('ctxb-next-note');
   const summaryRow = document.getElementById('ctxb-summary-row');
+  const label = r.querySelector('.label');
+  const track = r.querySelector('.track');
+  const box = label.getBBox();
+  const stroke = parseFloat(getComputedStyle(track).strokeWidth);
+  const radius = Number(track.getAttribute('r'));
+  const cx = Number(label.getAttribute('x'));
+  const cy = Number(label.getAttribute('y'));
+  const dx = Math.max(Math.abs(box.x - cx), Math.abs(box.x + box.width - cx));
+  const dy = Math.max(Math.abs(box.y - cy), Math.abs(box.y + box.height - cy));
+  const rr = r.getBoundingClientRect();
   return {
-    label: r.querySelector('.label').textContent,
+    label: label.textContent,
+    labelLong: label.classList.contains('long'),
+    labelFont: parseFloat(getComputedStyle(label).fontSize),
+    labelBox: { w: Math.round(box.width * 10) / 10, h: Math.round(box.height * 10) / 10 },
+    innerRadius: Math.round((radius - stroke / 2) * 100) / 100,
+    // distance from the ring centre to the farthest corner of the label box
+    corner: Math.round(Math.sqrt(dx * dx + dy * dy) * 100) / 100,
+    ringSize: { w: Math.round(rr.width), h: Math.round(rr.height) },
     unknown: r.classList.contains('unknown'),
     warn: r.classList.contains('warn'),
     crit: r.classList.contains('crit'),
@@ -42,7 +62,7 @@ const ring = (p) => p.evaluate(() => {
     assistant: txt('ctxb-assistant'),
     max: txt('ctxb-max'),
     last: txt('ctxb-last'),
-    note: txt('ctxb-note'),
+    hasEstimateNote: document.getElementById('ctxb-note') !== null,
     nextNote: note.textContent,
     nextNoteHidden: note.hidden,
     summaryHidden: summaryRow.hidden,
@@ -111,19 +131,14 @@ const ITEMS = [
   );
   check('the summary row is visible when a summary exists', r.summaryHidden === false, r);
   check(
-    'the note says the ring is what the next message carries and bulk output is re-read',
-    r.note ===
-      'estimate, ~4 chars/token · the ring is what the next message carries; bulk tool output is re-read when needed',
-    r.note,
+    'D49km: the cryptic estimate note is removed outright',
+    r.hasEstimateNote === false
+      && !(await p.evaluate(() => document.body.innerText)).includes('estimate, ~4 chars/token'),
+    r.hasEstimateNote,
   );
   check(
-    'the old drop-after-a-turn note is gone',
-    !r.note.includes('Earlier tool output is summarised'),
-    r.note,
-  );
-  check(
-    'an idle conversation says how far the last run reached',
-    r.nextNote === 'Last run reached 45% · compacts at 80%' && !r.nextNoteHidden,
+    'an idle conversation hides the live-only note (even with a last-run peak)',
+    r.nextNoteHidden === true && r.nextNote === '',
     r,
   );
   checkPageClean(p, 'restore snapshot');
@@ -155,8 +170,8 @@ const ITEMS = [
     r,
   );
   check(
-    'while running the note says this run reached a percentage',
-    r.nextNote === 'This run reached 30% · compacts at 80%' && !r.nextNoteHidden,
+    'while running the note says how much of the window this run is using',
+    r.nextNote === 'This run is using 30% of the window · Plato compacts at 80%' && !r.nextNoteHidden,
     r,
   );
   check('a zero summary hides the summary row', r.summaryHidden === true, r);
@@ -196,7 +211,7 @@ const ITEMS = [
   );
   check(
     'the running peak line updates separately',
-    r.nextNote === 'This run reached 35% · compacts at 80%',
+    r.nextNote === 'This run is using 35% of the window · Plato compacts at 80%',
     r,
   );
 
@@ -242,20 +257,28 @@ const ITEMS = [
   await p.waitForTimeout(120);
   let r = await ring(p);
   check('the restored model keeps the 25% ring', r.label === '25%', r);
-  check('the last-run peak uses its window', r.nextNote === 'Last run reached 50% · compacts at 80%', r);
+  check('idle: the live-only note stays hidden', r.nextNoteHidden === true, r);
+
+  // A live run fills the window: the note appears and re-sizes with the model.
+  await post(p, { type: 'context', ...snap({ peak: 100000, running: true }) });
+  await p.waitForTimeout(100);
+  r = await ring(p);
+  check('running: the live line uses the model window',
+    r.nextNote === 'This run is using 50% of the window · Plato compacts at 80%' && !r.nextNoteHidden,
+    r);
 
   await post(p, models(ITEMS, 'm2'));
   await p.waitForTimeout(120);
   r = await ring(p);
   check(
     'switching to a 100k model re-sizes the ring to 50%',
-    r.label === '50%' && r.max === '100.0k',
+    r.label === '50%' && r.max === '100.0k' && r.labelLong === false,
     r,
   );
   check(
-    'the peak line re-sizes too',
-    r.nextNote === 'Last run reached 100% · compacts at 80%',
-    r,
+    'the live line re-sizes too',
+    r.nextNote === 'This run is using 100% of the window · Plato compacts at 80%',
+    r.nextNote,
   );
 
   await post(p, models(ITEMS, 'm3'));
@@ -263,11 +286,11 @@ const ITEMS = [
   r = await ring(p);
   check(
     'switching to a model with no advertised window shows unknown',
-    r.unknown === true && r.label === '?' && r.max === '--',
+    r.unknown === true && r.label === '?' && r.max === '--' && r.labelLong === false,
     r,
   );
   check(
-    'retained total stays a number while the window is unknown',
+    'retained total stays a number while the window is unknown, and the live line hides',
     r.total === '50.0k' && r.nextNoteHidden === true,
     r,
   );
@@ -416,8 +439,8 @@ const ITEMS = [
   );
   check('and keeps the last-request figure', r.last === '48.0k', r);
   check(
-    'the post-fold idle peak line says last run',
-    r.nextNote === 'Last run reached 30% · compacts at 80%',
+    'idle after a fold: the live-only note stays hidden',
+    r.nextNoteHidden === true && r.nextNote === '',
     r,
   );
   checkPageClean(p, 'tool excerpt and fold restore');
@@ -454,6 +477,67 @@ const ITEMS = [
     bodyText.slice(0, 400),
   );
   checkPageClean(p, 'trim retained loss');
+  await p.close();
+}
+
+/* 7. D49km: the ring percentage is readable and never overflows the inner circle */
+{
+  // The initial markup state shows "--" before any context arrives.
+  {
+    const p = await page(900, S({ open: false }));
+    await p.waitForTimeout(80);
+    const r = await ring(p);
+    check('the ring is the enlarged 36px box', r.ringSize.w === 36 && r.ringSize.h === 36, r.ringSize);
+    check('"--" fits inside the inner circle',
+      r.label === '--' && !r.labelLong && r.corner <= r.innerRadius,
+      { label: r.label, corner: r.corner, inner: r.innerRadius });
+    checkPageClean(p, 'ring initial');
+    await p.close();
+  }
+  const p = await page(900, S({ open: false }));
+  const cases = [];
+  // 4% — a one-digit value at the normal size.
+  await post(p, { type: 'context', ...snap({ total: 8000, maxContext: 200000, running: false }) });
+  await p.waitForTimeout(80);
+  cases.push({ want: '4%', ...(await ring(p)) });
+  // 44% — two digits at the normal size.
+  await post(p, { type: 'context', ...snap({ total: 88000, maxContext: 200000, running: false }) });
+  await p.waitForTimeout(80);
+  cases.push({ want: '44%', ...(await ring(p)) });
+  // 100% — four characters, the .long size.
+  await post(p, { type: 'context', ...snap({ total: 200000, maxContext: 200000, running: false }) });
+  await p.waitForTimeout(80);
+  cases.push({ want: '100%', ...(await ring(p)) });
+  // ? — the unknown state.
+  await post(p, { type: 'context', clear: true });
+  await p.waitForTimeout(80);
+  cases.push({ want: '?', ...(await ring(p)) });
+
+  const four = cases.find((c) => c.want === '4%');
+  const two = cases.find((c) => c.want === '44%');
+  const three = cases.find((c) => c.want === '100%');
+  const q = cases.find((c) => c.want === '?');
+  check('the ring is 36px and one- and two-digit percentages are set at 11px',
+    four.ringSize.w === 36 && four.label === '4%' && two.label === '44%'
+      && four.labelFont === 11 && two.labelFont === 11 && !four.labelLong && !two.labelLong,
+    { four: { label: four.label, font: four.labelFont }, two: { label: two.label, font: two.labelFont } });
+  check('"100%" takes the .long size (9px) so four characters fit',
+    three.label === '100%' && three.labelLong === true && three.labelFont === 9,
+    { label: three.label, long: three.labelLong, font: three.labelFont });
+  check('"?" is the unknown label at the normal size',
+    q.label === '?' && q.unknown === true && !q.labelLong, q);
+  for (const c of cases) {
+    check(`"${c.want}" fits inside the inner circle (${c.innerRadius}px radius)`,
+      c.corner <= c.innerRadius,
+      { label: c.want, corner: c.corner, innerRadius: c.innerRadius,
+        box: c.labelBox, font: c.labelFont });
+    check(`"${c.want}" label box is narrower than the inner diameter`,
+      c.labelBox.w <= 2 * c.innerRadius,
+      { label: c.want, w: c.labelBox.w, innerDiameter: 2 * c.innerRadius });
+  }
+  console.log('  ring label measurements (inner radius ' + four.innerRadius + 'px): '
+    + cases.map((c) => `${c.want} → ${c.labelBox.w}×${c.labelBox.h}px corner ${c.corner}/${c.innerRadius} @${c.labelFont}px`).join('; '));
+  checkPageClean(p, 'ring label fit');
   await p.close();
 }
 

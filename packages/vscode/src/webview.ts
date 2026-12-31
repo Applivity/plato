@@ -259,7 +259,7 @@ export function chatHtml(
   .textarea-wrap { position:relative; }
   #q { width:100%; flex:1; resize:none; min-height:56px;
        max-height:min(275px, calc(100vh - 200px));
-       padding:9px 42px 9px 11px; font-family:var(--vscode-font-family);
+       padding:9px 54px 9px 11px; font-family:var(--vscode-font-family);
        font-size:13px; line-height:1.5; border-radius:6px;
        border:1px solid var(--pl-border); outline:none;
        background:var(--vscode-input-background);
@@ -1580,30 +1580,35 @@ export function chatHtml(
                     background:var(--vscode-input-background);
                     color:var(--vscode-input-foreground); outline:none; }
   #chatTitleInput[hidden] { display:none; }
-  /* D39e: ring sits as a 24px overlay in the top-left corner of the
-     textarea. The tooltip opens UPWARD into the chat-log area, so
-     the user can read it without it covering typed text. */
-  .ring-wrap { position:absolute; top:9px; right:14px;
-               width:24px; height:24px; pointer-events:auto;
+  /* D39e: ring sits as an overlay in the top-right corner of the textarea;
+     the tooltip opens UPWARD into the chat-log area, so the user can read it
+     without it covering typed text. D49km: the ring is 36px (was 24px) so
+     the percentage inside is readable — viewBox 0 0 36 36, r=14.5, stroke
+     3.6 keeps the circle's look at the larger size, and the label is 11px
+     (9px for four-character labels such as "100%", which would not fit at
+     11px inside the ring's inner diameter). */
+  .ring-wrap { position:absolute; top:9px; right:13px;
+               width:36px; height:36px; pointer-events:auto;
                z-index:2; }
-  #contextRing { width:24px; height:24px; display:block; cursor:help; }
-  #contextRing .track { fill:none; stroke:var(--pl-border); stroke-width:3; }
+  #contextRing { width:36px; height:36px; display:block; cursor:help; }
+  #contextRing .track { fill:none; stroke:var(--pl-border); stroke-width:3.6; }
   #contextRing .fill { fill:none; stroke:var(--vscode-focusBorder, #4a9eff);
-                       stroke-width:3; stroke-linecap:round;
+                       stroke-width:3.6; stroke-linecap:round;
                        transform:rotate(-90deg); transform-origin:50% 50%;
                        transition:stroke-dashoffset .25s ease,
                                   stroke .2s ease; }
   #contextRing.warn .fill { stroke:var(--vscode-editorWarning-foreground, #cca700); }
   #contextRing.crit .fill { stroke:var(--vscode-testing-iconFailed, #f14c4c); }
   #contextRing.unknown .fill { stroke:var(--pl-muted); opacity:.4; }
-  #contextRing .label { font-size:8.5px; fill:var(--pl-muted);
+  #contextRing .label { font-size:11px; fill:var(--pl-muted);
                         font-family:var(--vscode-font-family);
                         text-anchor:middle; dominant-baseline:central; }
+  #contextRing .label.long { font-size:9px; }
   /* D39e: opens UPWARD and is RIGHT-anchored because the ring lives
      in the textarea's top-right corner (same as D37's overlay).
      Centering would push half the 240px panel off the right edge. */
   #contextBreakdown { display:none; position:absolute;
-                      right:-4px; bottom:36px;
+                      right:-4px; bottom:48px;
                       min-width:240px; max-width:320px;
                       background:var(--vscode-editorWidget-background, #252526);
                       border:1px solid var(--pl-border); border-radius:6px;
@@ -1995,9 +2000,9 @@ export function chatHtml(
     #statusbar { padding:2px 12px; gap:6px; }
     footer { padding:4px 8px 4px; }
     #q { height:36px; min-height:36px; max-height:36px;
-         padding:5px 40px 5px 9px; line-height:1.4; }
+         padding:5px 54px 5px 9px; line-height:1.4; }
     .textarea-wrap.park-hint-on #q { height:52px; min-height:52px; max-height:52px; }
-    .ring-wrap { top:6px; right:13px; }
+    .ring-wrap { top:0px; right:13px; }
     .composer-bar { padding:3px 6px 2px; min-height:32px; row-gap:2px; gap:6px; }
   }
   @media (max-height: 260px) {
@@ -2087,11 +2092,11 @@ export function chatHtml(
     <div id="parkHint" class="park-hint" hidden><span aria-hidden="true">Tell Plato what to do differently — or </span><button id="parkHintUse" type="button"></button><span aria-hidden="true"> — then press Resume.</span></div>
     <span id="parkHintText" class="sr-only" hidden></span>
     <div class="ring-wrap" tabindex="0" aria-label="Context usage">
-      <svg id="contextRing" viewBox="0 0 28 28" class="unknown" tabindex="0">
-        <circle class="track" cx="14" cy="14" r="11"></circle>
-        <circle class="fill" cx="14" cy="14" r="11"
-                stroke-dasharray="69.115" stroke-dashoffset="69.115"></circle>
-        <text class="label" x="14" y="14">--</text>
+      <svg id="contextRing" viewBox="0 0 36 36" class="unknown" tabindex="0">
+        <circle class="track" cx="18" cy="18" r="14.5"></circle>
+        <circle class="fill" cx="18" cy="18" r="14.5"
+                stroke-dasharray="91.106" stroke-dashoffset="91.106"></circle>
+        <text class="label" x="18" y="18">--</text>
       </svg>
       <div id="contextBreakdown" role="tooltip">
         <h4>Context</h4>
@@ -2104,7 +2109,6 @@ export function chatHtml(
         <div class="row"><span class="lbl">assistant</span><span class="val" id="ctxb-assistant">--</span></div>
         <div class="row"><span class="lbl">max</span><span class="val" id="ctxb-max">--</span></div>
         <div class="row"><span class="lbl">last request</span><span class="val" id="ctxb-last">--</span></div>
-        <div class="note" id="ctxb-note">estimate, ~4 chars/token · the ring is what the next message carries; bulk tool output is re-read when needed</div>
         <div class="note" id="ctxb-next-note" hidden></div>
         <div class="note" id="ctxb-memory-label">Plato Memory: Short notes</div>
         <div class="note warn-note" id="ctxb-overflow" hidden></div>
@@ -2357,7 +2361,7 @@ export function chatHtml(
   vsapi.postMessage({ type: 'ready' });
 
   // D37 helpers -----------------------------------------------------------
-  const RING_CIRC = 2 * Math.PI * 11; // matches the SVG r=11
+  const RING_CIRC = 2 * Math.PI * 14.5; // matches the SVG r=14.5 (D49km)
   function fmtTok(n) {
     if (typeof n !== 'number' || !Number.isFinite(n)) return '--';
     // D49t: a million is 1M, not 1000k. Beyond 999,999 the industry reading
@@ -2375,28 +2379,36 @@ export function chatHtml(
       ring.classList.add('unknown');
       fill.setAttribute('stroke-dashoffset', String(RING_CIRC));
       lbl.textContent = '?';
+      lbl.classList.remove('long');
       return;
     }
     const clamped = Math.max(0, Math.min(1, pct));
     fill.setAttribute('stroke-dashoffset', String(RING_CIRC * (1 - clamped)));
     lbl.textContent = Math.round(clamped * 100) + '%';
+    // D49km: "100%" is wider than the ring's inner diameter at the normal
+    // size; four-character labels take the smaller .long size.
+    lbl.classList.toggle('long', lbl.textContent.length >= 4);
     if (clamped >= 0.9) ring.classList.add('crit');
     else if (clamped >= 0.7) ring.classList.add('warn');
   }
   // 2026-12-18: back to the initial unknown state — no conversation snapshot
   // (a restored chat stored before snapshots existed) or the host asked to
   // clear after a chat switch.
+  // D49km: live-only and plain. While a run is in progress the line says how
+  // much of the window this run is using and where Plato compacts; when idle
+  // it is hidden (the Compaction section below already shows the threshold).
   function renderContextNote() {
     const el = document.getElementById('ctxb-next-note');
     if (!el) return;
     if (
+      lastRunning === true &&
       typeof lastRunPeak === 'number' && lastRunPeak > 0 &&
       typeof lastMaxContext === 'number' && lastMaxContext > 0
     ) {
       const pct = Math.round((lastRunPeak / lastMaxContext) * 100);
       el.textContent =
-        (lastRunning ? 'This run reached ' : 'Last run reached ') +
-        pct + '% · compacts at ' + Math.round(lastThreshold * 100) + '%';
+        'This run is using ' + pct + '% of the window · Plato compacts at ' +
+        Math.round(lastThreshold * 100) + '%';
       el.hidden = false;
     } else {
       el.textContent = '';
