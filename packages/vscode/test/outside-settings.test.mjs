@@ -12,9 +12,12 @@
  *     an empty list and the file list says so.
  *
  * Notice — Core's protected-files notice ("Read 1 protected file: .env.") is
- * shown once per conversation: the host passes announceProtectedFiles=false
+ * emitted once per conversation: the host passes announceProtectedFiles=false
  * from the second run on, and passes true again after the chat is cleared
  * (newChat clears through discardCurrentChat, like /new and /clear).
+ * D49ke (Core D49kd): the notice is QUIET — it still rides the bus and the run
+ * record, but the host neither posts it to the chat nor stores it as a
+ * transcript row (nothing on reload).
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,7 +26,16 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT, posts, setScript, stub, startHost, waitPost } from './host-harness.mjs';
+import {
+  ROOT,
+  STATE,
+  posts,
+  readRunEvents,
+  setScript,
+  startHost,
+  stub,
+  waitPost,
+} from './host-harness.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = process.env['PLATO_WEBVIEW_OUT'] ?? join(HERE, '..', 'out', 'webview.js');
@@ -225,37 +237,71 @@ try {
   pl = await waitPost((m) => m.type === 'path-list' && m.dir === '~/plato-outside-demo/', 'path-list read off', from);
   ok(pl.entries.length === 0, 'read off offers no outside folder again');
 
-  // 11. The protected-files notice: once per conversation, again after clear.
+  // 11. The protected-files notice: once per conversation, again after clear,
+  //     and QUIET in the chat (D49ke): record only, never a chat line or row.
+  const PROTECTED_LINE = 'Read 1 protected file: .env.';
+  const storedSysTexts = () => {
+    const raw = JSON.parse(readFileSync(join(STATE, 'workspace-state.json'), 'utf8'));
+    return Object.entries(raw)
+      .filter(([k, v]) => /^plato\.chat\..+\.log$/.test(k) && Array.isArray(v))
+      .flatMap(([, v]) => v)
+      .filter((e) => e.k === 'msg' && e.cls === 'sys')
+      .map((e) => String(e.text));
+  };
   const runOnce = async (text) => {
     await setScript([{ text }]);
     const mark = posts.length;
+    const evFrom = readRunEvents().length;
     host.receive({ type: 'ask', text });
     await waitPost((m) => m.type === 'done', 'run done', mark);
     await settle();
-    return posts
-      .slice(mark)
-      .filter((m) => m.type === 'notice')
-      .map((m) => String(m.text));
+    return {
+      notices: posts
+        .slice(mark)
+        .filter((m) => m.type === 'notice')
+        .map((m) => String(m.text)),
+      recordNotices: readRunEvents()
+        .slice(evFrom)
+        .filter((e) => e.type === 'notice')
+        .map((e) => String(e.text)),
+    };
   };
-  let notices = await runOnce('first run');
+  let r = await runOnce('first run');
   ok(
-    notices.includes('Read 1 protected file: .env.'),
-    'the first run announces the protected file, naming it',
+    !r.notices.includes(PROTECTED_LINE),
+    'the protected-files notice is quiet: it is not posted to the chat',
   );
-  notices = await runOnce('second run');
   ok(
-    notices.every((t) => !/protected file/.test(t)),
-    'the second run in the same chat does not repeat the notice',
+    r.recordNotices.includes(PROTECTED_LINE),
+    'the run record still keeps the quiet notice, naming the protected file',
+  );
+  ok(
+    !storedSysTexts().includes(PROTECTED_LINE),
+    'the quiet notice is not stored as a transcript row (nothing to replay)',
+  );
+  r = await runOnce('second run');
+  ok(
+    r.notices.every((t) => !/protected file/.test(t))
+      && r.recordNotices.every((t) => !/protected file/.test(t)),
+    'the second run in the same chat emits no protected-files notice (record or chat)',
   );
   // A fresh conversation (the header new chat; /new and /clear take the same
   // path through discardCurrentChat).
   from = posts.length;
   host.receive({ type: 'newChat', fromHeader: true });
   await settle(200);
-  notices = await runOnce('third run');
+  r = await runOnce('third run');
   ok(
-    notices.includes('Read 1 protected file: .env.'),
-    'a new chat announces the protected file again',
+    r.recordNotices.includes(PROTECTED_LINE),
+    'a new chat announces the protected file on the record again',
+  );
+  ok(
+    !r.notices.includes(PROTECTED_LINE),
+    'and it is quiet in the chat again',
+  );
+  ok(
+    !storedSysTexts().includes(PROTECTED_LINE),
+    'the quiet notice never becomes a transcript row, in any chat',
   );
 
   await new Promise((r) => setTimeout(r, 400));

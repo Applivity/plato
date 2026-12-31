@@ -493,6 +493,60 @@ export async function startAttentionHost(options = {}) {
   return host;
 }
 
+/* ------------------------------------- the diagnostics shim (D49ke quiet notices) */
+
+const DIAG_SHIM = join(HERE, 'diag-shim.ts');
+export const DIAG_STATE = mkdtempSync(join(tmpdir(), 'plato-diag-state-'));
+let diagStart;
+
+async function diagHostStarter() {
+  if (diagStart === undefined) {
+    assert.ok(existsSync(DIAG_SHIM), `${DIAG_SHIM} is missing`);
+    const diagBundle = join(BUILD, 'host-diag.cjs');
+    await esbuild.build({
+      entryPoints: [HOST_ENTRY],
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'cjs',
+      outfile: diagBundle,
+      logLevel: 'silent',
+      define: { 'import.meta.url': '"file:///"' },
+      plugins: [
+        {
+          name: 'vscode-diag-shim',
+          setup(build_) {
+            build_.onResolve({ filter: /^vscode$/ }, () => ({ path: DIAG_SHIM }));
+          },
+        },
+      ],
+    });
+    diagStart = createRequire(import.meta.url)(diagBundle).start;
+  }
+  return diagStart;
+}
+
+/**
+ * D49ke: the host under a shim whose language diagnostics the test controls.
+ * Seed `globalThis.__diag = { clean: ['.clean.js'], errors: ['.bad.ts'] }`
+ * before a run; a matching file publishes when shown in the editor.
+ */
+export async function startDiagHost() {
+  const startDiag = await diagHostStarter();
+  const from = posts.length;
+  const host = startDiag({
+    root: ROOT,
+    stateDir: DIAG_STATE,
+    settings,
+    secrets: { 'plato.providers.stub.apiKey': 'test-key' },
+    transport,
+  });
+  await host.execute('plato.openChat');
+  host.receive({ type: 'ready' });
+  await waitPost((m) => m.type === 'restore', 'restore', from);
+  return host;
+}
+
 /* ------------------------------------- the tab-group shim (D49iv file links) */
 
 const TABS_SHIM = join(HERE, 'tabs-shim.ts');

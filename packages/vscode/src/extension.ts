@@ -11375,6 +11375,11 @@ class ChatHost {
           text: compactedTranscriptLine(e),
         });
       } else if (e.type === 'notice') {
+        // D49ke: a quiet notice (core D49kd — the protected-files line, and this
+        // host's "not checked" / "none new" diagnostics lines) still rides the
+        // bus and the run record, but it is NOT shown in the chat: no
+        // transcript row, nothing posted to the page, nothing replayed.
+        if (e.quiet === true) return;
         // D49bz: a run's own notice — a stopped shell, a stuck nudge, a result in
         // a .gitignore path — was PERSISTED but never posted, so it appeared only
         // after a reload. `context-compacted` above has always done both; this is
@@ -11845,7 +11850,15 @@ class ChatHost {
             // what it said. Without it, "the server found nothing" and "the server
             // was never reached" look identical in a transcript — and silence that
             // cannot be told from success is this codebase's oldest lesson.
-            bus.emit({ type: 'notice', runId, text: describeDiagLook(result, snap) });
+            // D49ke: "not checked" and "none new" are quiet — the run record
+            // keeps the line, the chat does not show it. "N new errors" is the
+            // actionable line and stays visible.
+            bus.emit({
+              type: 'notice',
+              runId,
+              text: describeDiagLook(result, snap),
+              quiet: result.kind !== 'found',
+            });
           }
           if (result.kind !== 'found') return undefined;
           const block = formatDiagnostics(result.diagnostics, { root });
@@ -11860,7 +11873,8 @@ class ChatHost {
       // is known. Emitted before the writer closes, so the run record holds it —
       // and still before `done`, so the UI shows it with the run it belongs to.
       for (const line of describeDiagMisses(diagMisses)) {
-        bus.emit({ type: 'notice', runId, text: line });
+        // D49ke: the "not checked in …" summary is quiet like the per-look line.
+        bus.emit({ type: 'notice', runId, text: line, quiet: true });
       }
       // D49bo: kept on the host, because the queue's advance runs after this
       // method has returned and cannot see a local.
