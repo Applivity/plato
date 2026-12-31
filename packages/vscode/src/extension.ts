@@ -172,17 +172,7 @@ import {
   // is a container, not text. Core decides from the first bytes and gives the
   // sentence; the host refuses before the text path can decode mojibake.
   officeRefusalReason,
-  // D49jj: the Worker prompt view and former-default detection. The bundled
-  // default body is no longer written into PLATO.md; the starter is.
-  DEFAULT_READ_BYTES,
-  PLATO_MD_STARTER,
-  buildWorkerRole,
-  environmentParagraph,
-  formerDefaultNotice,
-  isFormerDefaultBody,
-  modeParagraph,
-  teamParagraph,
-  type FormerDefaultFile,
+  DEFAULT_PLATO_BODY,
   slashCommand,
   slashMenu,
   // D49bo: the queue rule lives in core so it can be tested without a host.
@@ -303,7 +293,6 @@ import type { DigestEntry, ObserverEvidence } from '@applivity/plato-core';
 import type { TeamMember } from '@applivity/plato-core';
 import type { DuoPhilosopher } from '@applivity/plato-core';
 import type { ApprovalRequest, CanonicalMessage, CompactionBoundary, Mode, ImageMime, RequestTurn } from '@applivity/plato-core';
-import { AGENT_CANDIDATES, buildPromptView } from './promptView';
 import type { DocumentAttachment } from '@applivity/plato-core';
 import {
   EditorDiagnostics,
@@ -1817,12 +1806,6 @@ type Entry =
   /** D49ax: the undo ran and was reported. Closes the card on a reload too. */
   | { k: 'undo-done' }
   /**
-   * D49jj: the former-default PLATO.md notice card. Recorded so a reload keeps
-   * the notice and its offered Reset until it was answered.
-   */
-  | { k: 'prompt-copy-open'; which: 'project' | 'global'; text: string; editLabel?: string }
-  | { k: 'prompt-copy-done' }
-  /**
    * D49bc: a protected file Plato cannot mask is being offered in full. Recorded
    * for the same reason as the other two — the host is parked on the answer, so
    * a reload that lost the card would leave a run waiting for a click that can
@@ -2151,8 +2134,6 @@ class ChatHost {
    * a fresh conversation begins (discardCurrentChat).
    */
   private protectedNoticeShown = false;
-  /** D49jj: the read-only Worker prompt view is open in this page. */
-  private promptViewOpen = false;
   /**
    * D49cg: the open card's own words, kept so its CLOSE can be written into the
    * log. A `card-open` row with no record of how the card ended is what made a
@@ -3405,27 +3386,20 @@ class ChatHost {
           await this.openPlato(m.from === 'settings' ? 'settings' : 'chat');
           return;
         }
-        // D49jj: the Worker prompt view's actions and the former-default card.
-        if (m.type === 'plato-edit') {
-          await this.editPlato(m.from === 'settings' ? 'settings' : 'chat');
-          return;
-        }
-        if (m.type === 'prompt-closed') {
-          this.promptViewOpen = false;
-          return;
-        }
-        if (m.type === 'plato-copy-reset') {
-          await this.resetPromptCopy(m.which === 'global' ? 'global' : 'project');
-          return;
-        }
-        if (m.type === 'plato-copy-dismiss') {
-          this.dismissPromptCopy();
-          return;
-        }
         // D45a-2: the webview asks once when its empty state appears whether
         // any project rule file exists (drives the secondary empty card).
         if (m.type === 'proj-files') {
-          await this.postProjFiles();
+          const root = this.workspaceRoot();
+          const present =
+            root !== null &&
+            ((await this.existsAt(root, 'PLATO.md')) ||
+              (await this.existsAt(root, 'AGENTS.md')) ||
+              (await this.existsAt(root, 'CLAUDE.md')));
+          void this.panel.webview.postMessage({
+            type: 'proj-files',
+            noRoot: root === null,
+            present,
+          });
           return;
         }
         // 2026-12-19: Plato Memory. The Settings card writes only the default
@@ -3857,9 +3831,6 @@ class ChatHost {
           // its windows. Refresh after the restore so the page is on screen
           // first; a success posts the model state again with the numbers.
           this.refreshStaleModelWindows();
-          // D49jj: a former-default PLATO.md is announced once per workspace,
-          // after the restore, so the notice card survives it.
-          void this.checkFormerDefaultPlato();
         }
       },
     );
@@ -4372,6 +4343,16 @@ class ChatHost {
     }
   }
 
+  /** Stat-only probe for an absolute path (home files, e.g. ~/.plato/PLATO.md). */
+  private async existsAbs(absPath: string): Promise<boolean> {
+    try {
+      await vscode.workspace.fs.stat(vscode.Uri.file(absPath));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** D47: atomic writer for Plato's home config files (creates ~/.plato). */
   private async writeHomeFile(name: string, body: string): Promise<void> {
     const dir = this.homePlatoDir();
@@ -4428,143 +4409,37 @@ class ChatHost {
    */
   private async workersState(): Promise<{
     noRoot: boolean;
-    project: 'ok' | 'copy' | 'missing';
-    global: 'ok' | 'copy' | 'missing';
+    plato: 'project' | 'global' | 'default';
     agentsFile: 'AGENTS.md' | 'CLAUDE.md' | null;
   }> {
     const root = this.workspaceRoot();
     if (root === null) {
-      return { noRoot: true, project: 'missing', global: 'missing', agentsFile: null };
+      return { noRoot: true, plato: 'default', agentsFile: null };
     }
-    // D49jj: both user files load now, broadest first. A file byte-identical
-    // to a bundled default is skipped by core and reported as 'copy' here.
-    const stateOf = async (dir: string): Promise<'ok' | 'copy' | 'missing'> => {
-      const r = await loadProjectFile('PLATO.md', dir, DEFAULT_READ_BYTES);
-      if (!r.found) return 'missing';
-      return isFormerDefaultBody(r.body) ? 'copy' : 'ok';
-    };
-    const project = await stateOf(root);
-    const global = await stateOf(this.homePlatoDir());
+    const plato = (await this.existsAt(root, 'PLATO.md'))
+      ? 'project'
+      : (await this.existsAbs(join(this.homePlatoDir(), 'PLATO.md')))
+        ? 'global'
+        : 'default';
     const agentsFile = (await this.existsAt(root, 'AGENTS.md'))
       ? 'AGENTS.md'
       : (await this.existsAt(root, 'CLAUDE.md'))
         ? 'CLAUDE.md'
         : null;
-    return { noRoot: false, project, global, agentsFile };
+    return { noRoot: false, plato, agentsFile };
   }
 
   /**
-   * D49jj: /system-prompt, the Settings → Workers row and the empty-composer
-   * card all open the read-only Worker prompt view: every part of the prompt
-   * a run sends, in send order, and its size. It used to write the bundled
-   * default into PLATO.md, which is how copies of the old built-in prompt
-   * ended up on disk; under the additive hierarchy (D49jh) such a copy would
-   * be sent on top of the bundled guidance. Nothing is written here.
+   * D45a-2: the single open-or-create action behind /system-prompt, the
+   * Settings → Workers row, and the empty-composer card. Opens PLATO.md when
+   * it exists; otherwise materializes it from the bundled default so the
+   * operator's on-disk copy starts exactly where the shipped in-memory role
+   * leaves off. AGENTS.md / CLAUDE.md are never written.
    */
   private async openPlato(feedback: 'settings' | 'chat'): Promise<void> {
     const root = this.workspaceRoot();
     if (root === null) {
-      if (feedback === 'settings') {
-        void this.sendSettings('Open a workspace folder before viewing the worker prompt.');
-      } else {
-        this.send('notice', 'Open a workspace folder before using /system-prompt.');
-      }
-      return;
-    }
-    await this.sendSystemPromptView();
-  }
-
-  /** The machine facts a run tells the worker (D49dk), shared by the run and the view. */
-  private workerEnv(root: string): { platform: string; shell: string; root: string } {
-    return {
-      platform: process.platform,
-      shell:
-        process.platform === 'win32'
-          ? 'cmd.exe via %COMSPEC%'
-          : '/bin/bash -c',
-      root,
-    };
-  }
-
-  /**
-   * D49jj: the watchers the configured mode would start, named for the view's
-   * Team paragraph. A broken Duo/Academy file names nobody here — the run
-   * itself reports that error when it starts.
-   */
-  private previewWatchers(ref: string): { mode: 'solo' | 'duo' | 'academy'; watchers: string[] } {
-    const mode = vscode.workspace
-      .getConfiguration('plato')
-      .get<'solo' | 'duo' | 'academy'>('orchestration', 'solo');
-    if (mode === 'duo') {
-      try {
-        const duoCfg = loadDuoConfig(this.homePlatoDir());
-        const raw = duoCfg !== null ? duoCfg.philosopher : defaultDuoPhilosopher();
-        return { mode, watchers: [duoObserverSpec(raw, ref).name] };
-      } catch {
-        return { mode, watchers: [] };
-      }
-    }
-    if (mode === 'academy') {
-      try {
-        const team = loadTeamConfig(this.homePlatoDir());
-        if (team !== null) {
-          return {
-            mode,
-            watchers: team.members.filter((m) => m.kind === 'philosopher').map((m) => m.name),
-          };
-        }
-      } catch {
-        /* a broken Academy file has no watchers to name */
-      }
-    }
-    return { mode, watchers: [] };
-  }
-
-  /** Build and post the Worker prompt view from the files as they are now. */
-  private async sendSystemPromptView(): Promise<void> {
-    const root = this.workspaceRoot();
-    if (root === null) return;
-    const home = this.homePlatoDir();
-    const env = this.workerEnv(root);
-    const team = this.previewWatchers(this.effectiveModel());
-    const role = await buildWorkerRole({
-      root,
-      globalConfigDir: home,
-      modeRequest: true,
-      team,
-      env,
-    });
-    const read = async (dir: string, name: string): Promise<string | null> => {
-      const r = await loadProjectFile(name, dir, DEFAULT_READ_BYTES);
-      return r.found ? r.body : null;
-    };
-    const agentTexts: Record<string, string | null> = {};
-    for (const rel of AGENT_CANDIDATES) {
-      agentTexts[rel] = await read(root, rel);
-    }
-    const view = buildPromptView({
-      role,
-      globalText: await read(home, 'PLATO.md'),
-      projectText: await read(root, 'PLATO.md'),
-      agentTexts,
-      modeText: modeParagraph(true),
-      teamText: teamParagraph(team),
-      envText: environmentParagraph(env),
-    });
-    this.promptViewOpen = true;
-    void this.panel.webview.postMessage({ type: 'system-prompt', view });
-  }
-
-  /**
-   * D49jj: "Edit my PLATO.md" — opens this project's PLATO.md in the editor;
-   * when it does not exist yet, creates it from core's short starter
-   * (PLATO_MD_STARTER), never from the bundled guidance. AGENTS.md and
-   * CLAUDE.md are never written.
-   */
-  private async editPlato(feedback: 'settings' | 'chat'): Promise<void> {
-    const root = this.workspaceRoot();
-    if (root === null) {
-      this.send('notice', 'Open a workspace folder before editing PLATO.md.');
+      this.send('notice', 'Open a workspace folder before using /system-prompt.');
       return;
     }
     const file = vscode.Uri.joinPath(vscode.Uri.file(root), 'PLATO.md');
@@ -4573,7 +4448,10 @@ class ChatHost {
       await vscode.workspace.fs.stat(file);
     } catch {
       try {
-        await vscode.workspace.fs.writeFile(file, Buffer.from(PLATO_MD_STARTER, 'utf8'));
+        await vscode.workspace.fs.writeFile(
+          file,
+          Buffer.from(DEFAULT_PLATO_BODY, 'utf8'),
+        );
         created = true;
       } catch (e) {
         const why = e instanceof Error ? e.message : 'error';
@@ -4586,152 +4464,18 @@ class ChatHost {
       }
     }
     if (created) {
-      const line = 'PLATO.md created from the short starter — add the rules for this project to it.';
-      if (feedback === 'settings') void this.sendSettings(line);
-      else this.send('notice', line);
-      // The file now exists: the empty-composer card and the open view (if
-      // any) must see it without a reload.
-      await this.postProjFiles();
-      if (this.promptViewOpen) void this.sendSystemPromptView();
+      if (feedback === 'settings') {
+        void this.sendSettings(
+          'PLATO.md created from the bundled default — edit it to tune the worker prompt.',
+        );
+      } else {
+        this.send(
+          'notice',
+          'Created PLATO.md from the bundled default — edit it to tune the worker prompt. It joins your AGENTS.md/CLAUDE.md, which stay yours.',
+        );
+      }
     }
     void vscode.window.showTextDocument(file);
-  }
-
-  /**
-   * D49jj: the former-default notice. A file announced once (by its sha256,
-   * remembered for this workspace) is never announced again; the copy is only
-   * reported, never changed, until the user clicks Reset to built-in.
-   */
-  private promptCopiesNotified(): string[] {
-    return this.ctx.workspaceState.get<string[]>('plato.promptCopiesNotified', []);
-  }
-
-  private async announceFormerDefaultIfPresent(which: 'project' | 'global'): Promise<void> {
-    const root = this.workspaceRoot();
-    const dir = which === 'global' ? this.homePlatoDir() : root;
-    if (dir === null) return;
-    const r = await loadProjectFile('PLATO.md', dir, DEFAULT_READ_BYTES);
-    if (!r.found || !isFormerDefaultBody(r.body)) return;
-    const file: FormerDefaultFile = {
-      source: which === 'global' ? 'global' : 'disk',
-      path: which === 'global' ? '~/.plato/PLATO.md' : 'PLATO.md',
-      sha256: createHash('sha256').update(r.body, 'utf8').digest('hex'),
-    };
-    // Keyed by file AND content: the project file and ~/.plato/PLATO.md can
-    // both hold the same old default, and each one has its own Reset.
-    const key = which + ':' + file.sha256;
-    const notified = this.promptCopiesNotified();
-    if (notified.includes(key)) return;
-    // Recorded BEFORE the card is shown, so a reload mid-notice cannot repeat it.
-    await this.ctx.workspaceState.update('plato.promptCopiesNotified', [
-      ...notified,
-      key,
-    ]);
-    const text = formerDefaultNotice(file);
-    const editLabel = which === 'global' ? 'Edit ~/.plato/PLATO.md' : 'Edit PLATO.md';
-    this.push({ k: 'prompt-copy-open', which, text, editLabel });
-    void this.panel.webview.postMessage({ type: 'prompt-copy', which, text, editLabel });
-  }
-
-  /** Check both user PLATO.md files when the chat opens. */
-  private async checkFormerDefaultPlato(): Promise<void> {
-    if (this.workspaceRoot() === null) return;
-    await this.announceFormerDefaultIfPresent('global');
-    await this.announceFormerDefaultIfPresent('project');
-  }
-
-  /** True for core's bus notice about a skipped former-default PLATO.md. */
-  private isFormerDefaultNotice(text: string): boolean {
-    return (
-      text === formerDefaultNotice({ source: 'disk', path: 'PLATO.md', sha256: '' }) ||
-      text === formerDefaultNotice({ source: 'global', path: '~/.plato/PLATO.md', sha256: '' })
-    );
-  }
-
-  /**
-   * D49jj: Reset to built-in, clicked by the user. Saves PLATO.md.bak beside
-   * the file, then writes core's short starter in its place. The check is made
-   * again on the file as it is NOW: a file that changed since the notice is
-   * the user's own rules and is left alone.
-   */
-  private async resetPromptCopy(which: 'project' | 'global'): Promise<void> {
-    const root = this.workspaceRoot();
-    const abs =
-      which === 'global'
-        ? join(this.homePlatoDir(), 'PLATO.md')
-        : root === null
-          ? null
-          : join(root, 'PLATO.md');
-    const label = which === 'global' ? '~/.plato/PLATO.md' : 'PLATO.md';
-    if (abs === null) {
-      this.finishPromptCopy('Open a workspace folder first; nothing was changed.');
-      return;
-    }
-    let current: string | null = null;
-    try {
-      current = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.file(abs))).toString('utf8');
-    } catch {
-      current = null;
-    }
-    if (current === null) {
-      this.finishPromptCopy(`${label} was not found, so nothing was changed.`);
-      return;
-    }
-    if (!isFormerDefaultBody(current)) {
-      this.finishPromptCopy(
-        `${label} has changed since the notice, so nothing was reset. It is your own file now.`,
-      );
-      return;
-    }
-    try {
-      await vscode.workspace.fs.writeFile(
-        vscode.Uri.file(abs + '.bak'),
-        Buffer.from(current, 'utf8'),
-      );
-      await vscode.workspace.fs.writeFile(
-        vscode.Uri.file(abs),
-        Buffer.from(PLATO_MD_STARTER, 'utf8'),
-      );
-    } catch (e) {
-      const why = e instanceof Error ? e.message : 'error';
-      this.finishPromptCopy(`Could not reset ${label} — ${why}`);
-      return;
-    }
-    this.finishPromptCopy(
-      `${label} is now the short starter. The old copy is saved as ${label}.bak.`,
-    );
-    await this.postProjFiles();
-    void this.sendSettings();
-    if (this.promptViewOpen) void this.sendSystemPromptView();
-  }
-
-  /** The Reset (or its refusal) is reported like every other answered card. */
-  private finishPromptCopy(text: string): void {
-    this.push({ k: 'msg', cls: 'sys', who: 'Plato', text });
-    this.push({ k: 'prompt-copy-done' });
-    this.send('notice', text);
-    void this.panel.webview.postMessage({ type: 'prompt-copy-done' });
-  }
-
-  /** "Not now": the notice is closed and the file is left as it is. */
-  private dismissPromptCopy(): void {
-    this.push({ k: 'prompt-copy-done' });
-    void this.panel.webview.postMessage({ type: 'prompt-copy-done' });
-  }
-
-  /** Tell the page whether a project rule file exists (empty-composer card). */
-  private async postProjFiles(): Promise<void> {
-    const root = this.workspaceRoot();
-    const present =
-      root !== null &&
-      ((await this.existsAt(root, 'PLATO.md')) ||
-        (await this.existsAt(root, 'AGENTS.md')) ||
-        (await this.existsAt(root, 'CLAUDE.md')));
-    void this.panel.webview.postMessage({
-      type: 'proj-files',
-      noRoot: root === null,
-      present,
-    });
   }
 
   /**
@@ -7757,8 +7501,6 @@ class ChatHost {
     open = false,
     error = false,
   ): Promise<void> {
-    // D49jj: the page drops the prompt view when it draws Settings.
-    if (open) this.promptViewOpen = false;
     const userRaw = new Set(rawUserConnections().map((u) => u.id));
     // 2026-12-11 (founder): one truth per state. The Copilot state decides
     // whether its connection may appear at all, so "Providers — N configured"
@@ -8297,8 +8039,6 @@ class ChatHost {
 
   /** Rebuild the page transcript from the current log and retained context. */
   private repostTranscript(): void {
-    // D49jj: a restore returns the page to the chat; the prompt view is closed.
-    this.promptViewOpen = false;
     void this.panel.webview.postMessage({
       type: 'restore',
       copilotAvailable: copilotLm() !== undefined,
@@ -10282,7 +10022,6 @@ class ChatHost {
     this.outsideSession = false;
     this.idleFold.cancel();
     this.replyBuffer = '';
-    this.promptViewOpen = false;
     // 2026-12-18: a fresh chat has no measured context; the ring goes back to
     // zeros with the effective model's window.
     this.contextSnapshot = null;
@@ -11716,17 +11455,6 @@ class ChatHost {
           text: compactedTranscriptLine(e),
         });
       } else if (e.type === 'notice') {
-        // D49jj: core reports a skipped former-default PLATO.md on the bus on
-        // every run. The host's own card shows it once per workspace, so the
-        // bus copy is not repeated in the chat (the run record still keeps it).
-        if (this.isFormerDefaultNotice(e.text)) {
-          void this.announceFormerDefaultIfPresent(
-            e.text === formerDefaultNotice({ source: 'global', path: '~/.plato/PLATO.md', sha256: '' })
-              ? 'global'
-              : 'project',
-          );
-          return;
-        }
         // D49bz: a run's own notice — a stopped shell, a stuck nudge, a result in
         // a .gitignore path — was PERSISTED but never posted, so it appeared only
         // after a reload. `context-compacted` above has always done both; this is
@@ -11907,7 +11635,14 @@ class ChatHost {
         // D49dk: what the model knows about this machine. Appended after the
         // body, so a project PLATO.md cannot delete it: a model that assumes
         // the wrong shell writes commands that cannot run.
-        env: this.workerEnv(root),
+        env: {
+          platform: process.platform,
+          shell:
+            process.platform === 'win32'
+              ? 'cmd.exe via %COMSPEC%'
+              : '/bin/bash -c',
+          root,
+        },
         // D49dk: a path outside the project — read OR write — asks here, at the
         // moment the model tries. The host decides whether to ask; core only
         // offers.

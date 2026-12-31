@@ -166,12 +166,21 @@ try {
   ok(!(refused.secrets?.allow ?? []).some((v) => v.includes('secret.env')),
     'the outside file is not stored');
 
-  // 5. Cancel posts nothing and changes nothing.
+  // 5. Cancel posts nothing and changes nothing. Wait until the host has
+  //    actually asked the dialog, then let its answer settle: a background
+  //    model refresh can post a settings payload at any time, so the assertion
+  //    is on what changed (nothing), not on which messages arrived.
   dialect.answer = undefined;
-  from = posts.length;
+  const callsBefore = dialect.calls.length;
   host.receive({ type: 'secrets-pick-allow' });
+  const deadline = Date.now() + 8000;
+  while (dialect.calls.length === callsBefore && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
   await new Promise((r) => setTimeout(r, 250));
-  ok(posts.slice(from).every((m) => m.type !== 'settings'),
+  const afterCancel = JSON.parse(readFileSync(join(PICKER_STATE, 'settings.json'), 'utf8'));
+  ok(dialect.calls.length === callsBefore + 1, 'the dialog was asked once for the cancel');
+  ok((afterCancel['plato.secrets.allow'] ?? []).join('|') === 'local.properties|app/.env.example',
     'cancelling the dialog changes nothing');
 
   // Let activation's background model fetch settle before the stub is stopped.
