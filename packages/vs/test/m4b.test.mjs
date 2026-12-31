@@ -528,18 +528,19 @@ try {
     'diag-probe.txt exists on disk',
   );
 
-  // Verify that diagnostics notice was emitted and posted to chat
-  const diagNotice = posts
+  // D49ke/D49kg: the "not checked" diagnostics line is a quiet notice — it
+  // stays in the run record and nothing is posted to the chat.
+  const diagPosted = posts
     .slice(mark)
-    .find(
+    .filter(
       (m) =>
         m.type === 'notice' &&
-        m.text.includes('diagnostics: not checked in diag-probe.txt') &&
-        m.text.includes('no language server reported on it'),
+        String(m.text ?? '').includes('diagnostics: not checked in diag-probe.txt'),
     );
-  assert.ok(
-    diagNotice !== undefined,
-    'honest "diagnostics: not checked in diag-probe.txt — no language server reported on it" notice was posted',
+  assert.equal(
+    diagPosted.length,
+    0,
+    'the quiet "not checked in diag-probe.txt" notice is NOT posted to the chat',
   );
 
   // Verify that the run transcript contains the exact diagnostics notice
@@ -560,9 +561,11 @@ try {
       e.text.includes('diagnostics: not checked in diag-probe.txt — no language server reported on it'),
   );
   assert.ok(
-    diagEvent !== undefined,
-    'transcript records the diagnostics: not checked notice',
+    diagEvent !== undefined &&
+      diagEvent.text.includes('no language server reported on it'),
+    'transcript records the honest "not checked in diag-probe.txt — no language server reported on it" notice',
   );
+  assert.equal(diagEvent.quiet, true, 'the recorded notice is marked quiet');
 
   /* ================================================================== */
   /* 5. Diagnostics without the noise (D49cd)                            */
@@ -595,21 +598,44 @@ try {
     .filter((m) => m.type === 'notice')
     .map((m) => String(m.text ?? ''));
 
-  const pythonNotices = quietNotices.filter((t) =>
-    /^diagnostics: not checked in 3 python files/.test(t),
+  // D49ke/D49kg: the "not checked in 3 python files" summary is quiet too —
+  // one notice per language per run in the run record, never posted to chat.
+  const recordNotices5 = () => {
+    const files = require('node:fs')
+      .readdirSync(runDir)
+      .filter((f) => f.endsWith('.jsonl'))
+      .sort();
+    const latest = join(runDir, files[files.length - 1]);
+    return readFileSync(latest, 'utf8')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+      .map((l) => JSON.parse(l))
+      .filter((e) => e.type === 'notice');
+  };
+  const recordEvents5 = recordNotices5();
+  const pythonRecord = recordEvents5.filter((e) =>
+    /^diagnostics: not checked in 3 python files/.test(String(e.text ?? '')),
   );
   assert.equal(
-    pythonNotices.length,
+    pythonRecord.length,
     1,
-    `exactly one Python notice for three writes (got: ${quietNotices.join(' | ')})`,
+    `exactly one Python notice in the run record for three writes (got: ${recordEvents5.map((e) => e.text).join(' | ')})`,
   );
   assert.ok(
-    pythonNotices[0].includes('no language server reported on any of them'),
-    'the one notice says the files were never checked, not that they are clean',
+    String(pythonRecord[0].text).includes('no language server reported on any of them'),
+    'the one record line says the files were never checked, not that they are clean',
+  );
+  assert.equal(pythonRecord[0].quiet, true, 'the Python record notice is marked quiet');
+  assert.equal(
+    quietNotices.filter(
+      (t) => /^diagnostics:/.test(t) && /not checked|none new/.test(t),
+    ).length,
+    0,
+    `no quiet diagnostics line is posted to the chat (got: ${quietNotices.join(' | ')})`,
   );
 
   const noticeFor = (name) =>
-    quietNotices.filter((t) => t.includes(`not checked in ${name}`));
+    recordEvents5.filter((e) => String(e.text ?? '').includes(`not checked in ${name}`));
   assert.equal(noticeFor('probe2.py').length, 0, 'no per-file notice for the second Python file');
   assert.equal(noticeFor('probe3.py').length, 0, 'no per-file notice for the third Python file');
 
@@ -628,6 +654,11 @@ try {
     quietNotices.some((t) => /^diagnostics: 1 new error in probe\.broken\.ts/.test(t)),
     `the checked file's notice names what was found (got: ${quietNotices.join(' | ')})`,
   );
+  const foundRecord = recordEvents5.find((e) =>
+    /^diagnostics: 1 new error in probe\.broken\.ts/.test(String(e.text ?? '')),
+  );
+  assert.ok(foundRecord !== undefined, 'the record keeps the "N new errors" notice too');
+  assert.notEqual(foundRecord.quiet, true, 'the "N new errors" notice is not quiet');
   const stubLogRes = await fetch(`http://127.0.0.1:${port}/__log`);
   const stubLog = await stubLogRes.json();
   const reachedModel = stubLog.log.some((r) =>

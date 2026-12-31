@@ -19,8 +19,9 @@
  *     `path-list` one folder: folders then files, dot and protected names
  *     skipped); read OFF answers an empty list;
  *   - the protected-files notice "Read 1 protected file: config.vs-secret."
- *     shows on the first run of a conversation, not on later runs, and again
- *     after a new chat.
+ *     is emitted on the first run of a conversation, not on later runs, and
+ *     again after a new chat; D49ke/D49kg: it is a quiet notice — kept in the
+ *     run record with quiet: true, never posted to the chat.
  *
  * The native dialog is not needed here. The page's switches are pinned by the
  * VS Code lane's render suite; this test proves the VS shim stores and applies
@@ -29,10 +30,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
@@ -216,6 +219,35 @@ function settingsFile() {
 const noticeTexts = (list) =>
   list.filter((m) => m.type === 'notice').map((m) => String(m.text));
 
+// D49kg: quiet notices stay on the bus and in the run record; they are not
+// posted to the chat. The runs are the sidecar's JSONL files under
+// ~/.plato/runs/<project key>/.
+const RUN_DIR = join(
+  HOME,
+  '.plato',
+  'runs',
+  createHash('sha1').update(ROOT).digest('hex').slice(0, 8),
+);
+function recordNotices() {
+  const events = [];
+  if (!existsSync(RUN_DIR)) return events;
+  for (const file of readdirSync(RUN_DIR).filter((f) => f.endsWith('.jsonl')).sort()) {
+    for (const line of readFileSync(join(RUN_DIR, file), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line);
+        if (e.type === 'notice') events.push(e);
+      } catch {
+        // a partial last line of a running file
+      }
+    }
+  }
+  return events;
+}
+const PROTECTED = 'Read 1 protected file: config.vs-secret.';
+const protectedRecord = () =>
+  recordNotices().filter((e) => String(e.text ?? '') === PROTECTED);
+
 let failure = null;
 let host = null;
 try {
@@ -285,10 +317,23 @@ try {
   host.receive({ type: 'outside-answer', value: 'deny' });
   await waitPost((m) => m.type === 'done', 'the default-off run', mark);
   assert.doesNotMatch(await lastToolText(), /zero outside fact/, 'nothing was read with the setting off');
+  await settle();
   assert.ok(
-    noticeTexts(posts.slice(mark)).includes('Read 1 protected file: config.vs-secret.'),
-    'the first run announces the protected file by name',
+    !noticeTexts(posts.slice(mark)).some((t) => /protected file/.test(t)),
+    'the protected-files line is quiet: it is not posted to the chat',
   );
+  const firstProtected = protectedRecord();
+  assert.equal(
+    firstProtected.length,
+    1,
+    `the run record keeps one protected-files notice (got ${firstProtected.length})`,
+  );
+  assert.equal(
+    firstProtected[0].text,
+    PROTECTED,
+    'the record names the protected file',
+  );
+  assert.equal(firstProtected[0].quiet, true, 'the notice is marked quiet in the record');
 
   /* ---- 3. Read ON: stored by the shim and re-pushed -------------------- */
   await settle();
@@ -508,9 +553,21 @@ try {
     'the read setting survives a new chat',
   );
   assert.match(await lastToolText(), /third outside fact/, 'the new-chat read ran');
+  await settle();
   assert.ok(
-    noticeTexts(posts.slice(mark)).includes('Read 1 protected file: config.vs-secret.'),
-    'a new chat announces the protected file again',
+    !noticeTexts(posts.slice(mark)).some((t) => /protected file/.test(t)),
+    'the protected-files line stays quiet after a new chat too',
+  );
+  const afterNewChat = protectedRecord();
+  assert.equal(
+    afterNewChat.length,
+    2,
+    `the run record holds the notice again after a new chat (got ${afterNewChat.length})`,
+  );
+  assert.equal(
+    afterNewChat[afterNewChat.length - 1].quiet,
+    true,
+    'the new-chat notice is marked quiet in the record',
   );
 
   host.panel()?.dispose();
