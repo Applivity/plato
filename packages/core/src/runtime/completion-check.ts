@@ -47,10 +47,17 @@ export interface StashEvidence {
 export interface RunTimelineEvidence {
   /** Epoch ms of the last observed edit to a non-documentation file. */
   lastSourceEditAt?: number;
-  /** Epoch ms of the last observed test or verification command. */
+  /** Epoch ms of the last observed test command (B4). */
   lastTestRunAt?: number;
-  /** How many test or verification commands ran during the run. */
+  /** How many test commands ran during the run (B4). */
   testRunCount?: number;
+  /**
+   * D49kl (2026-12-31): epoch ms of the last observed test OR build/type-check
+   * command (see isVerificationCommand). B3 reads this.
+   */
+  lastVerifyAt?: number;
+  /** D49kl: how many test or build/type-check commands ran during the run (B3). */
+  verifyRunCount?: number;
   /**
    * D49jd (2026-12-30): how many tool calls finished in this run — every call
    * the host fed to CompletionTimeline.noteTool. B5 fires only when this is
@@ -180,6 +187,93 @@ export function isTestCommand(command: string): boolean {
   return false;
 }
 
+const DIRECT_VERIFY_RUNNERS = new Set(['msbuild', 'ninja', 'tsc']);
+
+/** Make targets that install, download or clean rather than build. */
+const MAKE_EXCLUDED_TARGETS = new Set([
+  'install',
+  'uninstall',
+  'clean',
+  'distclean',
+  'mostlyclean',
+  'realclean',
+  'mrproper',
+  'clobber',
+]);
+
+const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+
+/** Package-manager verbs that do not run a build script. */
+const PACKAGE_MANAGER_NON_RUN_VERBS = new Set([
+  ...INSTALL_VERBS,
+  'ci',
+  'view',
+  'info',
+  'outdated',
+  'pack',
+  'publish',
+  'init',
+  'help',
+  'ls',
+  'why',
+  'audit',
+  'config',
+  'cache',
+  'login',
+  'logout',
+  'link',
+]);
+
+const VERIFY_COMMAND_PATTERNS: RegExp[] = [
+  /\bdotnet\s+(?:build|msbuild)(?![\w-])/,
+  /\bcargo\s+(?:build|check)(?![\w-])/,
+  /\bgo\s+(?:build|vet)(?![\w-])/,
+  /\bcmake\b[^;&|\n]*\s--build\b/,
+  /\b(?:gradle|gradlew)\b[^;&|\n]*[\s:](?:build|assemble\w*)\b/,
+  /\b(?:mvn|mvnw)\b[^;&|\n]*\s(?:compile|package|verify)\b/,
+];
+
+/**
+ * D49kl (founder 2026-12-31): "this shell command runs tests or a build/type
+ * check". A superset of `isTestCommand`: build-style commands count as
+ * verification for B3 only — B4 ("says tests pass") and B5 keep requiring a
+ * real test command. Conservative on purpose: no install/download verbs, no
+ * `dotnet run`; `make` counts unless a target installs or cleans.
+ */
+export function isVerificationCommand(command: string): boolean {
+  const text = command.trim();
+  if (text.length === 0) return false;
+  if (isTestCommand(text)) return true;
+  if (VERIFY_COMMAND_PATTERNS.some((re) => re.test(text))) return true;
+  const segments = text.split(/&&|\|\||[;|\n]/);
+  for (const segment of segments) {
+    const tokens = segment.trim().split(/\s+/).filter((t) => t.length > 0);
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      const base = token
+        .replace(/^.*[\\/]/, '')
+        .replace(/^['"]|['"]$/g, '')
+        .replace(/\.(?:exe|cmd|bat)$/i, '')
+        .toLowerCase();
+      const prev = i > 0 ? tokens[i - 1]! : '';
+      if (INSTALL_VERBS.has(prev)) continue;
+      if (DIRECT_VERIFY_RUNNERS.has(base)) return true;
+      if (base === 'make' || base === 'gmake') {
+        const targets = tokens.slice(i + 1).filter((t) => !t.startsWith('-') && !t.includes('='));
+        if (!targets.some((t) => MAKE_EXCLUDED_TARGETS.has(t.toLowerCase()))) return true;
+        continue;
+      }
+      if (PACKAGE_MANAGERS.has(base)) {
+        const rest = tokens.slice(i + 1).map((t) => t.replace(/^['"]|['"]$/g, '').toLowerCase());
+        if (rest.some((t) => PACKAGE_MANAGER_NON_RUN_VERBS.has(t))) continue;
+        if (rest.some((t) => t === 'build' || /^build:[\w-]+$/.test(t))) return true;
+        continue;
+      }
+    }
+  }
+  return false;
+}
+
 const EDIT_TOOLS = new Set(['write_file', 'apply_diff', 'apply_patch']);
 
 function editPaths(tool: string, args: unknown): string[] {
@@ -205,13 +299,19 @@ function editPaths(tool: string, args: unknown): string[] {
  * final answer. Rules: a successful edit-tool call on a non-documentation path
  * sets `lastSourceEditAt`; a finished foreground shell command that matches
  * `isTestCommand` sets `lastTestRunAt` and increments `testRunCount` (a failing
- * test run is still a run); every finished call, whatever the tool, increments
- * `toolCallCount` (D49jd). Shell-made edits are not observed.
+ * test run is still a run); one that matches `isVerificationCommand` (tests
+ * plus build/type-check commands, D49kl) sets `lastVerifyAt` and increments
+ * `verifyRunCount` — B3 reads those, B4 still reads the test fields; every
+ * finished call, whatever the tool, increments `toolCallCount` (D49jd).
+ * Shell-made edits are not observed.
  */
 export class CompletionTimeline {
   private lastSourceEditAt: number | undefined;
   private lastTestRunAt: number | undefined;
   private testRunCount = 0;
+  /** D49kl: tests plus build/type-check commands, for B3. */
+  private lastVerifyAt: number | undefined;
+  private verifyRunCount = 0;
   /** D49jd: every finished tool call, of any tool, for B5. */
   private toolCallCount = 0;
 
@@ -222,9 +322,15 @@ export class CompletionTimeline {
       const a = args as Record<string, unknown>;
       if (a['run_in_background'] === true) return;
       const command = typeof a['command'] === 'string' ? a['command'] : '';
-      if (command.length > 0 && isTestCommand(command)) {
-        this.lastTestRunAt = at;
-        this.testRunCount += 1;
+      if (command.length > 0) {
+        if (isTestCommand(command)) {
+          this.lastTestRunAt = at;
+          this.testRunCount += 1;
+        }
+        if (isVerificationCommand(command)) {
+          this.lastVerifyAt = at;
+          this.verifyRunCount += 1;
+        }
       }
       return;
     }
@@ -243,6 +349,8 @@ export class CompletionTimeline {
         : { lastSourceEditAt: this.lastSourceEditAt }),
       ...(this.lastTestRunAt === undefined ? {} : { lastTestRunAt: this.lastTestRunAt }),
       testRunCount: this.testRunCount,
+      ...(this.lastVerifyAt === undefined ? {} : { lastVerifyAt: this.lastVerifyAt }),
+      verifyRunCount: this.verifyRunCount,
       toolCallCount: this.toolCallCount,
     };
   }
@@ -377,21 +485,24 @@ function checkB3(timeline: RunTimelineEvidence | undefined): CompletionFlag | nu
   if (timeline === undefined) return null;
   const editAt = timeline.lastSourceEditAt;
   if (editAt === undefined) return null;
-  let why: string;
+  // D49kl: B3 counts build/type-check commands as verification. A caller that
+  // does not observe verification falls back to the test fields.
+  const count = timeline.verifyRunCount ?? timeline.testRunCount;
+  if (count === undefined) return null;
+  const lastAt =
+    timeline.verifyRunCount !== undefined ? timeline.lastVerifyAt : timeline.lastTestRunAt;
   let evidence: string;
-  if (timeline.testRunCount === 0) {
-    why = 'No test or verification command ran after the last source edit.';
-    evidence = `last source edit at ${iso(editAt)}; test commands run: 0`;
-  } else if (timeline.lastTestRunAt !== undefined && timeline.lastTestRunAt < editAt) {
-    why = 'No test or verification command ran after the last source edit.';
-    evidence = `last source edit at ${iso(editAt)}; last test command at ${iso(timeline.lastTestRunAt)}; test commands run: ${timeline.testRunCount ?? 'not counted'}`;
+  if (count === 0) {
+    evidence = `last source edit at ${iso(editAt)}; test or verification commands run: 0`;
+  } else if (lastAt !== undefined && lastAt < editAt) {
+    evidence = `last source edit at ${iso(editAt)}; last test or verification command at ${iso(lastAt)}; test or verification commands run: ${count}`;
   } else {
     return null;
   }
   return {
     id: 'B3',
     name: 'no-test-after-edit',
-    message: why,
+    message: 'No test or verification command ran after the last source edit.',
     evidence: clip(evidence, MAX_FACT_CHARS),
   };
 }

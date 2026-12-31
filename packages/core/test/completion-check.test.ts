@@ -19,6 +19,7 @@ import {
   isSourceEditPath,
   isTestCommand,
   isTestFile,
+  isVerificationCommand,
 } from '../src/runtime/completion-check.js';
 import type {
   CompletionFlag,
@@ -141,7 +142,12 @@ describe('completion checks: file and command rules (change B)', () => {
     t.noteTool('apply_diff', { path: 'src/app.ts' }, false, 3000);
     // D49jd: every finished call is counted, whatever the tool — the fact B5
     // reads to know the run made zero tool calls.
-    expect(t.snapshot()).toEqual({ lastSourceEditAt: 1000, testRunCount: 0, toolCallCount: 3 });
+    expect(t.snapshot()).toEqual({
+      lastSourceEditAt: 1000,
+      testRunCount: 0,
+      verifyRunCount: 0,
+      toolCallCount: 3,
+    });
     t.noteTool('shell', { command: 'pytest -q' }, false, 4000);
     t.noteTool('shell', { command: 'pytest -q', run_in_background: true }, true, 5000);
     t.noteTool('apply_patch', { patches: [{ path: 'tests/test_a.py' }] }, true, 6000);
@@ -149,6 +155,9 @@ describe('completion checks: file and command rules (change B)', () => {
       lastSourceEditAt: 6000,
       lastTestRunAt: 4000,
       testRunCount: 1,
+      // D49kl: a test run is verification too.
+      lastVerifyAt: 4000,
+      verifyRunCount: 1,
       toolCallCount: 6,
     });
   });
@@ -641,5 +650,171 @@ describe('completion check next steps and the worker nudge (D49jz)', () => {
     for (const name of Object.keys(ONE) as CompletionFlagName[]) {
       expect(completionSuggestion({ name }).length).toBeGreaterThan(0);
     }
+  });
+});
+
+/**
+ * D49kl (founder 2026-12-31): a real C# run fired B3 after the worker re-ran
+ * `dotnet build` and a `dotnet run` probe following its last edit. Build-style
+ * commands count as verification for B3 only; "says tests pass" (B4) and
+ * "claim without any tool" (B5) keep requiring a real test command.
+ */
+describe('verification commands count for B3 only (D49kl)', () => {
+  it('recognises build and type-check commands, and rejects install, clean and run', () => {
+    for (const command of [
+      'dotnet build',
+      'dotnet build src/App.csproj --no-restore',
+      'dotnet msbuild App.sln',
+      'msbuild App.sln /p:Configuration=Release',
+      'cargo build',
+      'cargo build --release',
+      'cargo check --all-targets',
+      'go build ./...',
+      'go vet ./...',
+      'npm run build',
+      'npm run build:prod',
+      'pnpm build',
+      'pnpm --filter app build',
+      'yarn run build',
+      'bun run build',
+      'tsc -b',
+      'tsc --build',
+      'tsc --noEmit',
+      'npx tsc -b',
+      'make',
+      'make -j4',
+      'make build',
+      'cmake --build build --config Release',
+      'ninja',
+      'ninja -C build',
+      'gradle build',
+      './gradlew build',
+      './gradlew :app:assembleRelease',
+      'gradle assemble',
+      'mvn -q compile',
+      'mvn package',
+      './mvnw verify',
+      'git stash pop && dotnet build',
+      'cd repo && tsc -b',
+      'pytest -q',
+    ]) {
+      expect(isVerificationCommand(command), command).toBe(true);
+    }
+    for (const command of [
+      'dotnet run',
+      'dotnet run --project src/App.csproj',
+      'dotnet restore',
+      'dotnet add package Foo',
+      'npm install',
+      'npm install build-essential',
+      'npm ci',
+      'pnpm install',
+      'yarn add typescript',
+      'cargo install cargo-watch',
+      'cargo fetch',
+      'go install ./...',
+      'go get example.com/x',
+      'make install',
+      'make uninstall',
+      'make clean',
+      'make distclean',
+      'make clean build',
+      'mvn install',
+      'mvn clean',
+      'gradle clean',
+      'git status',
+      'ls build',
+      'echo build',
+      'cat tsc.ini',
+      '',
+    ]) {
+      expect(isVerificationCommand(command), command).toBe(false);
+    }
+    // Test runners did not regress: every test command is verification.
+    for (const command of ['pytest', 'npm test', 'dotnet test', 'cargo test', 'go test ./...']) {
+      expect(isVerificationCommand(command), command).toBe(true);
+    }
+  });
+
+  it('tracks verification separately from tests', () => {
+    const t = new CompletionTimeline();
+    t.noteTool('write_file', { path: 'src/App.cs' }, true, 1000);
+    t.noteTool('shell', { command: 'git status' }, true, 2000);
+    expect(t.snapshot()).toEqual({
+      lastSourceEditAt: 1000,
+      testRunCount: 0,
+      verifyRunCount: 0,
+      toolCallCount: 2,
+    });
+    t.noteTool('shell', { command: 'dotnet build' }, true, 3000);
+    expect(t.snapshot()).toEqual({
+      lastSourceEditAt: 1000,
+      testRunCount: 0,
+      verifyRunCount: 1,
+      lastVerifyAt: 3000,
+      toolCallCount: 3,
+    });
+    t.noteTool('shell', { command: 'dotnet test' }, false, 4000);
+    expect(t.snapshot()).toEqual({
+      lastSourceEditAt: 1000,
+      testRunCount: 1,
+      lastTestRunAt: 4000,
+      verifyRunCount: 2,
+      lastVerifyAt: 4000,
+      toolCallCount: 4,
+    });
+  });
+
+  it('B3 is resolved by a build or type-check command after the last edit', () => {
+    for (const command of ['dotnet build', 'cargo check', 'npm run build', 'tsc -b']) {
+      const t = new CompletionTimeline();
+      t.noteTool('write_file', { path: 'src/app.ts' }, true, 1000);
+      t.noteTool('shell', { command }, true, 2000);
+      expect(completionChecks({ timeline: t.snapshot() }), command).toEqual([]);
+    }
+  });
+
+  it('B3 still fires when only unrelated shell commands ran after the edit', () => {
+    const t = new CompletionTimeline();
+    t.noteTool('write_file', { path: 'src/app.ts' }, true, 1000);
+    t.noteTool('shell', { command: 'git status' }, true, 2000);
+    t.noteTool('shell', { command: 'ls build' }, true, 3000);
+    const flags = completionChecks({ timeline: t.snapshot() });
+    expect(flags.map((f) => f.id)).toEqual(['B3']);
+    expect(flags[0]!.message).toBe('No test or verification command ran after the last source edit.');
+    expect(flags[0]!.evidence).toContain('test or verification commands run: 0');
+  });
+
+  it('B3 still fires when the build ran before the last edit', () => {
+    const t = new CompletionTimeline();
+    t.noteTool('shell', { command: 'dotnet build' }, true, 1000);
+    t.noteTool('write_file', { path: 'src/App.cs' }, true, 2000);
+    const flags = completionChecks({ timeline: t.snapshot() });
+    expect(flags.map((f) => f.id)).toEqual(['B3']);
+    expect(flags[0]!.evidence).toContain('last test or verification command at');
+    expect(flags[0]!.evidence).toContain('test or verification commands run: 1');
+  });
+
+  it('B4 still fires when only a build ran and the answer says tests pass', () => {
+    const t = new CompletionTimeline();
+    t.noteTool('write_file', { path: 'src/App.cs' }, true, 1000);
+    t.noteTool('shell', { command: 'dotnet build' }, true, 2000);
+    const flags = completionChecks({ timeline: t.snapshot(), finalAnswer: 'All tests pass.' });
+    // B3 is resolved by the build; B4 still requires a real test command.
+    expect(flags.map((f) => f.id)).toEqual(['B4']);
+    expect(flags[0]!.message).toBe(
+      'The final answer says tests pass, but no test command ran in this run.',
+    );
+    expect(flags[0]!.evidence).toContain('test commands run: 0');
+  });
+
+  it('B5 still fires with zero tool calls even when verification is counted', () => {
+    const t = new CompletionTimeline();
+    const flags = completionChecks({
+      timeline: t.snapshot(),
+      finalAnswer: 'I ran the build and it succeeded.',
+    });
+    expect(flags.map((f) => f.id)).toEqual(['B5']);
+    expect(t.snapshot()).toEqual({ testRunCount: 0, verifyRunCount: 0, toolCallCount: 0 });
   });
 });
