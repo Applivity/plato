@@ -268,4 +268,215 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
   await p5.close();
 }
 
-await finish('teams: chip, orchestration cards, council card, observer notices, compact tip');
+// F. D49kr: the "Project rules" block — plain heading, a small gap before the
+//    "?", a short tooltip, and the plain default status line.
+{
+  const p = await page(720, S({
+    workers: { noRoot: false, plato: 'default', agentsFile: null },
+  }));
+  checkPageClean(p, 'project rules');
+  const r = await p.evaluate(() => {
+    const h = document.querySelector('.workers-head');
+    const help = h ? h.querySelector('.help') : null;
+    const range = document.createRange();
+    range.selectNodeContents(h.firstChild);
+    const tr = range.getBoundingClientRect();
+    const br = help ? help.getBoundingClientRect() : { left: 0 };
+    help.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 10, clientY: 10 }));
+    const tip = document.getElementById('helpTip');
+    const tipText = tip ? tip.textContent : '';
+    const pst = document.querySelector('.workers .pst');
+    // A different help icon keeps its own layout (no heading flex rule).
+    const other = document.querySelector('.duo .help');
+    return {
+      head: h ? h.textContent.trim() : '',
+      gap: +(br.left - tr.right).toFixed(1),
+      flex: h ? getComputedStyle(h).display : '',
+      tipText,
+      pst: pst ? pst.textContent : '',
+      otherHidden: other ? getComputedStyle(other).display : '',
+    };
+  });
+  check('the heading reads Project rules', r.head === 'Project rules?', r);
+  check('the "?" has a small left gap (6px)', r.gap === 6, r);
+  check('the heading lays out with flex',
+    r.flex === 'flex', r);
+  check('the tooltip is the short plain sentence',
+    r.tipText === 'Rules for Plato in this project. PLATO.md is yours to edit; '
+      + 'AGENTS.md and CLAUDE.md are read too when present.', r);
+  check('the default status reads Default rules — no PLATO.md in this project yet.',
+    r.pst === 'Default rules — no PLATO.md in this project yet.', r);
+  await p.close();
+}
+
+// G. D49kr: choosing Academy with no ~/.plato/ACADEMY.yaml asks first.
+{
+  const missing = teamSettings('solo');
+  missing.orchestration.academy = { available: false, name: '', members: [], error: '' };
+  const p = await page(720, missing);
+  checkPageClean(p, 'academy confirm');
+  const before = await p.evaluate(
+    () => document.querySelector('[data-sec="orchestration"] .acconfirm').hidden);
+  check('the confirm starts hidden', before === true, before);
+
+  await p.evaluate(() => window.__posted.length = 0);
+  await p.evaluate(() => {
+    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
+  });
+  await p.waitForTimeout(120);
+  const shown = await p.evaluate(() => {
+    const box = document.querySelector('[data-sec="orchestration"] .acconfirm');
+    return {
+      hidden: box.hidden,
+      text: (box.querySelector('.acconfirm-q') || {}).textContent || '',
+      buttons: [...box.querySelectorAll('button')].map((b) => b.textContent),
+      posted: window.__posted.slice(),
+    };
+  });
+  check('Academy with no file shows the in-page confirm', shown.hidden === false, shown);
+  check('the confirm carries the exact question',
+    shown.text === 'Academy needs a council file (~/.plato/ACADEMY.yaml). '
+      + 'Create the starter council (Plato + Aristotle + Pythagoras) and switch to Academy?', shown);
+  check('the confirm offers Create and switch and Cancel',
+    shown.buttons.join('|') === 'Create and switch|Cancel', shown);
+  check('nothing is posted before an answer', shown.posted.length === 0, shown);
+  checkPageClean(p, 'academy confirm shown');
+
+  // Cancel leaves the mode unchanged and posts nothing.
+  await p.evaluate(() => {
+    [...document.querySelectorAll('.acconfirm button')]
+      .find((b) => b.textContent === 'Cancel').click();
+  });
+  await p.waitForTimeout(100);
+  const cancelled = await p.evaluate(() => ({
+    hidden: document.querySelector('.acconfirm').hidden,
+    posted: window.__posted.slice(),
+  }));
+  check('Cancel hides the confirm', cancelled.hidden === true, cancelled);
+  check('Cancel posts nothing', cancelled.posted.length === 0, cancelled);
+
+  // Confirm posts Create-and-switch (mode academy, create:true).
+  await p.evaluate(() => {
+    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
+  });
+  await p.waitForTimeout(80);
+  await p.evaluate(() => {
+    [...document.querySelectorAll('.acconfirm button')]
+      .find((b) => b.textContent === 'Create and switch').click();
+  });
+  await p.waitForTimeout(100);
+  const accepted = await p.evaluate(() => ({
+    hidden: document.querySelector('.acconfirm').hidden,
+    posted: window.__posted.slice(),
+  }));
+  check('Create and switch posts mode academy with create:true',
+    accepted.posted.length === 1
+      && accepted.posted[0].type === 'set-orchestration'
+      && accepted.posted[0].mode === 'academy'
+      && accepted.posted[0].create === true, accepted);
+  check('and closes the confirm', accepted.hidden === true, accepted);
+  await p.close();
+}
+
+{
+  // A council file that exists: the card switches at once, as before.
+  const existing = teamSettings('solo');
+  const p = await page(720, existing);
+  await p.evaluate(() => window.__posted.length = 0);
+  await p.evaluate(() => {
+    document.querySelectorAll('[data-sec="orchestration"] .mcard')[2].click();
+  });
+  await p.waitForTimeout(100);
+  const posted = await p.evaluate(() => window.__posted.slice());
+  const hidden = await p.evaluate(() => document.querySelector('.acconfirm').hidden);
+  check('with a council file, clicking Academy posts set-orchestration at once',
+    posted.length === 1 && posted[0].type === 'set-orchestration'
+      && posted[0].mode === 'academy' && posted[0].create === undefined, posted);
+  check('and no confirm is shown', hidden === true, hidden);
+  await p.close();
+}
+
+// H. D49kr: a background settings payload repaints the header chip at once.
+{
+  const p = await page(720, { ...S({ open: false }) });
+  checkPageClean(p, 'background chip');
+  const before = await p.evaluate(() => document.getElementById('orchChip').textContent);
+  await post(p, {
+    type: 'settings', open: false, connections: [],
+    orchestration: {
+      mode: 'duo', personas: PERSONAS, colors: [], roleMaxChars: 1000,
+      duo: { source: 'default', name: 'Aristotle', error: '', philosopher: {} },
+      academy: { available: false, name: '', members: [], error: '' },
+    },
+  });
+  await p.waitForTimeout(160);
+  const after = await p.evaluate(() => document.getElementById('orchChip').textContent);
+  check('a background settings payload updates the header chip',
+    before === '● solo' && after === '◐ duo · Aristotle', { before, after });
+  const stillChat = await p.evaluate(
+    () => !document.body.classList.contains('show-settings'));
+  check('and it does not leave the chat', stillChat === true, { stillChat });
+  await p.close();
+}
+
+// I. D49kr: the Academy editor alignment — labels share one size and weight,
+//    and the controls share one height and left edge.
+{
+  const acad = teamSettings('academy', '', 'Lyceum');
+  acad.modelItems = [
+    { value: 'anthropic:claude-sonnet-4-5', label: 'claude-sonnet-4-5' },
+    { value: 'anthropic:claude-haiku-4.5', label: 'claude-haiku-4.5' },
+  ];
+  acad.defaultModel = 'anthropic:claude-haiku-4.5';
+  const p = await page(720, acad);
+  await post(p, {
+    type: 'models', hasConnections: true, items: acad.modelItems,
+    effectiveModel: 'anthropic:claude-sonnet-4-5', reasoningCapable: false,
+    reasoning: 'off', orchestration: 'academy', duo: acad.orchestration.duo,
+    academy: acad.orchestration.academy,
+    compaction: { mode: 'auto', threshold: 0.8 },
+  });
+  await p.waitForTimeout(180);
+  checkPageClean(p, 'academy alignment');
+  const r = await p.evaluate(() => {
+    const css = (e) => { const s = getComputedStyle(e); return { fs: s.fontSize, fw: s.fontWeight }; };
+    const labels = {
+      council: css(document.querySelector('.dfields .fld > label')),
+      doer: css(document.querySelector('.doer-label')),
+      field: css(document.querySelector('.duo .mrow .fld > label')),
+    };
+    const box = (e) => { const b = e.getBoundingClientRect(); return { left: +b.left.toFixed(1), height: +b.height.toFixed(1) }; };
+    const name = document.querySelector('.dname');
+    const selects = [...document.querySelectorAll('.duo .mrow .fld select.ctl')];
+    const controls = {
+      name: box(name),
+      persona: box(selects[0]),
+      model: box(selects[selects.length - 1]),
+    };
+    const doerRow = document.querySelector('.doer-row');
+    return {
+      labels,
+      controls,
+      doerLeft: +doerRow.getBoundingClientRect().left.toFixed(1),
+      doerText: doerRow.textContent,
+    };
+  });
+  check('all labels share one font size and weight',
+    r.labels.council.fs === r.labels.doer.fs
+      && r.labels.doer.fs === r.labels.field.fs
+      && r.labels.council.fw === r.labels.doer.fw
+      && r.labels.doer.fw === r.labels.field.fw, r.labels);
+  check('labels read 11.5px, normal weight', r.labels.doer.fs === '11.5px' && r.labels.doer.fw === '400', r.labels);
+  check('the council name box and the dropdowns share one height',
+    r.controls.name.height === r.controls.persona.height
+      && r.controls.name.height === r.controls.model.height, r.controls);
+  check('and one left edge with the doer row',
+    r.controls.name.left === r.controls.persona.left
+      && r.controls.name.left === r.controls.model.left
+      && r.controls.name.left === r.doerLeft, r);
+  check('the doer row reads label, model and hint on one muted line',
+    r.doerText === 'Plato’s modelclaude-sonnet-4-5changed in the chat window', r);
+  await p.close();
+}
+
+await finish('teams: chip, orchestration cards, council card, observer notices, compact tip, project rules, Academy confirm, background chip, alignment');

@@ -97,10 +97,50 @@ console.log('settings page: 9 checks passed');
 
 /* --------------------------------- project files: the plain copy (2026-12-11) */
 
+// D49kr: the heading is "Project rules", the "?" carries plain words, and the
+// default state reads "Default rules — no PLATO.md in this project yet.".
 assert.match(
   script,
-  /'Using the bundled default — no PLATO\.md in this project\.'/,
-  'the PLATO.md state names the bundled default and its cause',
+  /'Project rules'/,
+  'the block heading is Project rules',
+);
+assert.equal(
+  script.includes('Plato — project files'),
+  false,
+  'the old Plato — project files heading is gone',
+);
+assert.match(
+  script,
+  /'Rules for Plato in this project\. PLATO\.md is yours to edit; '\s*\+\s*'AGENTS\.md and CLAUDE\.md are read too when present\.'/,
+  'the tooltip is the short plain sentence',
+);
+const tipAt = script.indexOf('Rules for Plato in this project.');
+const tip = script.slice(tipAt, tipAt + 200);
+for (const jargon of [
+  'built-in',
+  'bundled',
+  'still join',
+]) {
+  assert.equal(
+    tip.includes(jargon),
+    false,
+    `the tooltip no longer says "${jargon}"`,
+  );
+}
+assert.match(
+  script,
+  /'Default rules — no PLATO\.md in this project yet\.'/,
+  'the PLATO.md state names the default rules and its cause',
+);
+assert.equal(
+  script.includes('Using the bundled default — no PLATO.md in this project.'),
+  false,
+  'the old bundled-default state line is gone',
+);
+assert.match(
+  html,
+  /\.workers-head \{[^}]*display:flex;[^}]*gap:6px;/,
+  'the heading lays out its help icon with a small gap',
 );
 assert.match(
   script,

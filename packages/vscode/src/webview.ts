@@ -970,7 +970,12 @@ export function chatHtml(
   .duo .ctl { padding:6px 9px; font-size:12.5px; font-family:inherit;
               border-radius:4px; border:1px solid var(--pl-border);
               background:var(--vscode-input-background);
-              color:var(--vscode-input-foreground); outline:none; }
+              color:var(--vscode-input-foreground); outline:none;
+              box-sizing:border-box; }
+  /* D49kr: text fields and dropdowns share one height, so the council name
+     box and the member model dropdowns line up. The small number box keeps
+     its own size. */
+  .duo input.ctl:not([type=number]), .duo select.ctl { height:30px; }
   .duo .ctl::placeholder { color:var(--vscode-input-placeholderForeground, var(--pl-muted)); }
   .duo .fld select.ctl, .duo .fld textarea.ctl,
   .duo .fld input.ctl { width:100%; box-sizing:border-box; }
@@ -1027,17 +1032,33 @@ export function chatHtml(
      moves to a second line instead of running off the panel edge. */
   .duo .dhead { flex-wrap:wrap; row-gap:6px; }
   .duo .dhead .btn { flex:none; white-space:nowrap; }
-  .duo .dhead .dname { flex:0 1 200px; min-width:110px; }
   .duo .dhead .dcount { flex:none; font-size:11.5px; color:var(--pl-muted);
                         font-variant-numeric:tabular-nums; }
   .duo .subhead { display:flex; align-items:center; gap:8px;
                   margin:2px 0 6px; font-size:11.5px; color:var(--pl-muted); }
-  /* D47e: Plato (the doer) model control — one session-wide value, shown in
-     Duo and Academy as well as the composer picker. */
-  .duo .doer-row { display:flex; align-items:center; gap:8px;
-                   margin:8px 0 2px; flex-wrap:wrap; row-gap:4px; }
-  .duo .doer-label { flex:none; font-size:12px; font-weight:600; }
-  .duo .doer-model { flex:0 1 240px; min-width:140px; }
+  /* D49kr: the top rows of the Duo/Academy editor (the council name and
+     Plato's model) sit on the same left edge as the member cards' fields, so
+     every label and control in the block lines up. */
+  .duo .dfields { padding:0 13px 0 15px; }
+  /* D47e/D49kr: Plato's model is chosen in the chat composer; Duo and Academy
+     show one read-only muted line (label, current model, hint). Its label
+     uses the same size and weight as every other field label in the block. */
+  .duo .doer-row { display:flex; align-items:baseline; gap:8px;
+                   margin:8px 0 2px; flex-wrap:wrap; row-gap:2px; }
+  .duo .doer-label { flex:none; font-size:11.5px; font-weight:400;
+                     color:var(--pl-muted); }
+  .duo .doer-name { font-size:12.5px; color:var(--vscode-editor-foreground);
+                    overflow-wrap:anywhere; }
+  .duo .doer-hint { font-size:11.5px; color:var(--pl-muted); }
+  /* D49kr: a small in-page confirm under the mode cards when Academy is
+     chosen and ACADEMY.yaml does not exist yet. */
+  .acconfirm { margin:10px 0 0; padding:10px 12px; border-radius:6px;
+               border:1px solid var(--pl-border);
+               border-left:3px solid var(--pl-accent);
+               display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .acconfirm[hidden] { display:none; }
+  .acconfirm .acconfirm-q { flex:1 1 100%; font-size:12px; line-height:1.5; }
+  .acconfirm .acconfirm-btns { display:flex; gap:8px; }
   .duo .mhead { display:flex; align-items:center; gap:8px; }
   .duo .mhead .mname { flex:1 1 auto; min-width:0; }
   .duo .mhead .mspacer { flex:1 1 auto; }
@@ -1094,7 +1115,9 @@ export function chatHtml(
      D47h: these rows wrap. The state text is long ("Using the global default
      (~/.plato/PLATO.md)") and used to crush the Open button onto two lines at a
      narrow width; now the button keeps its label and drops to its own line. */
-  .workers-head { margin-top:18px; }
+  /* D49kr: the help "?" sits a small gap right of the heading; no other
+     help icon moves. */
+  .workers-head { margin-top:18px; display:flex; align-items:center; gap:6px; }
   .workers .pf { margin-top:14px; padding-top:12px;
                  border-top:1px solid var(--pl-border); }
   .workers .pline { display:flex; align-items:center; gap:10px;
@@ -2540,6 +2563,23 @@ export function chatHtml(
   function chipOff() {
     clearStatus();
   }
+  /**
+   * D49kr: the run's clock in the CLI's standard format (statusLine
+   * formatDuration): "45s", "11m 20s", "11m", "1h 5m", "1h". Tool-call times
+   * keep spent()'s own format.
+   */
+  function fmtDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    if (seconds < 60) { return seconds + 's'; }
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    if (minutes < 60) {
+      return rest === 0 ? minutes + 'm' : minutes + 'm ' + rest + 's';
+    }
+    const hours = Math.floor(minutes / 60);
+    const remaining = minutes % 60;
+    return remaining === 0 ? hours + 'h' : hours + 'h ' + remaining + 'm';
+  }
   function refreshChip() {
     if (!busy || !runT0) { return; }
     // The bar must be up even before any setStatus has fired, or the timer
@@ -2547,8 +2587,7 @@ export function chatHtml(
     const bar = ensureStatusBar();
     if (!bar) return;
     if (statusElapsedEl) {
-      statusElapsedEl.textContent =
-        Math.floor((Date.now() - runT0) / 1000) + 's';
+      statusElapsedEl.textContent = fmtDuration(Date.now() - runT0);
     }
   }
   setInterval(refreshChip, 1000);
@@ -2849,49 +2888,22 @@ export function chatHtml(
   // Registered by doerRow(); each paints its label from currentModel/Label.
   const doerRowPaints = [];
   /**
-   * D47e: a model control for Plato (the doer) inside a mode block. It posts
-   * the same {type:'model'} message as the composer picker, so both views stay
-   * synced by construction — there is no second stored value.
+   * D47e/D49kr: Plato's model inside a mode block. It is chosen in the chat
+   * composer, so this is one read-only muted line — the label, the model in
+   * use, and where to change it. The paint hook keeps it in step when the
+   * composer picker changes the model.
    */
-  const doerRow = (intro) => {
+  const doerRow = () => {
     const row = el('div', 'doer-row');
     row.appendChild(el('span', 'doer-label', "Plato\u2019s model")); // D47f: was 'Plato — the doer'
-    const selEl = el('select', 'ctl doer-model');
+    const nameEl = el('span', 'doer-name', '');
     const paint = () => {
-      selEl.textContent = '';
-      const items = lastModelItems.slice();
-      if (currentModel && !items.some((it) => String(it.value) === currentModel)) {
-        items.push({ value: currentModel, label: currentModelLabel || currentModel });
-      }
-      for (const it of items) {
-        const o = el('option', null, String(it.label || it.value));
-        o.value = String(it.value);
-        selEl.appendChild(o);
-      }
-      selEl.value = currentModel;
+      nameEl.textContent = currentModelLabel || currentModel || '\u2014';
     };
     paint();
     doerRowPaints.push(paint);
-    selEl.addEventListener('change', () => {
-      // D47h FIX: update the ONE shared value before posting, exactly as the
-      // composer popover does (setModelSelected + post). Previously this only
-      // posted, so the shared value kept the old model; the host accepted the
-      // new one and posted its state back, whose preserve logic then re-applied
-      // that stale value and the select snapped back. Writing the shared value
-      // here makes the host echo a no-op paint of the new value.
-      const chosen = selEl.value;
-      const item = lastModelItems.find(
-        (it) => String(it.value || '') === chosen);
-      setModelSelected(
-        chosen,
-        item ? String(item.label || chosen) : (currentModelLabel || chosen),
-        item ? item.maxContext : null,
-      );
-      vsapi.postMessage({ type: 'model', value: chosen });
-    });
-    row.appendChild(selEl);
-    row.appendChild(iHelp(intro + ' Shared with this chat and every mode; '
-      + 'change it here or in the composer - it is the same setting.'));
+    row.appendChild(nameEl);
+    row.appendChild(el('span', 'doer-hint', 'changed in the chat window'));
     return row;
   };
   const renderModelPop = () => {
@@ -4610,9 +4622,32 @@ export function chatHtml(
       { id: 'academy', label: 'Academy', desc: 'Plato + a council of philosophers.' },
     ];
     const modeRow = el('div', 'modes');
+    // D49kr: this in-page confirm asks before Academy is switched on with no
+    // council file. Create and switch asks the host to write the starter
+    // council and switch; Cancel leaves the mode as it is.
+    const acConfirm = el('div', 'acconfirm');
+    acConfirm.hidden = true;
+    acConfirm.appendChild(el('div', 'acconfirm-q',
+      'Academy needs a council file (~/.plato/ACADEMY.yaml). Create the starter council (Plato + Aristotle + Pythagoras) and switch to Academy?'));
+    const acBtns = el('div', 'acconfirm-btns');
+    const hideAcConfirm = () => { acConfirm.hidden = true; };
+    acBtns.appendChild(sbtn('Create and switch', () => {
+      hideAcConfirm();
+      vsapi.postMessage({ type: 'set-orchestration', mode: 'academy', create: true });
+    }, 'primary'));
+    acBtns.appendChild(sbtn('Cancel', hideAcConfirm, 'secondary'));
+    acConfirm.appendChild(acBtns);
     for (const mode of MODES) {
       const card = el('div', 'mcard' + (orch.mode === mode.id ? ' on' : ''));
       card.addEventListener('click', () => {
+        hideAcConfirm();
+        // D49kr: Academy with no ACADEMY.yaml asks first. A file that exists
+        // (even a broken one) switches as before.
+        const acad = orch.academy || {};
+        if (mode.id === 'academy' && acad.available !== true && !acad.error) {
+          acConfirm.hidden = false;
+          return;
+        }
         vsapi.postMessage({ type: 'set-orchestration', mode: mode.id });
       });
       card.appendChild(el('div', 'mtitle', mode.label));
@@ -4620,22 +4655,19 @@ export function chatHtml(
       modeRow.appendChild(card);
     }
     oblock.appendChild(modeRow);
+    oblock.appendChild(acConfirm);
 
     // D45a-3: the worker is the one doer in every arrangement, so its
     // project-file block lives in Orchestration (shown for the active mode),
     // not as a separate top-level section. PLATO.md + AGENTS.md/CLAUDE.md
     // always join when present — there is no include opt-out.
     const w = d.workers || { noRoot: true, plato: 'default', agentsFile: null };
-    const wh = el('h3', 'shead3 workers-head', 'Plato — project files');
+    const wh = el('h3', 'shead3 workers-head', 'Project rules');
     // D47f: the explainer moved behind a "?" so the block leads with state.
-    // D49jn: the additive truth — the built-in rules always apply; a project
-    // PLATO.md replaces the bundled guidance (creating one starts it as a copy
-    // of that guidance); the agents files still join.
+    // D49kr: plain words — what the files are for, no built-in/bundled talk.
     wh.appendChild(iHelp(
-      'The built-in rules always apply. A project PLATO.md replaces the ' +
-      'bundled guidance; without one, Plato uses the bundled default. ' +
-      'Creating a PLATO.md starts it as a copy of the bundled default. ' +
-      'Your AGENTS.md / CLAUDE.md still join.'));
+      'Rules for Plato in this project. PLATO.md is yours to edit; ' +
+      'AGENTS.md and CLAUDE.md are read too when present.'));
     oblock.appendChild(wh);
     const wBlock = el('div', 'workers');
     if (w.noRoot) {
@@ -4650,7 +4682,7 @@ export function chatHtml(
           ? 'Custom — this project'
           : w.plato === 'global'
             ? 'Using the global default (~/.plato/PLATO.md)'
-            : 'Using the bundled default — no PLATO.md in this project.'));
+            : 'Default rules — no PLATO.md in this project yet.'));
       pline.appendChild(el('span', 'spacer'));
       pline.appendChild(w.plato === 'project'
         ? sbtn('Open PLATO.md', () => {
@@ -4796,27 +4828,11 @@ export function chatHtml(
         srcTxt = 'Editing ~/.plato/ACADEMY.yaml - every change saves it. '
           + 'Plato is the doer; philosophers watch, guide, and may pause or cancel.';
       } else {
-        srcTxt = 'No ~/.plato/ACADEMY.yaml yet - changes here create it. '
-          + 'A council starts with Plato plus two philosophers.';
+        srcTxt = 'No ~/.plato/ACADEMY.yaml yet - Open ACADEMY.yaml or any '
+          + 'change here saves the starter council to it.';
       }
       const head = el('div', 'dhead');
       head.appendChild(el('span', 'dt', 'Academy'));
-
-      // Council name is the block's identity, so it sits right after the
-      // title. "Lyceum" is the Greek school where a council deliberated.
-      const nameIn = el('input');
-      nameIn.type = 'text';
-      nameIn.className = 'ctl dname';
-      // D47f: the starter council is named out of the box; the placeholder
-      // repeats the suggestion for a council that was cleared by hand.
-      nameIn.value = cname;
-      nameIn.placeholder = 'Lyceum';
-      nameIn.title = 'Optional. Shown in the header chip when Academy is active.';
-      nameIn.addEventListener('change', () => {
-        cname = nameIn.value;
-        save();
-      });
-      head.appendChild(nameIn);
       head.appendChild(iHelp(srcTxt));
       head.appendChild(el('span', 'dsp'));
       head.appendChild(sbtn('Open ACADEMY.yaml', () => {
@@ -4824,15 +4840,35 @@ export function chatHtml(
       }, 'secondary'));
       acBox.appendChild(head);
 
-      // D47e: the doer is implicit. One control, two views — this row and the
-      // composer picker are the same session-wide setting.
-      acBox.appendChild(doerRow(
-        'The model Plato (the doer) runs on in Academy.'));
+      // D49kr: the council name is a labelled field on the same left edge as
+      // the member cards' fields, so its label and box line up with theirs.
+      // "Lyceum" is the Greek school where a council deliberated.
+      const nameIn = el('input');
+      nameIn.type = 'text';
+      nameIn.className = 'ctl dname';
+      // D47f: the starter council is named out of the box; the placeholder
+      // repeats the suggestion for a council that was cleared by hand.
+      nameIn.value = cname;
+      nameIn.placeholder = 'Lyceum';
+      nameIn.addEventListener('change', () => {
+        cname = nameIn.value;
+        save();
+      });
+      // D47e/D49kr: Plato's model is read-only here — it is chosen in the
+      // chat composer.
+      const topFields = el('div', 'dfields');
+      const nameFld = el('div', 'fld');
+      nameFld.appendChild(lab('Council name',
+        'Optional. Shown in the header chip when Academy is active.'));
+      nameFld.appendChild(nameIn);
+      topFields.appendChild(nameFld);
+      topFields.appendChild(doerRow());
+      acBox.appendChild(topFields);
       if (isStarter) {
         const b = el('div', 'starter');
-        b.textContent = 'No ACADEMY.yaml yet - this is a starter council '
-          + '(Aristotle + Pythagoras). Your first change saves it to '
-          + '~/.plato/ACADEMY.yaml.';
+        b.textContent = 'Starter council: Plato with Aristotle + Pythagoras. '
+          + 'Switching to Academy, opening ACADEMY.yaml, or any change here '
+          + 'saves it to ~/.plato/ACADEMY.yaml.';
         acBox.appendChild(b);
       }
 
@@ -5025,17 +5061,25 @@ export function chatHtml(
       }, 'secondary'));
       duo.appendChild(head);
 
-      // D47e: the same doer control as Academy — one session-wide model.
-      duo.appendChild(doerRow(
-        'The model Plato (the doer) runs on in Duo.'));
+      // D47e/D49kr: the same read-only Plato's model line as Academy.
+      const duoTop = el('div', 'dfields');
+      duoTop.appendChild(doerRow());
+      duo.appendChild(duoTop);
 
-      // D47f: the SAME card as Academy (one philosophy, one member). Duo keeps
-      // its "(same as Plato)" model option — that behaviour difference is
-      // deliberate and documented; only the layout is unified.
-      const modelOptions = [{ value: '', label: '(same as Plato)' }].concat(d.modelItems || []);
-      const duoOpts = modelOptions.some((o) => String(o.value) === m.model)
-        ? modelOptions
-        : modelOptions.concat([{ value: m.model, label: m.model }]);
+      // D47f/D49kr: the SAME card and the same model list as Academy — no
+      // "(same as Plato)" option. A philosopher with no model in DUO.yaml
+      // follows Plato, so the list shows Plato's current model as selected.
+      // Picking a model here stores it in DUO.yaml; leaving it untouched
+      // keeps following Plato.
+      const defModel = String(d.defaultModel || '');
+      let duoModelOptions = (d.modelItems || []).slice();
+      if (defModel && !duoModelOptions.some((o) => String(o.value) === defModel)) {
+        duoModelOptions = [{ value: defModel, label: defModel }].concat(duoModelOptions);
+      }
+      const duoSelected = m.model || defModel;
+      const duoOpts = duoModelOptions.some((o) => String(o.value) === duoSelected)
+        ? duoModelOptions
+        : duoModelOptions.concat([{ value: duoSelected, label: duoSelected }]);
       const pOpts = personas.map((p) => ({ value: p.id, label: p.name + ' - ' + p.epithet }));
       duo.appendChild(philosopherCard({
         hex: colorHex(m.color || firstUnusedColor([])),
@@ -5078,9 +5122,9 @@ export function chatHtml(
         roleHelp: 'The text the philosopher steers by. Starts from the persona role; edit it to make it your own.',
         rolePlaceholder: 'role prompt',
         modelOptions: duoOpts,
-        modelValue: m.model,
+        modelValue: duoSelected,
         modelLabel: 'Model',
-        modelHelp: 'Which model the philosopher runs on. Empty uses the same model as Plato.',
+        modelHelp: 'Which model the philosopher runs on. It starts as Plato\u2019s model; picking one here sets this philosopher\u2019s own model.',
         onModel: (v) => { m.model = v; save(); },
         pause: m.pause,
         onPause: (v) => { m.pause = v; save(); },
@@ -5095,9 +5139,8 @@ export function chatHtml(
       }, { lab, beh }));
 
       // D49hb: the compact-model tip, right under the philosopher's model
-      // picker. An empty model means "same as Plato"; once the philosopher
-      // already runs on the suggested compact model the tip has done its job.
-      const defModel = String(d.defaultModel || '');
+      // picker. An empty model follows Plato; once the philosopher already
+      // runs on the suggested compact model the tip has done its job.
       const duoTip = orch.compactTip;
       if (duoTip && typeof duoTip.text === 'string'
           && (m.model === '' || m.model === defModel)
@@ -7514,6 +7557,10 @@ export function chatHtml(
         if (Array.isArray(m.connections)) {
           applyEmptyState(m.connections.length > 0);
         }
+        // D49kr: a background settings payload still repaints the header's
+        // orchestration chip, so a mode change shows in the chat at once even
+        // while the Settings page is closed.
+        if (m.orchestration) { syncOrchChip(m.orchestration); }
         // D49v: render it if the page is already open (a refresh), or if the
         // host says this payload ANSWERS a request to see it. Any other settings
         // payload is a background refresh, and moving the view for one is how
@@ -7996,13 +8043,16 @@ export function chatHtml(
         refusedSnapshot = null;
         finish();
         const i = m.text || {};
-        const line = '\u2713 done in ' + (i.secs ?? '?') + 's \u00b7 '
+        // D49kr: the run's total time reads in the CLI's clock format.
+        const runTime =
+          typeof i.secs === 'number' ? fmtDuration(i.secs * 1000) : '?';
+        const line = '\u2713 done in ' + runTime + ' \u00b7 '
           + (i.tools === 1 ? '1 tool call' : (i.tools ?? 0) + ' tool calls')
           + (i.tok ? ' \u00b7 ' + i.tok : '')
           + (i.obs ? ' \u00b7 ' + i.obs : '')
           + (i.note ? ' \u2014 ' + i.note : '');
         addMsg('fin', null, line);
-        chipOn('\u2713 done in ' + (i.secs ?? '?') + 's', true);
+        chipOn('\u2713 done in ' + runTime, true);
         runT0 = 0;
         break;
       }

@@ -36,7 +36,7 @@ const DUO = () => academyS('duo', 1);
     before,
   );
   const payload = DUO();
-  payload.flash = 'Orchestration: duo — applies from the next run.';
+  payload.flash = 'Orchestration: Duo — applies from the next message.';
   await post(p, payload);
   await p.waitForTimeout(220);
   const after = await p.evaluate(() => {
@@ -61,7 +61,7 @@ const DUO = () => academyS('duo', 1);
     after.hidden === false &&
       after.inViewport &&
       after.inPage &&
-      /Orchestration: duo/.test(after.text),
+      /Orchestration: Duo — applies from the next message\./.test(after.text),
     after,
   );
   await post(p, DUO());

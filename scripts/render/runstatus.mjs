@@ -99,6 +99,80 @@ const snap = (p) => p.evaluate(() => {
   await p.close();
 }
 
+// D2. D49kr: the run's clock reads like the CLI's formatDuration — "45s",
+//     "11m 20s", "11m", "1h 5m", "1h" — in the ticker, the done line and the
+//     done chip. Tool-call times keep spent()'s own format.
+{
+  // The ticker after 680s (the reported "680s"): the page's Date.now is shifted
+  // so the next tick reads ~11m 20s without waiting.
+  const p = await page(620, S());
+  await send(p, 'a long job');
+  await p.evaluate(() => {
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + 678500;
+  });
+  await p.waitForTimeout(1400);
+  const ticked = await snap(p);
+  const m = /^(\d+)m (\d+)s$/.exec(ticked.elapsed || '');
+  const total = m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
+  check('the elapsed ticker uses minutes and seconds (680s, never "680s")',
+    m !== null && total >= 679 && total <= 681, ticked);
+  await p.close();
+}
+
+{
+  const cases = [
+    [3, '3s'],
+    [45, '45s'],
+    [660, '11m'],
+    [680, '11m 20s'],
+    [3600, '1h'],
+    [3900, '1h 5m'],
+    [45120, '12h 32m'],
+  ];
+  for (const [secs, want] of cases) {
+    const p = await page(620, S());
+    await send(p, 'quick job');
+    await p.evaluate((x) =>
+      window.dispatchEvent(new MessageEvent('message', { data: x })),
+    { type: 'done', text: { secs, tools: 1 } });
+    await p.waitForTimeout(180);
+    const after = await snap(p);
+    check(`the done chip reads ${want} for ${secs}s`,
+      after.text === '\u2713 done in ' + want, after);
+    const fin = await p.evaluate(
+      () => (document.querySelector('#log .msg.fin') || {}).textContent || '');
+    check(`the done line reads ${want} for ${secs}s`,
+      fin.startsWith('\u2713 done in ' + want + ' \u00b7 1 tool call'), fin);
+    await p.close();
+  }
+}
+
+{
+  // The founder's real line, in the new format.
+  const p = await page(620, S());
+  await send(p, 'a long task');
+  await p.evaluate((x) =>
+    window.dispatchEvent(new MessageEvent('message', { data: x })),
+  {
+    type: 'done',
+    text: {
+      secs: 680,
+      tools: 4,
+      tok: '211.1k tok',
+      obs: 'observer 5 checks · 1 intervention · 1 tier-blocked · 18.9k tok',
+    },
+  });
+  await p.waitForTimeout(180);
+  const fin = await p.evaluate(
+    () => (document.querySelector('#log .msg.fin') || {}).textContent || '');
+  check('the full done line reads in the CLI clock and token units',
+    fin === '\u2713 done in 11m 20s \u00b7 4 tool calls \u00b7 211.1k tok \u00b7 '
+      + 'observer 5 checks \u00b7 1 intervention \u00b7 1 tier-blocked \u00b7 18.9k tok',
+    fin);
+  await p.close();
+}
+
 // E. The footer is at most two controls, and the park is the only moment the
 // run has really stopped.
 //

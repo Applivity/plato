@@ -195,7 +195,7 @@ try {
     // next final reviews are checked and return no intervention.
     assert.equal(
       done.text?.obs,
-      'observer 8 checks · 6 interventions · 160 tok',
+      'observers 8 checks · 6 interventions · 160 tok',
       'live checks stop at each philosopher’s own two; a final review may add one',
     );
     assert.deepEqual(

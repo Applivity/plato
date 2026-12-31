@@ -3047,19 +3047,70 @@ class ChatHost {
         if (m.type === 'set-orchestration' && typeof m.mode === 'string') {
           const mode =
             m.mode === 'duo' || m.mode === 'academy' ? m.mode : 'solo';
-          // D47: let the mode switch even when Academy has no ACADEMY.yaml —
-          // the Academy block's council editor creates it on the first edit.
-          // The run-time guard (run()) still blocks actually running Academy
-          // without a council.
-          await vscode.workspace
-            .getConfiguration('plato')
-            .update(
-              'orchestration',
-              mode,
-              vscode.ConfigurationTarget.Global,
+          const cfg = vscode.workspace.getConfiguration('plato');
+          const before = cfg.get<'solo' | 'duo' | 'academy'>(
+            'orchestration',
+            'solo',
+          );
+          // D49kr: the Academy card confirms first when ~/.plato/ACADEMY.yaml
+          // does not exist. The confirm's Create and switch sends create:true;
+          // the host writes the starter council before it switches, so the
+          // mode is never left pointing at a missing file. A file that already
+          // exists is never overwritten.
+          let createdAcademy = false;
+          if (mode === 'academy' && m.create === true) {
+            const file = vscode.Uri.file(
+              join(this.homePlatoDir(), 'ACADEMY.yaml'),
             );
+            let exists = true;
+            try {
+              await vscode.workspace.fs.stat(file);
+            } catch {
+              exists = false;
+            }
+            if (!exists) {
+              try {
+                await this.writeHomeFile(
+                  'ACADEMY.yaml',
+                  this.starterAcademyBody(),
+                );
+                this.ensureHomeWatch();
+                createdAcademy = true;
+              } catch (e) {
+                void this.sendSettings(
+                  `ACADEMY.yaml could not be created — ${
+                    e instanceof Error ? e.message : 'error'
+                  }`,
+                  false,
+                  true,
+                );
+                return;
+              }
+            }
+          }
+          await cfg.update(
+            'orchestration',
+            mode,
+            vscode.ConfigurationTarget.Global,
+          );
+          if (mode === before) {
+            // The same card clicked again: nothing changed, so there is no
+            // chat line and no flash.
+            void this.sendSettings();
+            return;
+          }
+          const label =
+            mode === 'academy' ? 'Academy' : mode === 'duo' ? 'Duo' : 'Solo';
+          const line = `Orchestration: ${label} — applies from the next message.`;
+          // D49kr: the change shows in the chat at once — a muted system line
+          // in the log and on the page, and the settings payload (open:false)
+          // repaints the header chip and the Settings flash.
+          this.push({ k: 'msg', cls: 'sys', who: 'Plato', text: line });
+          this.send('notice', line);
           void this.sendSettings(
-            `Orchestration: ${mode} — applies from the next run.`,
+            createdAcademy
+              ? 'Academy council created — applies from the next message.'
+              : line,
           );
           return;
         }
@@ -3207,11 +3258,7 @@ class ChatHost {
             // editable ACADEMY.yaml — parity with open-duo. D47d: at least
             // two philosophers by default.
             try {
-              const body = emitTeamConfig({
-                name: '',
-                members: defaultAcademyMembers(this.effectiveModel()),
-              });
-              parseTeamConfig(body); // must satisfy exactly-one-worker etc.
+              const body = this.starterAcademyBody();
               await this.writeHomeFile('ACADEMY.yaml', body);
               this.ensureHomeWatch();
               void this.sendSettings();
@@ -8003,6 +8050,29 @@ class ChatHost {
     });
   }
 
+  /**
+   * D49kr: the done line's observer part. Singular and plural follow the
+   * count, as the CLI's observerSummary does: "observer 1 check ·
+   * 1 intervention", "observers 8 checks · 6 interventions".
+   */
+  private observerDoneLine(
+    observers: { agent: ObserverAgent; name: string }[],
+  ): string {
+    if (observers.length === 0) return '';
+    const checks = observers.reduce((s, o) => s + o.agent.checks, 0);
+    const interventions = observers.reduce(
+      (s, o) => s + o.agent.interventions,
+      0,
+    );
+    return (
+      `${observers.length === 1 ? 'observer' : 'observers'} ${checks} ${
+        checks === 1 ? 'check' : 'checks'
+      } · ${interventions} ${
+        interventions === 1 ? 'intervention' : 'interventions'
+      }` + this.obsExtras(observers)
+    );
+  }
+
   private obsExtras(
     observers: { agent: ObserverAgent; name: string }[],
   ): string {
@@ -8025,11 +8095,26 @@ class ChatHost {
       0,
     );
     if (tokens > 0) {
-      parts.push(`${tokens.toLocaleString('en-US')} tok`);
+      // D49kr: the same token unit the main done figure uses (k / M).
+      parts.push(fmtTokens(tokens));
     }
     // D49ii: no price in the product UI. Observer cost still reaches the run
     // record; the line reads tokens only.
     return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
+  }
+
+  /**
+   * D49kr: the starter council's ACADEMY.yaml body (Plato + Aristotle +
+   * Pythagoras). open-academy and the Academy card's "Create and switch"
+   * confirm both write this exact body.
+   */
+  private starterAcademyBody(): string {
+    const body = emitTeamConfig({
+      name: '',
+      members: defaultAcademyMembers(this.effectiveModel()),
+    });
+    parseTeamConfig(body); // must satisfy exactly-one-worker etc.
+    return body;
   }
 
   /**
@@ -10378,7 +10463,7 @@ class ChatHost {
     if (team === null && orchestration === 'academy') {
       this.refuseSend(
         ctx,
-        'Academy mode needs ~/.plato/ACADEMY.yaml — build a council in Settings → Orchestration → Academy (edits create the file), or switch to Solo/Duo.',
+        'Academy mode needs a council file (~/.plato/ACADEMY.yaml). Open Settings → Orchestration → Academy to create one, or switch to Solo or Duo.',
         'error',
       );
       return;
@@ -11931,16 +12016,7 @@ class ChatHost {
           fmtTokens(result.inputTokens + result.outputTokens),
         // D49ii: no price in the product UI. result.costUsd still goes into
         // the run record; the done row reads tokens only.
-        obs:
-          observers.length > 0
-            ? `observer ${observers.reduce(
-                (s, o) => s + o.agent.checks,
-                0,
-              )} checks · ${observers.reduce(
-                (s, o) => s + o.agent.interventions,
-                0,
-              )} interventions${this.obsExtras(observers)}`
-            : '',
+        obs: this.observerDoneLine(observers),
       });
       if (heldNotice !== null) this.send('notice', heldNotice);
     } catch (e) {
