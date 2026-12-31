@@ -13878,6 +13878,13 @@ D49iz) build the settings UI and wire the values in.
   `secretReveal.test.ts`, `paths.test.ts` pass; full core suite 68 files,
   1,735 passed | 1 skipped; CLI suite 42 files, 604 passed.
 
+- **Dated addition (2026-12-31).** D49kd (`da81ad1`) emits the protected-files
+  notice with `quiet: true`: the notice still rides the bus and the run
+  record (the audit trail), but hosts do not show it in the chat. D49kh
+  (`0567d96`) emits it right after `run-started` so the run record keeps it.
+  The notice text and `announceProtectedFiles` are unchanged. Hosts: D49ke
+  (VS Code), D49kf (CLI), D49kg (Visual Studio).
+
 **D49iy — the terminal's outside-project settings, absolute `@` completion, and one protected-files notice per conversation (not yet released; CLI; Capability; 2026-12-30).**
 
 The CLI side of D49ix.
@@ -14005,6 +14012,14 @@ Founder review of the preview window, item 4.
   suite `secrets` PASS (theme colours, placeholder, equal heights, narrow
   width, picker message); full VS Code suite 75 passed (see the round report).
 
+
+- **Dated addition (2026-12-31).** Commit `12092cf` (message "D49iu:
+  protected-files cancel check waits for the dialog and the stored list")
+  makes the cancel check wait for the picker call and assert that the stored
+  allow list is unchanged instead of a 250 ms window; it has no product
+  change. It is a mixed commit: it also carries the D49jn revert of the
+  Worker prompt view (see D49jn). The "Shown without hiding" allow list and
+  its "Add file" picker described above were removed the next day by D49jy.
 
 **D49iv — a file link reveals an open copy and never splits beside the chat (not yet released; VS Code; Repairs; 2026-12-30).**
 
@@ -14234,6 +14249,14 @@ prompt (D49jh).
   after the check. The box's VSIXInstaller did not exit after logging success
   for both Visual Studio 2026 and 2022; the founder ended those processes.
 
+- **Dated addition (2026-12-31).** The Worker prompt view this entry tests was
+  removed the same day (D49jn revert in `12092cf`, deletions in `5d9c7d9`;
+  see D49jm and D49jp), and the short-starter step of section 3a was replaced
+  by the restored PLATO.md creation. The working-notes and dead-answer tests
+  (section 6) stay valid. The Thoughts rename (D49jv), the completion-check
+  notice and the restored-window fix later reached the Visual Studio bundle
+  in `93f46eb`, `bc9bb3e`, `f8bf649`, `4ef7eb2` (D49jw/D49kc).
+
 **D49jp — Visual Studio: the restored PLATO.md open/create, the old Workers UI and the dead-answer copy (not yet released; Visual Studio; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31): the read-only Worker prompt view is removed and
@@ -14365,3 +14388,707 @@ open" also left such a pane blank.
   chat and no-conversation restore cases were each shown by their own reopen;
   window PrintWindow capture was partial while the desktop was in use, so the
   page screenshots and host logs are the evidence.
+
+**D49jb — working-vs-answer text marker (not yet released; Core; Capability; 2026-12-30).**
+
+Text written in a turn that also calls tools is narration, not the answer.
+The bus `text` event gains an optional `working?: boolean`; the loop sets
+`working: true` on text from a turn that also calls tools and omits it on the
+final answer's text. `LoopOptions.onText` passes the flag as an optional
+second argument, so existing one-argument callbacks are unchanged. The run
+record keeps the flag on narration text events; `schemaVersion` stays 1.
+
+- **Why.** Founder feedback on 79 real-project run records (2026-12-30):
+  narration and dead replies were shown and stored as the answer. The VS
+  Code (D49je) and CLI (D49jf) working-notes blocks use the flag.
+- **Files.** `packages/core/src/runtime/bus.ts`, `runtime/loop.ts`; tests
+  `packages/core/test/loop.test.ts`, `test/transcript.test.ts`.
+- **Commits.** fa69202.
+- **Verification.** Core suite (`loop.test.ts`, `transcript.test.ts`).
+
+**D49jc — dead-answer guard for a repeated or markup final reply (not yet released; Core; Repairs; 2026-12-30).**
+
+A final reply that repeats itself, or prints raw tool-call markup as prose,
+is no longer shown as the answer. `detectDeadAnswer` (pure, in
+`packages/core/src/runtime/deadAnswer.ts`) flags raw tool-call markup in a
+reply, a prose line repeated 8 or more times, or a short prose line repeated
+5 or more times when the repeated lines are more than a quarter of the reply.
+Calibrated on the 79 real-project run records, it flags all 12 dead replies
+of 2026-12-30 and no working or plain text-only answer.
+
+When a final-answer turn trips, its text is emitted as working text (D49jb);
+the first trip pushes one user-turn nudge and continues, the second ends the
+run as stuck with a plain `stuckNote` from `deadAnswerCopy.ts`. The run never
+completes on a dead reply.
+
+- **Why.** Founder feedback on the 79 run records: 12 dead runs on 2026-12-30
+  (a text-only reply repeating one line up to 74 times, 0 tool calls, run
+  marked complete).
+- **Files.** `packages/core/src/runtime/deadAnswer.ts`, `deadAnswerCopy.ts`,
+  `loop.ts`, `index.ts`; tests `packages/core/test/deadAnswer.test.ts`,
+  `test/loop.test.ts`.
+- **Commits.** 992758a.
+- **Verification.** Core suite (`deadAnswer.test.ts`; `loop.test.ts`); the
+  stop reaches the CLI (D49jf) and Visual Studio (real-window check in
+  `plato-artifacts/vs-ui-20261231/`).
+
+**D49jd — claim-without-any-tool flag (B5) and persistence prompt (not yet released; Core; Capability; 2026-12-30).**
+
+`completion-check` gains B5: it fires when the run finished zero tool calls
+and the final answer claims that a command ran or that a result was observed.
+`CompletionTimeline` now counts every finished tool call. Over the 79 run
+records B5 flags 8 of the 32 zero-tool replies, the fabricated 16:11 reply
+among them.
+
+The worker prompt gains a short "Getting unstuck" section in
+`DEFAULT_PLATO_BODY` (try other ways before asking; never state a result you
+did not run); the observer prompt says that early giving up, or asking the
+user to do what a tool could do, is a reason to send guidance; the shell
+description says that Windows runs through `cmd.exe` and gives the one-line
+PowerShell form.
+
+- **Why.** Founder feedback on the 79 run records: one fabricated answer with
+  0 tool calls.
+- **Files.** `packages/core/src/runtime/completion-check.ts`,
+  `runtime/observer.ts`, `runtime/workerRole.ts`, `tools/schemas.ts`; tests
+  `completion-check.test.ts`, `execute.test.ts`, `observer.test.ts`,
+  `workerRole.test.ts`.
+- **Commits.** b75bc0f.
+- **Verification.** Core suite; B5 measured over the 79 run records.
+
+**D49jf — working notes and the dead-answer stop in the terminal (not yet released; CLI; Capability; 2026-12-30).**
+
+The CLI uses core's `working` flag (D49jb) and dead-answer stop (D49jc).
+
+- **TUI.** Working text becomes one dim, collapsed row per consecutive block:
+  "▸ Working notes · N lines · Ctrl+O to read". Ctrl+O opens the notes in the
+  existing detail panel below the status line (bounded to 12 lines). The
+  final answer stays a normal assistant row.
+- **Log.** Working text is stored as `cls: 'work'` rows that memory never
+  reads (core's `isMessageRow` and `historyFromRows` ignore them). The `bot`
+  row is the answer alone, from the blocks committed without the working flag;
+  a run with no answer saves none. "Short notes" no longer sends narration
+  back to the model; "Full results" is unchanged.
+- **Replay.** `rowsFromLog` groups consecutive work rows and collapses them;
+  older logs (no work rows) render exactly as before.
+- **Run end.** A dead-answer stop reaches the existing stuck path and shows
+  the `stuckNote`; the repeated text appears only in the collapsed notes row,
+  never as an answer.
+- **plain and one-shot runs** write the same work rows and answer-only `bot`
+  row into a session log; their visible output is unchanged.
+- **Tests.** +10 (622 total in the CLI suite at this commit): working-note
+  grouping and collapse, the Ctrl+O panel and its bound, replay grouping and
+  memory exclusion, old-log rendering, live run rows, the dead-answer stuck
+  stop with its nudge, and the one-shot log shape.
+- **Files.** `packages/cli/src/tui/App.tsx`, `session.ts`, `host.ts`,
+  `plain.ts`, `sessions.ts`, `compaction.ts`; tests `test/session.test.ts`,
+  `test/rowView.test.ts`, `test/host.test.ts`.
+- **Why.** Founder feedback on the 79 run records.
+- **Commits.** 59c78d0.
+- **Verification.** CLI suite; real pty walk-through 33/33 for the round
+  (`plato-artifacts/D49I-pty-verify-note.md` `57fbb453…`).
+
+**D49je — working notes in the editor chat: narration collapses into a muted block and is never sent back (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+
+Text from a turn that also calls tools (core's D49jb `working` flag) and a
+degenerate reply that the dead-answer guard stops (D49jc) is stored as a
+`cls: 'work'` row the moment it commits, before that turn's tool rows. The
+webview folds consecutive work rows into one collapsible "Working notes"
+block, collapsed by default, muted, with a line count and the same rendered
+markdown on expand. Replay and History resume draw the same blocks. While a
+turn streams, the text still shows live, then folds into the block when the
+turn ends; the final answer streams and stays as the answer. The stuck branch
+shows `result.stuckNote` for the dead-answer stop.
+
+Working rows are transcript-only: core's `isMessageRow` ignores them, so
+`planRequest` and the fold never send them back to the model, and History no
+longer counts them as messages. Old logs render as before.
+
+- **Tests.** `test/work-notes.test.mjs` (35 checks: live work post, row order,
+  memory via `planRequest`, reload/History resume, dead-answer stop with no
+  bot row, History count); `scripts/render/worknotes.mjs` (replay, live
+  collapse, open and close, split at tool rows, old logs);
+  `context-compaction` 1b seeds a prior exchange.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`; tests
+  `test/work-notes.test.mjs`, `test/context-compaction.test.mjs`;
+  `scripts/render/run.mjs`, `scripts/render/worknotes.mjs`.
+- **Why.** Founder feedback on the 79 run records.
+- **Commits.** 3d4d9d4.
+- **Verification.** VS Code suite (76 at `a2e5367`); render `worknotes` suite.
+  Renamed "Thoughts" and made visually distinct by D49jv.
+
+**D49jh — additive prompt layers and the approved prompt texts P1–P9 (not yet released; Core; Capability; 2026-12-30).**
+
+Founder decision (2026-12-30): the worker prompt is additive, never replace.
+`CORE_FIXED_PROMPT` (2,105 chars at this commit) is built in and always sent
+first: identity and safety baseline, the turn contract (P1), the
+tool-call-as-text rule (P3), the evidence baseline (P4) and the precedence
+line with the tie-break (P9). `DEFAULT_PLATO_BODY` (8,470 chars) becomes the
+bundled default layer, always sent even when the user has a PLATO.md: working
+rules with the P4/P5/P6/P8 edits, Getting unstuck (P2 merged with D49jd) with
+"Absence is not proved", Talking and calling tools, the remaining P9 wording
+and the writing rule. The user PLATO.md (repo first, else `~/.plato`) and the
+agents files append after it; then mode, team, environment, skills as before.
+`PLATO_MD_TEMPLATE` is the short starter for `/system-prompt`. P7: the shell
+description names `cmd.exe` and the PowerShell forms on Windows hosts only
+(platform option).
+
+- **Superseded 2026-12-31.** The founder reversed the additive rule the next
+  day: D49jm makes the bundled guidance the default PLATO.md content and the
+  user's files replace it. `CORE_FIXED_PROMPT` stays first and always sent.
+- **Follow-ups in the same D-number.** `cf88a8e` raises the attachment-limits
+  fixture threshold to 0.95: the additive prompt made the system prompt about
+  470 tokens longer and the 400,000-character attachment then tripped in-run
+  auto-compaction at filler turn 2. `d45af3e` makes the VS Code context-ring
+  fallback count `CORE_FIXED_PROMPT` + blank line + `DEFAULT_PLATO_BODY`
+  (2,691 base prompt tokens, 4,851 total overhead, matching Core's estimate).
+- **Files.** `packages/core/src/runtime/workerRole.ts`, `loop.ts`,
+  `tools/schemas.ts`; `packages/vscode/src/contextMemory.ts`; tests
+  `workerRole.test.ts`, `loop.test.ts`, `execute.test.ts`,
+  `packages/vscode/test/attachment-limits.test.mjs`.
+- **Commits.** decac38, cf88a8e, d45af3e.
+- **Verification.** Core suite (`workerRole.test.ts`, `loop.test.ts`,
+  `execute.test.ts`); VS Code `attachment-limits.test.mjs`.
+
+**D49jj — prompt layering follow-up and the Worker prompt view (not yet released; Core and VS Code; Capability; 2026-12-30; both parts removed 2026-12-31).**
+
+Raised the same evening as D49jh; both parts were superseded on 2026-12-31 and
+removed (D49jn, D49jm). Recorded as history.
+
+- **Layering follow-up (`c8e722e`).** Layer 3 loads `~/.plato/PLATO.md` and
+  the repo PLATO.md together, broadest first, then the agents files (D46
+  global-as-fallback stops). The core fixed prompt's precedence says layer 1
+  decides how the work is done; on conventions the user's files decide over
+  the built-in guidance; if sources conflict otherwise, say which was
+  followed. A user PLATO.md byte-identical to any of 12 committed
+  `DEFAULT_PLATO_BODY` sha256 values is skipped as a former default
+  (`formerDefaults`, `isFormerDefaultBody`); a near-match stays the user's
+  layer. Exports for the view: `PLATO_MD_STARTER` (renamed),
+  `BUNDLED_GUIDANCE_VERSION`, `BUNDLED_GUIDANCE_SHA256`,
+  `estimatedPromptTokens()`, `modeParagraph()`, `teamParagraph()`,
+  `environmentParagraph()`.
+- **Worker prompt view (`3cebc06`, `68787cb`).** `/system-prompt`, the
+  Settings → Workers row and the empty-composer card open a read-only view in
+  the chat: layer 1 core prompt (fixed), layer 2 bundled guidance with
+  `BUNDLED_GUIDANCE_VERSION`, layer 3 the user's files with a character count
+  each (absent files named absent; a skipped copy marked and offered Reset),
+  then the host paragraphs, with the total assembled size and a soft warning
+  past 6,000 tokens. "Edit my PLATO.md" opens the project PLATO.md; when it
+  is missing it creates the short starter. One former-default notice per
+  workspace per file (keyed by file + sha256 in `workspaceState`) with Reset
+  to built-in, Edit and Not now; Reset saves `PLATO.md.bak` beside the file.
+  `68787cb` changes the `/system-prompt` blurb and moves the notice after
+  run-started. `prompt-view.test.mjs` 61 checks; render `promptview.mjs`.
+- **Removed 2026-12-31.** The founder reversed the additive rule; the view
+  and the former-default skip were removed (D49jn revert in `12092cf`,
+  deletions in `5d9c7d9`; D49jm, D49jp).
+- **Files.** `packages/core/src/runtime/workerRole.ts`, `loop.ts`,
+  `runtime/commands.ts`; `packages/vscode/src/extension.ts`, `promptView.ts`
+  (removed), `webview.ts`; tests `workerRole.test.ts`, `loop.test.ts`,
+  `commands.test.ts`, `packages/vscode/test/prompt-view.test.mjs` (removed),
+  `settings-page-webview.test.mjs`; `scripts/render/promptview.mjs`
+  (removed).
+- **Commits.** c8e722e, 3cebc06, 68787cb.
+- **Verification.** VS Code suite 78/78, render 48/48 at `3cebc06`; the VS
+  lane's m4b test followed (`63d4d0b`, D49jl) and was restored on 2026-12-31
+  (`ac1fd20`, D49jp).
+
+**D49ji — observer P10, digest tool-call count, empty-output note (H6) (not yet released; Core; Capability; 2026-12-30).**
+
+- **P10.** The observer's final-answer review now checks five things,
+  including whether the final answer claims that a command ran, a file was
+  read, or a result was observed when this run's tool calls do not show it.
+  The live rule says to intervene at once on a repeated sentence or
+  tool-call markup written as text.
+- **Digest.** The final-answer digest shows `TOOL CALLS IN THIS RUN`, counted
+  from the whole entries array, not the 40-entry window.
+- **H6.** A foreground shell command that exits 0 with no output returns
+  "exited 0 with no output"; the observer treats that note as no output
+  evidence.
+- Also exports `AGENT_FILE_CANDIDATES` for the host's `/system-prompt` view
+  (view removed 2026-12-31).
+- **Files.** `packages/core/src/runtime/observer.ts`, `workerRole.ts`,
+  `tools/execute.ts`, `tools/shellPlatform.ts`; tests `observer.test.ts`,
+  `execute.test.ts`.
+- **Commits.** eb3d0b5.
+- **Verification.** Core suite (`observer.test.ts`, `execute.test.ts`).
+
+**D49jk — prompt-layer overhead estimates and the `/system-prompt` blurb (not yet released; CLI and Core; Repairs; 2026-12-30/31).**
+
+- **Legacy overhead (`f777cb6`).** `LEGACY_OVERHEAD_TOKENS` in
+  `packages/cli/src/compaction.ts` counted `DEFAULT_PLATO_BODY` alone, so a
+  session saved before the context event carried a measured overhead was
+  under-counted by the core layer after D49jh. It now measures
+  `CORE_FIXED_PROMPT` + blank line + `DEFAULT_PLATO_BODY` with the host's
+  default tool set (base tools, mode request, live sessions): 4,851 tokens
+  instead of 4,278.
+- **`/system-prompt` blurb (`68787cb`).** Names the Worker prompt view and
+  moves the former-default notice after run-started. Both were reverted the
+  same day by D49jn/D49jm; the blurb returns to the old wording.
+- **The test follows the prompt (`65f3f5c`).** The CLI test compares
+  `LEGACY_OVERHEAD_TOKENS` against
+  `fixedOverheadTokens(CORE_FIXED_PROMPT + '\n\n' + DEFAULT_PLATO_BODY, tools)`
+  computed from the current core prompt (the frozen 4,851 / 4,278 literals
+  went stale when D49jm changed the wording and D49jo added text), and checks
+  that the core layer adds weight over the bundled body alone.
+- **Files.** `packages/cli/src/compaction.ts`,
+  `packages/cli/test/contextCarry.test.ts`; `packages/core/src/runtime/commands.ts`,
+  `loop.ts`, tests `commands.test.ts`, `loop.test.ts`.
+- **Commits.** f777cb6, 68787cb, 65f3f5c.
+- **Verification.** CLI suite (`contextCarry.test.ts`) and core
+  `commands.test.ts`, `loop.test.ts`.
+
+**D49jn — the Worker prompt view is reverted; `/system-prompt` opens PLATO.md again (not yet released; VS Code; Repairs; 2026-12-31).**
+
+Founder decision (2026-12-31): the read-only Worker prompt view (D49jj) is
+removed and the old UI is restored. `/system-prompt`, the Settings → Workers
+row and the empty-composer card open PLATO.md again, creating it from
+`DEFAULT_PLATO_BODY` with the old notice; the view page, its host handlers
+and the former-default notice/card are gone. Core's D49jm supplies the
+matching core behaviour (`CORE_FIXED_PROMPT` always first; the bundled
+guidance is the default PLATO.md content; a user PLATO.md replaces it).
+
+- **Mixed commits (recorded for an honest history).** This change has no
+  commit whose message names D49jn. The revert of
+  `packages/vscode/src/extension.ts` and `webview.ts` (with the settings-page
+  test and the render runner) rides in `12092cf`, whose message reads "D49iu:
+  protected-files cancel check waits for the dialog and the stored list". The
+  deletions of `packages/vscode/src/promptView.ts`,
+  `packages/vscode/test/prompt-view.test.mjs`,
+  `scripts/render/promptview.mjs` and the webview Workers wording ride in
+  `5d9c7d9`, whose message reads "D49jo: the Getting unstuck essence lives in
+  the core fixed prompt". Nothing was lost; the lanes now commit by explicit
+  path.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`, `promptView.ts`
+  (deleted), `test/prompt-view.test.mjs` (deleted),
+  `test/settings-page-webview.test.mjs`, `scripts/render/promptview.mjs`
+  (deleted), `scripts/render/run.mjs`.
+- **Verification.** The reverted state was verified by the VS lane at
+  `ac1fd20` (D49jp): macOS and Windows 10.0.10.10 host suites spike + 36/36
+  files; bundle `eff45d72…`; VSIX `Plato.Vs.0.5.53-restore-plato-md.vsix`
+  `2906c18e…`; real window on Windows 11. VS Code suite 78/78 at `d40bf3f`
+  (after the revert).
+
+**D49jm — the bundled guidance is the default PLATO.md content, not an always-sent layer (not yet released; Core; Capability; 2026-12-31).**
+
+Founder decision (2026-12-31), superseding the "bundled guidance always
+sent" rule of D49jh/D49jj. `CORE_FIXED_PROMPT` is unchanged and always first.
+The PLATO.md layer is the user's PLATO.md files when any exist (global
+`~/.plato/PLATO.md` first, then the repo file), and the bundled
+`DEFAULT_PLATO_BODY` when none exists — a user PLATO.md replaces the default
+and is not duplicated. Agents files and host paragraphs follow as before.
+
+- **Removed.** The former-default detection, skip and notice
+  (`FORMER_DEFAULT_BODY_SHA256`, `formerDefaults`, `skipped`,
+  `formerDefaultNotice`, `isFormerDefaultBody`, the loop notice) and
+  `PLATO_MD_STARTER`; a byte-identical copy is now a normal user file. The
+  `/system-prompt` blurb returns to the old wording. The precedence line
+  reads true with or without the built-in guidance present.
+- **Why.** Founder follow-up of 2026-12-31: the default PLATO.md must not be
+  a deal breaker; the behaviours Plato cannot work without live in
+  `CORE_FIXED_PROMPT` (D49jo), and the PLATO.md layer is the user's.
+- **Files.** `packages/core/src/runtime/workerRole.ts`, `loop.ts`,
+  `commands.ts`; tests `workerRole.test.ts`, `loop.test.ts`,
+  `commands.test.ts`.
+- **Commits.** a437e31.
+- **Verification.** Core suite; the layer rule is also proven on the real
+  prompt by the VS Code (D49js), CLI (D49jt) and Visual Studio (D49ju) host
+  tests.
+
+**D49jo — the Getting unstuck essence lives in the core fixed prompt (not yet released; Core; Capability; 2026-12-31).**
+
+Founder follow-up: the default PLATO.md must not be a deal breaker, so the
+behaviours Plato cannot work without stay in `CORE_FIXED_PROMPT`, which no
+user file can remove. A compact paragraph after the evidence baseline: keep
+going until the task is done or only the user can settle what is left; a
+failed call is a result (read the error, change, retry, do not resend the
+same call unchanged); try another way before asking (different command form,
+another tool, a search of the machine) and say what you tried; say what is
+unverified and never write down a result you did not see. The fuller Getting
+unstuck section stays in `DEFAULT_PLATO_BODY`. `CORE_FIXED_PROMPT` is 2,814
+chars at this commit (2,968 chars after D49jq/D49jr).
+
+- **Mixed commit (recorded for an honest history).** `5d9c7d9` also deletes
+  `packages/vscode/src/promptView.ts`,
+  `packages/vscode/test/prompt-view.test.mjs` and
+  `scripts/render/promptview.mjs` and changes the webview Workers wording —
+  the D49jn revert of the Worker prompt view. See D49jn and D49jm.
+- **Files.** `packages/core/src/runtime/workerRole.ts`, test
+  `packages/core/test/workerRole.test.ts`.
+- **Commits.** 5d9c7d9.
+- **Verification.** Core suite (`workerRole.test.ts`).
+
+**D49jq — single-source the shell fact, host-fact precedence, coupling tests (not yet released; Core; Repairs; 2026-12-31).**
+
+- **Shell description.** `shellPlatform` gains `shellDescription(platform)`,
+  derived from the same `shellInvocation` the executor runs: "cmd.exe via
+  %COMSPEC%" on win32 (the ComSpec base name when it names another
+  interpreter), "/bin/bash -c" elsewhere. `WorkerEnv` loses `shell`;
+  `environmentParagraph` uses `shellDescription` and names the root as the
+  first folder for multi-root windows.
+- **Precedence.** `CORE_FIXED_PROMPT`'s precedence adds that the fixed rules
+  and the facts Plato states about this machine, its tools and its watchers
+  decide what you can do; the user's files cannot change them.
+- **Coupling tests on the real model request.** The request_mode tool with
+  the card wording (and the prose-only wording + no tool without the option);
+  the skill tool with the Skills listing section (and neither without a
+  model-invocable skill).
+- **Files.** `packages/core/src/runtime/workerRole.ts`,
+  `tools/shellPlatform.ts`; tests `workerRole.test.ts`, `loop.test.ts`.
+- **Commits.** 0bbb822.
+- **Verification.** Core suite (`workerRole.test.ts`, `loop.test.ts`); the
+  real-host prompt tests D49js, D49jt and D49ju assert the same sentences.
+
+**D49jr — the team paragraph names what a watcher really sees in its digest (not yet released; Core; Repairs; 2026-12-31).**
+
+The old paragraph said that a watcher sees "a digest of your tool calls ...
+not tool output or the rest of the conversation". The real observer digest
+carries the latest command output, recent shell commands, a working-tree diff
+excerpt and a shortened conversation recap, so the paragraph was false. The
+paragraph now names those categories; the solo and no-watcher-started
+sentences are unchanged. A proof test builds a real `ObserverAgent` digest
+and asserts that every category the paragraph names is present in it, and
+that the old false phrases are gone.
+
+- **Files.** `packages/core/src/runtime/workerRole.ts`; test
+  `packages/core/test/workerRole.test.ts`.
+- **Commits.** 89c86ec.
+- **Verification.** Core suite (`workerRole.test.ts` proof test).
+
+**D49js — the VS Code host env follows WorkerEnv; real-prompt test for the host paragraphs (not yet released; VS Code; Repairs; 2026-12-31).**
+
+Core's D49jq changed `WorkerEnv` to `{ platform, root }` and derives the shell
+sentence from `shellDescription(platform)`. The run's env option now passes
+only `platform` and `root`.
+
+`test/host-prompt.test.mjs` reads the system prompt the model actually
+received: the stub is started with `PLATO_STUB_LOG_SYSTEM=1` and every
+assertion is on the logged `systemText` of the worker request. It checks: the
+prompt begins with `CORE_FIXED_PROMPT`; the Environment sentence names the
+real shell description for this platform and the workspace root (core's
+whole `environmentParagraph`); the Team sentence for solo, for duo with a
+started observer ("Team: 1 philosopher (Aristotle) is watching this run.")
+and for duo with an observer that cannot start ("No philosopher could start
+for this run; you are working alone."); and the layer rule — no PLATO.md
+carries the bundled `DEFAULT_PLATO_BODY`, a project PLATO.md carries its text
+and not the bundled default, with the host paragraphs still present.
+
+Mutation checks: removing the env option failed with "the Environment
+sentence names the real shell for this platform"; removing the team option
+failed with "solo carries the solo Team sentence". Restored; suite 78/78.
+
+- **Files.** `packages/vscode/src/extension.ts`; new
+  `packages/vscode/test/host-prompt.test.mjs`.
+- **Commits.** fe1e535.
+- **Verification.** VS Code suite 78/78 at `fe1e535`.
+
+**D49jt — host facts proven on the real CLI system prompt (not yet released; CLI; Repairs; 2026-12-31).**
+
+New tests capture the real system message a CLI host run sends (the `runTask`
+path through `executeTask` and the loop) and assert: it begins with
+`CORE_FIXED_PROMPT`; the Environment sentence matches `environmentParagraph`
+for the real platform and root, naming `shellDescription(process.platform)`;
+a solo run carries the solo team sentence, and a duo run names the
+philosopher that started, matching `teamParagraph`; with no PLATO.md the
+bundled default is sent, and a project PLATO.md replaces it while the host
+facts (environment, team) stay. The existing Windows/Linux environment tests
+now use `shellDescription` and the current workspace-root wording.
+
+Mutation proofs: removing the env option fails both tests on the missing
+Environment sentence; removing the team option fails them on the missing
+solo and duo team sentences.
+
+- **Files.** `packages/cli/src/host.ts`; `packages/cli/test/host.test.ts`.
+- **Commits.** 5dd6ba4.
+- **Verification.** CLI suite (42 files / 628 passed at `5005fc6`).
+
+**D49ju — Visual Studio real-host prompt test proves the host paragraphs and the layer rule (not yet released; Visual Studio; Repairs; 2026-12-31).**
+
+After Core D49jq (`WorkerEnv { platform, root }`; `shellDescription`) and VS
+Code D49js (host env without shell), `packages/vs/test/agentfiles.test.mjs`
+reads the system prompt the model actually received in the Visual Studio
+bundle and checks: the prompt begins with `CORE_FIXED_PROMPT`; the Environment
+sentence is core's `environmentParagraph` for the real platform and workspace
+root, naming the shell description for this platform; the Team sentence solo,
+duo with a started observer, duo with an observer that cannot start; the
+layer rule — no user PLATO.md carries `DEFAULT_PLATO_BODY`; a project PLATO.md
+replaces it (its text present, the bundled default absent) and the host
+paragraphs still follow.
+
+Mutation proofs: removing `env` from the host options failed with "the
+Environment sentence names the real shell"; removing `team` failed with
+"solo carries the solo Team sentence". Restored; the bundle was rebuilt to
+the same hash.
+
+- **Files.** `packages/vs/test/agentfiles.test.mjs`.
+- **Commits.** 90d450c.
+- **Verification.** macOS and Windows 10.0.10.10 host suites: spike + 36/36
+  files, exit 0 / ALL_OK at `90d450c`; shared bundle `63445f0c…`
+  (2,201,326 B); VSIX `Plato.Vs.0.5.53-worker-env.vsix` `b4ea5489…`.
+
+**D49jv — Thoughts: renamed, visually distinct from the tool chain, open while live (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+
+Founder UI feedback on the working-notes block (D49je):
+
+- The block is named "Thoughts" ("Thoughts · N lines", singular "1 line").
+- It no longer reads like the tool chain (a muted monospace line with a
+  chevron): the block is a soft tinted card with a 2px accent left rule, its
+  header is proportional italic 11.5px muted text beside a three-dot glyph,
+  and it has no chevron. The tool chain keeps its look.
+- The newest Thoughts block opens live while the run works and closes when
+  the next conversation element is appended after it (tool chain, notice,
+  answer, card): a `MutationObserver` on `#log` settles the live block on any
+  element following it, and a new live block settles the previous one. A
+  block the user toggled by hand is left as the user left it; clicking still
+  toggles. Replay (reload / History) passes `live=false` and stays collapsed.
+
+- **Tests.** `test/work-notes.test.mjs` updated for the label, the distinct
+  styles, the live flag on the work message and the `MutationObserver`;
+  render suite `scripts/render/worknotes.mjs` covers the new header and
+  style, replay closed, live open -> closed on tool chain -> new block open,
+  a user-opened earlier block staying open when the answer arrives, a
+  user-closed live block staying closed, and a notice closing the newest live
+  block.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`; tests
+  `test/work-notes.test.mjs`; `scripts/render/worknotes.mjs`.
+- **Commits.** ef8c616.
+- **Verification.** VS Code suite 78/78, render 47/47; the Visual Studio
+  bundle carries the same page (D49jw/D49kc real window).
+
+**D49jx — remove the secrets allow list (`plato.secrets.allow`) from core (not yet released; Core; Repairs; 2026-12-31).**
+
+Founder decision (2026-12-31): the secrets allow list is removed from the
+product; the extra protected names and the built-in deny-list stay.
+
+`secrets.ts` drops `allowedPaths`, the allow option of `configureSecrets`,
+`allowPathError` and the allow branch in `isSecretPath`: a file whose name
+matches a protected name is protected, full stop. `secretCopy.ts` drops the
+`plato.secrets.allow` sentence from `unmaskableRefusal` (now "Plato did not
+show <rel>: it is protected and has no KEY=value lines to hide.") and the
+permanent-alternative line from `revealCard` ("The choice lasts until the
+session ends.").
+
+- **Tests.** Allow cases removed; extra/protect kept; a formerly allow-listed
+  path is protected now and a leftover allow option is ignored.
+- **Files.** `packages/core/src/security/secrets.ts`,
+  `packages/core/src/runtime/secretCopy.ts`; tests
+  `packages/core/test/mask.test.ts`, `test/secretReveal.test.ts`.
+- **Commits.** 627d203.
+- **Verification.** Core suite (`mask.test.ts`, `secretReveal.test.ts`); the
+  VS Code side is D49jy.
+
+**D49jy — remove the "Shown without hiding" allow list from the VS Code host (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+
+Founder decision (2026-12-31): the secrets allow list is removed from the
+product; the extra protected names and the built-in deny-list stay. Core's
+D49jx removed it from core.
+
+- **webview.ts.** The Protected files section has one list, Protected names
+  (the built-in names shown and locked, the user's own names removable) with
+  its typed Add name field. The "Shown without hiding" list block and the
+  picker branch of the renderer are gone.
+- **extension.ts.** The settings payload no longer carries `secrets.allow`;
+  `applySecretPolicy` reads only `secrets.protect`; the `secrets-pick-allow`
+  and `secrets-remove-allow` handlers (and the `secrets-add-allow` branch)
+  are gone; `secretSetting`/`setSecretSetting` handle only `secrets.protect`;
+  the `allowPathError` import and the picker's `realpath` use are removed.
+- **package.json.** The `plato.secrets.allow` configuration contribution is
+  removed.
+- **Tests.** `protected-files.test.mjs` rewritten for the protected-names
+  list through the host (payload has no allow field, add/persist, edge
+  wildcard, repeat once, invalid and blank refusals change nothing, remove,
+  removing an absent name is a no-op, the removed allow-list messages are
+  ignored and raise no flash, `package.json` has no `plato.secrets.allow`);
+  copy-audit drops the `secrets.allow` entry; host-harness, no-provider-stage
+  and relay-out drop the `'plato.secrets.allow': []` fixture; the D49iu
+  picker harness helper and `picker-shim.ts` are removed with their only
+  caller.
+- **Render suites.** `secrets.mjs` asserts one list and no allow heading/help/
+  Add file/picker messages; `reveal.mjs` follows core's new card copy
+  (session-only, no allow-list sentence); `plib` fixture drops allow.
+- **Files.** `packages/vscode/package.json`, `src/extension.ts`,
+  `src/webview.ts`; `packages/vscode/test/protected-files.test.mjs`
+  (rewritten), copy-audit, host-harness, no-provider-stage, relay-out,
+  `picker-shim.ts` (removed); `scripts/render/plib.mjs`, `reveal.mjs`,
+  `secrets.mjs`.
+- **Commits.** d40bf3f.
+- **Verification.** VS Code suite 78/78, render 47/47.
+
+**D49jz — completion-check next steps, the worker nudge and one bounded continuation (not yet released; Core; Capability; 2026-12-31).**
+
+Founder approved the completion-check follow-up (2026-12-31): when a flag
+fires, the worker gets one bounded continuation turn with the flag text; if
+the flag is resolved, no notice; if the flag stands (or the nudge was used),
+the notice names the suggested next step.
+
+- **Next steps.** `completion-check` gains `completionSuggestion(flag)`, a
+  plain suggested next step per flag (for example "Run the tests, or say what
+  is unverified." / "Make the tool calls, or correct the claim.").
+  `completionNoticeLines` now reads "Completion check: <message>
+  <suggestion>".
+- **Worker nudge.** `completionNudge(flags)` builds the worker note:
+  "[plato] Completion check on your last answer:\n- <message> — <action>\nDo
+  this now, or state plainly what is unverified, then give your final answer
+  again."
+- **One bounded continuation.** `finalAnswerReview` may now return
+  `Promise<string | void>`; a non-empty string is pushed unchanged as a user
+  turn and the run continues, at most once per run (a later returned string
+  is ignored). Observer guidance draining is unchanged and both may arrive in
+  one user turn.
+- **Files.** `packages/core/src/runtime/completion-check.ts`, `loop.ts`;
+  tests `completion-check.test.ts`, `completion-gate.test.ts`.
+- **Commits.** 8686d35.
+- **Verification.** Core suite 69 files / 1,823 passed | 1 skipped at
+  `8686d35`; the hosts that use it are D49ka (VS Code) and D49kb (CLI).
+
+**D49kb — completion checks nudge the worker once before notices (CLI) (not yet released; CLI; Capability; 2026-12-31).**
+
+Parity with VS Code D49ka, on Core's D49jz: `finalAnswerReview` may return a
+string, which the loop pushes as a user-role nudge and continues for one
+bounded turn.
+
+- `completionChecksAt` now only computes B1–B5 and records the
+  completion-check event; it no longer shows notices.
+- `finalAnswerReview`: on the first flagged final answer of a run, return
+  `completionNudge(flags)` and do not show the notices or run the
+  philosophers' final review yet. On any later answer — standing flags or
+  clean — show one notice per flag with its suggestion
+  (`completionNoticeLines`) and run `reviewFinal` as before, returning
+  undefined. A per-run `completionNudged` flag keeps it to one nudge.
+- **Tests.** The nudge reaches the next request and a clean second answer
+  posts no Completion check notice (two completion-check events, the second
+  empty); a standing flag posts its notice with the suggestion; at most one
+  nudge per run (two turns even with three flagged answers available); the
+  solo and team tests now cover the nudged turn (three turns, two recorded
+  attempts, only the final answer reviewed). A mutation returning undefined
+  instead of the nudge fails the three D49kb tests (one request instead of
+  two).
+- **Files.** `packages/cli/src/host.ts`; `packages/cli/test/host.test.ts`.
+- **Commits.** 5005fc6.
+- **Verification.** CLI suite 42 files / 628 passed at `5005fc6`.
+
+**D49ka — completion-check nudge: one extra worker turn before the notice (VS Code) (not yet released; VS Code; Capability; 2026-12-31).**
+
+Core D49jz (`8686d35`): `finalAnswerReview` may return a string (a
+final-answer nudge the loop pushes as a user message, at most once per run)
+and `completionNoticeLines` carries core's suggested next step.
+
+- **Host change.** The run's completion-check path in `extension.ts` now
+  separates computing the flags (and recording the run's completion-check
+  event, as before) from showing the notices. On a final answer with flags
+  and the per-run nudge unspent, the host returns core's
+  `completionNudge(flags)` and shows no notice and no philosopher final review
+  for that provisional answer. Otherwise — no flags, or the nudge was already
+  spent — it emits `completionNoticeLines` and runs the observers with the
+  flags as before.
+- **Tests.** `completion-nudge.test.mjs` (new, host + scripted stub): (a) a
+  claim that something ran with zero tool calls trips B5; the next worker
+  request carries `core.completionNudge` exactly, the extra turn makes a real
+  tool call and a clean answer, the second completion-check event has no
+  flags and no Completion check notice is posted; (b) an ignored nudge ("All
+  tests pass." twice) trips B4 on both answers and the notice posted is
+  `completionNoticeLines(standing)` with the suggestion ("Run the tests, or
+  correct the claim."); (c) the nudge text rides exactly one worker request
+  and the worker is never asked for a third answer.
+  `completion-check.test.mjs` (solo and duo scripts now answer again after
+  the nudge; notices asserted as `completionNoticeLines(standing)`; one
+  notice per flag; the provisional answer gets no final review while the
+  standing one does). `observer-final-review-exhausted.test.mjs` and
+  `philosopher-final-answer.test.mjs` no longer claim "All tests pass." after
+  a read-only turn.
+- **Files.** `packages/vscode/src/extension.ts`; `packages/vscode/test/`
+  (`completion-nudge.test.mjs` new; completion-check,
+  observer-final-review-exhausted, philosopher-final-answer updated).
+- **Commits.** 79d3956.
+- **Verification.** VS Code suite 79/79 files pass; render suites 47/47;
+  `packages/vs` bundle builds clean.
+
+**D49kd — the notice event gains `quiet`; the protected-files notice is emitted quiet (not yet released; Core; Capability; 2026-12-31).**
+
+Founder decision (2026-12-31): the protected-files notice stays on the bus
+and in the run record (the audit trail), but hosts do not show it in the
+chat. The bus `notice` event gains an optional `quiet?: boolean`; the event
+still rides the bus and the run record, but `quiet: true` tells hosts not to
+show it. The protected-files notice sets `quiet: true`; its text and the
+`announceProtectedFiles` behaviour are unchanged; no other notice carries
+`quiet`.
+
+- **Tests.** `loop.test.ts` asserts that the singular and plural
+  protected-files notices arrive with `quiet: true`, that the text is
+  unchanged ("Read 1 protected file: .env.", "Read 2 protected files: .env,
+  local.properties."), and that a stuck notice in the same run carries no
+  `quiet`; `transcript.test.ts` asserts that a quiet notice stays in the
+  record.
+- **Files.** `packages/core/src/runtime/bus.ts`, `runtime/loop.ts`; tests
+  `packages/core/test/loop.test.ts`, `test/transcript.test.ts`.
+- **Commits.** da81ad1.
+- **Follow-up.** D49kh (`0567d96`) emits the notice after `run-started` so
+  the run record keeps it. Hosts: D49ke (VS Code), D49kf (CLI), D49kg
+  (Visual Studio).
+- **Verification.** Core suite (`loop.test.ts`, `transcript.test.ts`).
+
+**D49kh — the protected-files notice is emitted after `run-started` so the run record keeps it (not yet released; Core; Repairs; 2026-12-31).**
+
+Seeding happens before `run-started`, but the transcript writer opens its
+file on `run-started` and drops earlier events, so the quiet notice of D49kd
+never reached the run record. The notice text is computed at seeding and
+emitted right after `run-started`; `quiet: true` is unchanged.
+
+- **Tests.** A loop-level test runs the real loop with a `TranscriptWriter`
+  and asserts that the notice line is in the JSONL after `run-started` with
+  `quiet: true`.
+- **Files.** `packages/core/src/runtime/loop.ts`; test
+  `packages/core/test/loop.test.ts`.
+- **Commits.** 0567d96.
+- **Verification.** Core suite at `0567d96` (Docs re-run, clean worktree):
+  69 files, 1,826 passed | 1 skipped.
+
+**D49kf — quiet notices stay out of the CLI chat, the run record keeps them (not yet released; CLI; Capability; 2026-12-31).**
+
+`executeTask`'s notice listener skips `sink.notice` when `event.quiet` is
+true. Every CLI display path goes through it (Ink session, plain, one-shot,
+ACP). The transcript writer listens on the bus itself, so the protected-files
+notice still lands in the run record JSONL (D49kd, D49kh).
+
+- **Tests.** The one-shot host and the session cover the protected-files
+  notice: not printed, recorded with `quiet: true`, once per conversation and
+  again after `/new` and `/clear`.
+- **Files.** `packages/cli/src/host.ts`; tests `packages/cli/test/host.test.ts`,
+  `test/session.test.ts`.
+- **Commits.** 9f96cd6.
+- **Verification.** CLI suite at `9f96cd6` (Docs re-run, clean worktree):
+  42 files, 629 passed.
+
+**D49ke — quiet notices stay out of the VS Code chat: protected-files, "not checked" and "none new" (not yet released; VS Code; Capability; 2026-12-31).**
+
+Core D49kd (`da81ad1`) adds `quiet?: boolean` on the notice bus event and
+emits the protected-files notice with `quiet: true`; D49kh (`0567d96`) moves
+it after `run-started` so the run record keeps it.
+
+- **Notice handler.** In `extension.ts` the bus notice handler returns early
+  when `e.quiet` is true: no transcript `msg` row and nothing posted to the
+  page, so a reload or History never replays it. The `TranscriptWriter`
+  still takes the event from the bus; every other notice path is unchanged.
+- **Diagnostics.** `describeDiagLook` is emitted with `quiet` when the result
+  is 'not-analysed' or 'clean'; 'found' ("N new errors in …") stays visible
+  as the actionable line. The `describeDiagMisses` lines ("not checked in …")
+  are quiet too. The text and the run record are identical.
+- **Tests.** `outside-settings.test.mjs` section 11: the protected-files
+  notice is quiet — not posted to the chat, not stored as a transcript row in
+  any chat, while the run record still carries "Read 1 protected file:
+  .env." on the first run and again after a new chat, and not on the second
+  run of the same chat. New `diagnostics-notices.test.mjs` (`diag-shim.ts`,
+  `startDiagHost` in `host-harness.mjs`): a real run writes a file that
+  publishes one error (`probe.bad.ts`), one that publishes clean
+  (`probe.clean.js`) and one that never publishes (`probe.unknown.txt`); the
+  record keeps all three lines, with `quiet: true` on "none new" and "not
+  checked" and not on "1 new error"; the chat and the stored transcript rows
+  carry only the "1 new error" line; the visible error still reaches the
+  model in the tool result.
+- **Files.** `packages/vscode/src/extension.ts`;
+  `packages/vscode/test/outside-settings.test.mjs`,
+  `test/diagnostics-notices.test.mjs` (new), `test/diag-shim.ts` (new),
+  `test/host-harness.mjs`.
+- **Commits.** 7288df8.
+- **Verification.** VS Code suite 80/80 files pass; `packages/vs` shared
+  bundle builds clean.
