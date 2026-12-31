@@ -1701,6 +1701,13 @@ type Entry =
    */
   | { k: 'msg'; cls: string; who: string; text: string;
       /**
+       * D49ki: working notes only — the model's thinking time for the turn the
+       * note came from, in milliseconds (from turn-started to the text). The
+       * Thoughts block shows the sum of its notes' times, and a row without
+       * it (an older log) shows no time.
+       */
+      ms?: number;
+      /**
        * D49je: `cls: 'work'` is working notes — the model's narration from a
        * turn that also calls tools. It is TRANSCRIPT-ONLY: core's
        * `isMessageRow` accepts only `you`, `bot` and `in`, so the row stays in
@@ -10520,6 +10527,9 @@ class ChatHost {
     // title arrives a second or two into the run, not after it.
     void this.maybeGenerateTitle(conn, apiKey, ref, task);
     const started = Date.now();
+    // D49ki: the moment the current turn began, for a working note's time.
+    // The run start covers the first turn; turn-started moves it per turn.
+    let turnStartedAt = started;
     let toolsUsed = 0;
     // D49as: the plan as the run last set it. Empty until the model writes one.
     let lastPlan: TodoItem[] = [];
@@ -11397,6 +11407,8 @@ class ChatHost {
     // segment to a finished message in #log, so notices/tools land BETWEEN
     // turns in true chronological order.
     bus.on((e) => {
+      // D49ki: every turn's start is the clock a working note is timed from.
+      if (e.type === 'turn-started') turnStartedAt = Date.now();
       if (e.type === 'turn-started' && e.turn > 1) {
         this.send('turn', {});
         // D49j: a turn cut short mid-stream leaves uncommitted preview text.
@@ -11719,12 +11731,16 @@ class ChatHost {
               // it never goes back to the model as an assistant message.
               const text = this.replyBuffer + t;
               this.replyBuffer = '';
-              this.push({ k: 'msg', cls: 'work', who: 'Plato', text });
+              // D49ki: the note's time is the model's thinking time for this
+              // turn — from turn-started to the text arriving.
+              const ms = Math.max(0, Date.now() - turnStartedAt);
+              this.push({ k: 'msg', cls: 'work', who: 'Plato', text, ms });
               void this.panel.webview.postMessage({
                 type: 'work',
                 text,
                 html: renderMarkdown(text),
                 t: Date.now(),
+                ms,
               });
               return;
             }

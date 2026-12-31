@@ -49,29 +49,37 @@ const has = (text, why) => ok(script.includes(text), why);
 
 /* ------------------------------------------------------------- the page */
 
-has("function addWorkItem(html, text, at, live) {", 'the page has the Thoughts block builder');
+has("function addWorkItem(html, text, at, live, ms) {", 'the page has the Thoughts block builder taking the note time');
 has("className = 'work-block';", 'a Thoughts block is a .work-block');
 has("className = 'msg work-summary';", 'its header is a .msg.work-summary button');
-has("'Thoughts' + (n > 0 ?", 'the header says Thoughts and a line count');
+// The page template decodes \u00b7 to the middle dot in the shipped script.
+has("(n === 1 ? 'Thought' : 'Thoughts') + (time ? ' · ' + time : '')",
+  'the header says Thought for one line, Thoughts for more, then the summed time');
+has("const time = untimed === 0 && totalMs > 0 ? spent(totalMs) : '';",
+  'the block time is the sum of its notes and is off when any note is untimed');
 has("if (t.cls === 'work') {", 'replay draws a stored work row as a Thoughts block');
 has("case 'work': {", 'the live work message folds the streamed text into the block');
-has("addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true);",
-  'the live message passes live=true so the newest block opens while the run works');
-has("addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false);",
-  'replay passes live=false so a reload shows every block collapsed');
+has("addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true, m.ms);",
+  'the live message passes live=true and the note time so the newest block opens while the run works');
+has("addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false, t.ms);",
+  'replay passes live=false and the stored note time so a reload shows the same blocks collapsed');
 has("function setWorkOpen(wrap, open) {", 'one helper opens and closes a block');
 has("function settleThoughts() {", 'the newest live block settles when the next element arrives');
 has('new MutationObserver((records) => {', 'the page watches for the next element after the live block');
-// D49jv: distinct from the tool chain — proportional italic header, tinted card
-// with an accent left rule, a three-dot glyph; the tool chain keeps its look.
+// D49jv/D49ki: distinct from the tool chain by the accent left rule and the
+// three-dot glyph beside muted proportional text — no tint, no italics.
 ok(
-  html.includes('.msg.work-summary { color:var(--pl-muted); font-size:11.5px; line-height:1.6;\n                      font-style:italic; font-family:inherit;'),
-  'the Thoughts header is muted, italic and proportional (not the tool chain\'s monospace)',
+  html.includes('.msg.work-summary { color:var(--pl-muted); font-size:11.5px; line-height:1.6;\n                      font-family:inherit;'),
+  'the Thoughts header is muted proportional small text (not the tool chain\'s monospace)',
 );
+const workSummaryRule = html.slice(html.indexOf('.msg.work-summary {'), html.indexOf('}', html.indexOf('.msg.work-summary {')));
+ok(!workSummaryRule.includes('italic'), 'the Thoughts header is not italic');
+const workBlockRule = html.slice(html.indexOf('.work-block {'), html.indexOf('}', html.indexOf('.work-block {')));
 ok(
-  html.includes('.work-block { margin:2px 0 12px; padding:3px 8px 4px 10px;\n                border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border));\n                background:color-mix(in srgb, var(--pl-accent) 6%, transparent);'),
-  'the Thoughts block is a soft tinted card with an accent left rule',
+  workBlockRule.includes('border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border));'),
+  'the Thoughts block keeps its accent left rule',
 );
+ok(!workBlockRule.includes('background'), 'the Thoughts block has no background tint');
 ok(html.includes("glyph.className = 'think-glyph';"), 'the header has its own three-dot glyph');
 ok(html.includes('.msg.tool-summary { color:var(--pl-muted); font-size:10.5px; line-height:1.6;\n                      font-family:var(--vscode-editor-font-family, monospace);'),
   'the tool chain keeps its muted monospace line');
@@ -80,6 +88,7 @@ ok(
   html.includes('.msg.bot.work-note { color:var(--pl-muted); font-size:12px;'),
   'the notes themselves are muted',
 );
+ok(!html.includes("' line' : ' lines'"), 'the header no longer carries a line count');
 
 /* ------------------------------------------------------------- the host */
 
@@ -107,6 +116,9 @@ try {
     {
       text: 'Let me read the file.',
       calls: [{ tool: 'read_file', args: { path: 'sample.txt' } }],
+      // D49ki: the stub holds the turn for 300 ms, so the note's time is the
+      // model's thinking time (turn-started to the text) and not zero.
+      delayMs: 300,
     },
     { text: 'Final answer here.' },
   ], []);
@@ -130,6 +142,11 @@ try {
     'the live page is told to fold the narration into a working block: '
       + JSON.stringify(workPosts),
   );
+  ok(
+    typeof workPosts[0].ms === 'number' && workPosts[0].ms >= 250,
+    'the live work message carries the note time, the 300 ms thinking time: '
+      + JSON.stringify(workPosts[0].ms),
+  );
 
   const log = storedLog();
   const workRows = log.filter((e) => e.k === 'msg' && e.cls === 'work');
@@ -139,6 +156,12 @@ try {
       && workRows[0].who === 'Plato'
       && typeof workRows[0].t === 'number',
     'the narration is stored as one work row: ' + JSON.stringify(workRows),
+  );
+  ok(
+    typeof workRows[0].ms === 'number' && workRows[0].ms >= 250
+      && workRows[0].ms === workPosts[0].ms,
+    'the stored work row keeps the same note time ms the page was sent: '
+      + JSON.stringify({ stored: workRows[0].ms, live: workPosts[0].ms }),
   );
   const workAt = log.indexOf(workRows[0]);
   const toolAt = log.findIndex((e) => e.k === 'tool' && e.tool === 'read_file');
@@ -238,6 +261,10 @@ try {
       && typeof rWork[0].html === 'string'
       && rWork[0].html.includes('<p>Let me read the file.</p>'),
     'resume replays the work row with rendered markdown: ' + JSON.stringify(rWork),
+  );
+  ok(
+    rWork[0].ms === workRows[0].ms && typeof rWork[0].ms === 'number',
+    'resume replay carries the same note time ms: ' + JSON.stringify(rWork[0].ms),
   );
   ok(
     restored.log.some((e) => e.k === 'msg' && e.cls === 'bot' && e.text === 'Final answer here.'),

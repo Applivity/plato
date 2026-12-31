@@ -1396,19 +1396,18 @@ export function chatHtml(
   /* D49fj: room under a reply for its copy control, and the air the answers
      were missing. The person's own turn keeps its measured bubble spacing. */
   .msg.bot { position:relative; margin:18px 0 14px; padding-bottom:20px; }
-  /* D49je / D49jv: Thoughts. The model's narration while it works is muted
-     and folded into one quiet block. It must not read like the tool chain (a
-     muted monospace line with a chevron), so it is a soft tinted card with a
-     thin accent left rule, and its header is proportional italic text beside
-     a three-dot glyph. The newest block stays open while the run works and
-     collapses when the next element arrives; a click still toggles. The notes
-     themselves are the same rendered markdown, smaller and muted. */
+  /* D49je / D49jv / D49ki: Thoughts. The model's narration while it works is
+     muted and folded into one quiet block. The distinction from the tool
+     chain (a muted monospace line with a chevron) is the thin accent left
+     rule and the three-dot glyph beside muted proportional small text — no
+     background tint, no italics (founder, 2026-12-31). The newest block stays
+     open while the run works and collapses when the next element arrives; a
+     click still toggles. The notes themselves are the same rendered markdown,
+     smaller and muted. */
   .work-block { margin:2px 0 12px; padding:3px 8px 4px 10px;
-                border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border));
-                background:color-mix(in srgb, var(--pl-accent) 6%, transparent);
-                border-radius:0 6px 6px 0; }
+                border-left:2px solid color-mix(in srgb, var(--pl-accent) 55%, var(--pl-border)); }
   .msg.work-summary { color:var(--pl-muted); font-size:11.5px; line-height:1.6;
-                      font-style:italic; font-family:inherit;
+                      font-family:inherit;
                       background:none; border:0; padding:1px 0; margin:0;
                       display:block; width:100%; text-align:left; cursor:pointer; }
   .msg.work-summary .think-glyph { display:inline-flex; align-items:center;
@@ -7486,9 +7485,14 @@ export function chatHtml(
   function paintWorkHead(wrap) {
     const line = wrap.querySelector('.msg.work-summary');
     const n = Number(wrap.dataset.lines || 0);
+    // D49ki: "Thought" for one line, "Thoughts" for more, then the summed
+    // thinking time like a tool row shows its own — and no time at all when
+    // any note in the block has none (the tool chain's "all or nothing" rule).
+    const untimed = Number(wrap.dataset.untimed || 0);
+    const totalMs = Number(wrap.dataset.ms || 0);
+    const time = untimed === 0 && totalMs > 0 ? spent(totalMs) : '';
     line.textContent = '';
-    // D49jv: a three-dot glyph, not the tool chain's chevron: at a glance the
-    // tinted card and italic header read as the model thinking, not as calls.
+    // D49jv: a three-dot glyph, not the tool chain's chevron.
     const glyph = document.createElement('span');
     glyph.className = 'think-glyph';
     glyph.setAttribute('aria-hidden', 'true');
@@ -7497,7 +7501,7 @@ export function chatHtml(
       + '<circle cx="12.6" cy="8" r="1.4"/></svg>';
     line.appendChild(glyph);
     line.appendChild(document.createTextNode(
-      'Thoughts' + (n > 0 ? ' \u00b7 ' + n + (n === 1 ? ' line' : ' lines') : '')));
+      (n === 1 ? 'Thought' : 'Thoughts') + (time ? ' \u00b7 ' + time : '')));
   }
 
   /** D49jv: open or close one Thoughts block; header, body and title agree. */
@@ -7528,6 +7532,8 @@ export function chatHtml(
     const wrap = document.createElement('div');
     wrap.className = 'work-block';
     wrap.dataset.lines = '0';
+    wrap.dataset.ms = '0';
+    wrap.dataset.untimed = '0';
     const line = document.createElement('button');
     line.type = 'button';
     line.className = 'msg work-summary';
@@ -7559,7 +7565,7 @@ export function chatHtml(
    * live opens the newest block while the run works; replay passes false so
    * a reload or History shows everything collapsed.
    */
-  function addWorkItem(html, text, at, live) {
+  function addWorkItem(html, text, at, live, ms) {
     flushToolBuffer();
     let wrap = openWorkBlock;
     const joining = wrap !== null && log.lastElementChild === wrap;
@@ -7574,6 +7580,13 @@ export function chatHtml(
     note.innerHTML = html; // host-built, escape-first (D25a)
     body.appendChild(note);
     wrap.dataset.lines = String(Number(wrap.dataset.lines || 0) + workLineCount(text));
+    // D49ki: the block's time is the SUM of its notes' thinking times; one
+    // note without a number turns the time off for the whole block.
+    if (typeof ms === 'number' && Number.isFinite(ms)) {
+      wrap.dataset.ms = String(Number(wrap.dataset.ms || 0) + ms);
+    } else {
+      wrap.dataset.untimed = String(Number(wrap.dataset.untimed || 0) + 1);
+    }
     paintWorkHead(wrap);
     scanPaths(note);
     decorateCopy(note);
@@ -7919,7 +7932,7 @@ export function chatHtml(
         const el = document.getElementById('streaming');
         if (el) { el.remove(); }
         streaming = false;
-        addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true);
+        addWorkItem(String(m.html || ''), String(m.text || ''), m.t, true, m.ms);
         refreshChip();
         setStatus('Plato is thinking');
         break;
@@ -8265,7 +8278,7 @@ export function chatHtml(
         // D49je: working notes replay as the collapsed block they collapsed
         // into live; the host sent their rendered markdown with the row.
         if (t.cls === 'work') {
-          addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false);
+          addWorkItem(String(t.html || ''), String(t.text || ''), t.t, false, t.ms);
           break;
         }
         if (t.cls === 'bot' && t.html) {
