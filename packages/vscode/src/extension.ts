@@ -11634,15 +11634,10 @@ class ChatHost {
         approve: (req) => this.approve(req),
         // D49dk: what the model knows about this machine. Appended after the
         // body, so a project PLATO.md cannot delete it: a model that assumes
-        // the wrong shell writes commands that cannot run.
-        env: {
-          platform: process.platform,
-          shell:
-            process.platform === 'win32'
-              ? 'cmd.exe via %COMSPEC%'
-              : '/bin/bash -c',
-          root,
-        },
+        // the wrong shell writes commands that cannot run. D49jq: the host
+        // passes only the platform and the root; core derives the shell
+        // sentence from the same invocation the shell tool runs.
+        env: { platform: process.platform, root },
         // D49dk: a path outside the project — read OR write — asks here, at the
         // moment the model tries. The host decides whether to ask; core only
         // offers.
