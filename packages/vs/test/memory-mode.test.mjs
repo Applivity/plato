@@ -1,19 +1,21 @@
 /**
- * Plato Memory host test (2026-12-20).
+ * D49kq (after Core D49kn / VS Code D49ko): Full results is the only memory
+ * mode; the Plato Memory UI and the plato.memory.mode setting are gone.
  *
- * What it proves through the sidecar, without Visual Studio:
- *   - the settings payload carries memory.defaultMode and follows the
- *     plato.memory.mode setting;
- *   - changing the setting writes settings.json and survives a sidecar reload;
- *   - the setting default applies to a new chat, while an existing chat keeps
- *     its own per-chat mode (legacy chats stay Short notes);
- *   - set-memory-mode changes one chat only, Full to Short deletes saved raw
- *     results from local workspaceState, and raw results never enter the
- *     shared History file or settings.json;
+ * What it proves through the real sidecar bundle (VS shim, stdio):
+ *   - the generated VS defaults no longer carry plato.memory.mode (nor
+ *     plato.secrets.allow), and the bundle carries no set-memory-mode /
+ *     set-memory-default handler or memory controls;
+ *   - a fresh chat runs Full results: the memory payload says full, the
+ *     settings payload's memory.defaultMode says full; the removed UI messages
+ *     are ignored (no mode change, no setting written, no per-chat mode key);
+ *   - a chat stored with memoryMode 'short' loads as full (the payload says
+ *     full, its log is restored and the stored key is left untouched);
  *   - workspaceState deletes a key on update(key, undefined), keeps large raw
  *     values across reload, and leaves no temp file behind.
  *
- * It does NOT prove the C# shell, the WebView2 page or live model runs.
+ * It does NOT prove the C# shell, the WebView2 page or live model runs (the
+ * shared host tests prove the raw replay and the removed UI).
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -235,136 +237,90 @@ const seedTabState = (overrides = {}) => ({
 
 let failure = null;
 try {
+  /* ---- generated defaults and the bundle carry no memory setting/UI ---- */
+  const defaultsPath = join(HERE, '..', 'host', 'defaults.ts');
+  const defaults = readFileSync(defaultsPath, 'utf8');
+  assert.ok(
+    !defaults.includes('plato.memory.mode') && !defaults.includes('plato.secrets.allow'),
+    'the generated VS defaults carry neither plato.memory.mode nor plato.secrets.allow',
+  );
+  const bundleText = readFileSync(BUNDLE, 'utf8');
+  assert.ok(
+    !bundleText.includes('set-memory-mode') &&
+      !bundleText.includes('set-memory-default') &&
+      !bundleText.includes('ctxb-memory-controls'),
+    'the bundle has no memory mode handler or memory controls',
+  );
+
   /* ==================================================================== */
-  /* 1. Setting default, new chat, reload persistence                     */
+  /* 1. Fresh chat runs Full results; the removed messages are ignored    */
   /* ==================================================================== */
   {
-    const dir = join(STATE, 'main');
+    const dir = join(STATE, 'fresh');
     mkdirSync(dir, { recursive: true });
     const settingsPath = join(dir, 'settings.json');
     const workspacePath = join(dir, 'window.json');
     const sharedPath = join(dir, 'chats.json');
     writeFileSync(settingsPath, JSON.stringify(BASE_SETTINGS), 'utf8');
-    writeFileSync(
-      workspacePath,
-      JSON.stringify(
-        seedTabState({
-          'plato.chat.tab-main.log': [
-            { k: 'msg', cls: 'you', who: 'You', text: 'Existing question' },
-            { k: 'msg', cls: 'bot', who: 'Plato', text: 'Existing answer' },
-          ],
-          'plato.chat.tab-main.title': 'Existing chat',
-        }),
-        null,
-        2,
-      ),
-      'utf8',
-    );
 
-    const sidecar = new Sidecar('main', settingsPath, workspacePath, sharedPath);
-    const { restore, memory } = await sidecar.openAndReady();
-    assert.equal(restore.tabId, 'tab-main', 'the existing tab is restored');
+    const sidecar = new Sidecar('fresh', settingsPath, workspacePath, sharedPath);
+    const { memory } = await sidecar.openAndReady();
     assertMemoryShape(
       memory,
-      { mode: 'short', defaultMode: 'short', hasRaw: false, pending: null },
-      'existing legacy chat starts short',
+      { mode: 'full', defaultMode: 'full', hasRaw: false, pending: null },
+      'a fresh chat runs Full results',
     );
-
     const settings = await sidecar.openSettingsPayload();
     assert.equal(
       settings.memory?.defaultMode,
-      'short',
-      'the settings payload carries memory.defaultMode',
-    );
-
-    // Change the default from the Settings page. It writes the real setting
-    // file and must not move the open chat.
-    await sidecar.request('webview.message', {
-      message: { type: 'set-memory-default', value: 'full' },
-    });
-    await waitFor(
-      () => readJson(settingsPath)['plato.memory.mode'] === 'full',
-      'plato.memory.mode in settings.json',
-    );
-    const settingsAfter = await sidecar.openSettingsPayload();
-    assert.equal(
-      settingsAfter.memory?.defaultMode,
       'full',
-      'the settings payload follows the new default',
-    );
-    await waitFor(
-      () => readJson(workspacePath)['plato.chat.tab-main.memoryMode'] === 'short',
-      'the existing chat keeps its own short mode',
+      "the settings payload's memory.defaultMode says full",
     );
 
-    // A new chat takes the current default and archives the old chat with
-    // its own mode.
-    let from = sidecar.posts.length;
+    // The old UI messages (removed) are ignored: no mode switch, no notice,
+    // no setting written, no per-chat mode key.
+    const from = sidecar.posts.length;
     await sidecar.request('webview.message', {
-      message: { type: 'newChat', fromHeader: true },
+      message: { type: 'set-memory-mode', value: 'short' },
     });
-    const empty = await sidecar.waitPost(
-      (m) => m.type === 'restore' && Array.isArray(m.log) && m.log.length === 0,
-      'the empty new chat',
-      from,
-    );
-    assert.equal(empty.title, '', 'the new chat has no title');
-    const newMemory = await sidecar.waitPost(
-      (m) => m.type === 'memory',
-      'the new chat memory post',
-      from,
-    );
-    assertMemoryShape(
-      newMemory,
-      { mode: 'full', defaultMode: 'full', hasRaw: false, pending: null },
-      'new chat takes the setting default',
-    );
-    await waitFor(
-      () => readJson(workspacePath)['plato.chat.tab-main.memoryMode'] === 'full',
-      'the new chat mode in workspaceState',
-    );
-    const archived = (readJson(sharedPath)['plato.chatSessions'] || [])[0];
-    assert.ok(archived, 'the old chat was archived');
-    assert.equal(archived.memoryMode, 'short', 'the archived chat keeps its mode');
+    await sidecar.request('webview.message', {
+      message: { type: 'set-memory-default', value: 'short' },
+    });
+    await sleep(400);
     assert.equal(
-      JSON.stringify(archived).includes('raw'),
+      sidecar.posts.slice(from).some((m) => m?.type === 'memory' && m.mode === 'short'),
       false,
-      'the shared History row carries no raw results',
+      'set-memory-mode is ignored: no short memory post',
+    );
+    const latestMemory = sidecar.posts.filter((m) => m?.type === 'memory').at(-1);
+    assertMemoryShape(
+      latestMemory,
+      { mode: 'full', defaultMode: 'full' },
+      'the chat stays full after the removed messages',
+    );
+    assert.equal(
+      'plato.memory.mode' in readJson(settingsPath),
+      false,
+      'set-memory-default is ignored: no plato.memory.mode written',
+    );
+    const raw = readJson(workspacePath);
+    assert.ok(
+      !Object.keys(raw).some((k) => k.endsWith('.memoryMode')),
+      'no per-chat mode key is written',
     );
     await sidecar.stop();
-
-    // Reload the sidecar from disk: the setting and this chat's mode survive.
-    const reloaded = new Sidecar(
-      'main-reload',
-      settingsPath,
-      workspacePath,
-      sharedPath,
-    );
-    const afterReload = await reloaded.openAndReady();
-    assertMemoryShape(
-      afterReload.memory,
-      { mode: 'full', defaultMode: 'full', hasRaw: false, pending: null },
-      'the chat mode survives reload',
-    );
-    const reloadSettings = await reloaded.openSettingsPayload();
-    assert.equal(
-      reloadSettings.memory?.defaultMode,
-      'full',
-      'the setting default survives reload',
-    );
-    await reloaded.stop();
   }
 
   /* ==================================================================== */
-  /* 2. Existing chat keeps its mode under a different setting default    */
+  /* 2. A chat stored with memoryMode short loads as full                 */
   /* ==================================================================== */
   {
-    const dir = join(STATE, 'existing-short');
+    const dir = join(STATE, 'stored-short');
     mkdirSync(dir, { recursive: true });
     const settingsPath = join(dir, 'settings.json');
     writeFileSync(
       settingsPath,
-      JSON.stringify({ ...BASE_SETTINGS, 'plato.memory.mode': 'full' }),
+      JSON.stringify({ ...BASE_SETTINGS, 'plato.memory.mode': 'short' }),
       'utf8',
     );
     const workspacePath = join(dir, 'window.json');
@@ -376,7 +332,7 @@ try {
             { k: 'msg', cls: 'you', who: 'You', text: 'Older question' },
             { k: 'msg', cls: 'bot', who: 'Plato', text: 'Older answer' },
           ],
-          'plato.chat.tab-main.title': 'Explicit short chat',
+          'plato.chat.tab-main.title': 'Old short chat',
           'plato.chat.tab-main.memoryMode': 'short',
         }),
         null,
@@ -385,181 +341,33 @@ try {
       'utf8',
     );
     const sidecar = new Sidecar(
-      'existing-short',
+      'stored-short',
       settingsPath,
       workspacePath,
       join(dir, 'chats.json'),
     );
-    const { memory } = await sidecar.openAndReady();
+    const { restore, memory } = await sidecar.openAndReady();
+    assert.equal(restore.tabId, 'tab-main', 'the stored chat is restored');
+    assert.ok(
+      restore.log.some((e) => e.text === 'Older answer'),
+      'its history is kept',
+    );
     assertMemoryShape(
       memory,
-      { mode: 'short', defaultMode: 'full', hasRaw: false, pending: null },
-      'an existing chat keeps short while the default is full',
+      { mode: 'full', defaultMode: 'full', hasRaw: false, pending: null },
+      'a chat stored as short loads as full (the setting is ignored)',
     );
-    await sleep(150);
+    await sleep(200);
     assert.equal(
       readJson(workspacePath)['plato.chat.tab-main.memoryMode'],
       'short',
-      'the stored per-chat mode is unchanged',
+      'the stored per-chat key is neither read nor written (left as it was)',
     );
     await sidecar.stop();
   }
 
   /* ==================================================================== */
-  /* 3. Per-chat switch and Full to Short raw deletion                    */
-  /* ==================================================================== */
-  {
-    const dir = join(STATE, 'raw');
-    mkdirSync(dir, { recursive: true });
-    const settingsPath = join(dir, 'settings.json');
-    const workspacePath = join(dir, 'window.json');
-    const sharedPath = join(dir, 'chats.json');
-    writeFileSync(
-      settingsPath,
-      JSON.stringify({ ...BASE_SETTINGS, 'plato.memory.mode': 'short' }),
-      'utf8',
-    );
-    const rawKey = 'plato.chatMemory.chat-full';
-    writeFileSync(
-      workspacePath,
-      JSON.stringify(
-        seedTabState({
-          'plato.chat.tab-main.log': [
-            { k: 'msg', cls: 'you', who: 'You', text: 'Question' },
-            { k: 'msg', cls: 'bot', who: 'Plato', text: 'Answer' },
-          ],
-          'plato.chat.tab-main.title': 'Full chat',
-          'plato.chat.tab-main.chatId': 'chat-full',
-          'plato.chat.tab-main.memoryMode': 'full',
-          [rawKey]: [
-            { role: 'user', content: [{ type: 'text', text: 'raw stored result' }] },
-            { role: 'assistant', content: [{ type: 'text', text: 'raw answer' }] },
-          ],
-        }),
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    writeFileSync(
-      sharedPath,
-      JSON.stringify(
-        {
-          'plato.chatSessions': [
-            {
-              id: 'chat-full',
-              title: 'Full chat',
-              ts: '2026-12-20T00:00:00.000Z',
-              memoryMode: 'full',
-              log: [
-                { k: 'msg', cls: 'you', who: 'You', text: 'Question' },
-                { k: 'msg', cls: 'bot', who: 'Plato', text: 'Answer' },
-              ],
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-
-    const sidecar = new Sidecar('raw', settingsPath, workspacePath, sharedPath);
-    const { memory } = await sidecar.openAndReady();
-    assertMemoryShape(
-      memory,
-      { mode: 'full', defaultMode: 'short', hasRaw: true, pending: null },
-      'a full chat with raw results reports hasRaw',
-    );
-    const stored = readJson(workspacePath);
-    assert.deepEqual(stored[rawKey], [
-      { role: 'user', content: [{ type: 'text', text: 'raw stored result' }] },
-      { role: 'assistant', content: [{ type: 'text', text: 'raw answer' }] },
-    ]);
-    assert.equal(
-      readFileSync(sharedPath, 'utf8').includes('raw stored result'),
-      false,
-      'raw results are absent from the shared History file',
-    );
-    assert.equal(
-      readFileSync(settingsPath, 'utf8').includes('raw stored result'),
-      false,
-      'raw results are absent from settings.json',
-    );
-
-    // Full -> Short removes the raw results from local storage and updates the
-    // linked History row's mode, without moving the setting default.
-    let from = sidecar.posts.length;
-    await sidecar.request('webview.message', {
-      message: { type: 'set-memory-mode', value: 'short' },
-    });
-    const toShort = await sidecar.waitPost(
-      (m) => m.type === 'memory' && m.mode === 'short',
-      'the short memory post',
-      from,
-    );
-    assertMemoryShape(
-      toShort,
-      { mode: 'short', defaultMode: 'short', hasRaw: false, pending: null },
-      'Full to Short clears hasRaw',
-    );
-    await waitFor(
-      () => readJson(workspacePath)[rawKey] === undefined,
-      'raw results removed from workspaceState',
-    );
-    assert.equal(
-      readJson(workspacePath)['plato.chat.tab-main.memoryMode'],
-      'short',
-      'the chat mode key is short',
-    );
-    const sharedAfter = readJson(sharedPath);
-    assert.equal(sharedAfter['plato.chatSessions'][0].memoryMode, 'short');
-    assert.equal(
-      JSON.stringify(sharedAfter).includes('raw stored result'),
-      false,
-      'the shared History row never receives raw results',
-    );
-    assert.equal(
-      readJson(settingsPath)['plato.memory.mode'],
-      'short',
-      'a per-chat change does not write the setting default',
-    );
-
-    // Short -> Full on this existing chat changes only this chat.
-    from = sidecar.posts.length;
-    await sidecar.request('webview.message', {
-      message: { type: 'set-memory-mode', value: 'full' },
-    });
-    const toFull = await sidecar.waitPost(
-      (m) => m.type === 'memory' && m.mode === 'full',
-      'the full memory post',
-      from,
-    );
-    assertMemoryShape(
-      toFull,
-      { mode: 'full', defaultMode: 'short', hasRaw: false, pending: null },
-      'Short to Full keeps the chat mode full while the default is short',
-    );
-    await waitFor(
-      () =>
-        readJson(workspacePath)['plato.chat.tab-main.memoryMode'] === 'full',
-      'the per-chat mode key updated to full',
-    );
-    assert.equal(
-      readJson(sharedPath)['plato.chatSessions'][0].memoryMode,
-      'full',
-      'the linked History row follows the chat mode',
-    );
-    assert.equal(
-      readJson(settingsPath)['plato.memory.mode'],
-      'short',
-      'the setting default is still short',
-    );
-    await sidecar.stop();
-  }
-
-  /* ==================================================================== */
-  /* 4. Shim workspaceState: delete, large write, atomic temp cleanup     */
+  /* 3. Shim workspaceState: delete, large write, atomic temp cleanup     */
   /* ==================================================================== */
   {
     const { WorkspaceMemento } = require(BUNDLE);
@@ -596,7 +404,7 @@ try {
     );
   }
 
-  console.log('PASS Plato Memory host');
+  console.log('PASS Plato Memory host: Full results default, short-notes UI and setting gone');
 } catch (error) {
   failure = error;
 } finally {
