@@ -15689,3 +15689,81 @@ is no longer over the pane` at 03:53:09.
   CviConnector (`start-cvi-kq.cmd`): Plato 6, header "Plato deepseek-flash",
   chip "◐ duo · Aristotle", restored conversation (68,838 characters), sidecar
   from `tpjs31f1.11i`.
+
+**D49ky — the observer digest says the diff blocks cover this run only; the repeat rule is strengthened (not yet released; Core; Repairs; 2027-01-01).**
+
+Founder's real run "go for F2 please": 3 of the 4 observer guidances were
+the same false alarm about `F1/ConnectorService.cs` (it was modified in the
+previous run, so the run-start baseline diff could not show it); each cost a
+turn and an approval card. The 4th guidance (a stash active before a probe)
+was correct.
+
+- **Digest labels.** "WORKING TREE DIFF — changes made during THIS run only
+  (actual files, earlier uncommitted changes are not shown; truncated):";
+  the clean line "WORKING TREE DIFF: no tracked changes were made during this
+  run (earlier uncommitted work is not shown; files may still be modified
+  from before the run)."; "EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE
+  WORKING TREE DIFF ABOVE (truncated):".
+- **Prompt rules.** The WORKING TREE DIFF and CHANGED FILES SINCE RUN START
+  blocks list only changes made during this run, against the run-start
+  baseline; a file absent from them may still carry changes from before the
+  run. Never tell the coder that earlier work is missing, or ask it to check
+  or re-verify a file for that reason — the coder's own command output (`git
+  status`, `git diff`, build) is the evidence of earlier state. A point that
+  repeats anything in GUIDANCE SENT SO FAR must be `noop`; send it again only
+  when new evidence shows a previously raised point was acted on and did not
+  hold. A working-tree diff change since the last guidance is new evidence,
+  but it reopens a point only when it shows the earlier guidance was acted on
+  and did not hold.
+- **Tests.** `observer.test.ts` (+60 lines) pins the labels, the clean line
+  and the prompt rules. `1814320` updates the CLI tests (`host.test.ts`,
+  `team.test.ts`) to the new wording.
+- **Files.** `packages/core/src/runtime/observer.ts`; tests
+  `packages/core/test/observer.test.ts`, `packages/cli/test/host.test.ts`,
+  `packages/cli/test/team.test.ts`.
+- **Commits.** 6b543ed, 1814320.
+- **Verification.** Core suite at `1cf3a63` (Docs re-run, clean worktree): 69
+  files, 1,835 passed | 1 skipped; CLI suite at `1cf3a63`: 42 files, 624
+  passed.
+
+**D49kz — Settings opens at once; "Plato's model" help icon; Compact word (not yet released; VS Code and Visual Studio; Repairs; 2027-01-01).**
+
+Founder findings (2026-12-31) on the shared webview and host, tested in
+Visual Studio.
+
+- **Settings opens at once.** The gear draws the Settings pane immediately:
+  the open handler no longer awaits Copilot model validation (a listing plus
+  one probe per unknown model) before any payload reaches the page.
+  `sendSettings` is split into `learnSettingsSlow` (Copilot state, key
+  presence, project-rule files) and `settingsPayload` (synchronous state plus
+  those slow facts); `openSettings` posts a payload with `open:true`
+  synchronously from the last learned facts (or a guess that claims no
+  Copilot state it has not read), then learns and repaints in the background
+  with `open:false`, and repaints again after validation. A background
+  refresh re-renders the open pane in place: open sections, scroll, what the
+  user typed (text fields carried over by their position in the body) and the
+  focused field's caret are kept.
+- **"Plato's model" row.** Settings → Duo/Academy: the read-only row is now
+  label + "?" help icon + model name. Inline words "changed in the chat
+  window" are removed; the "?" tooltip reads "Plato's model can be changed in
+  the chat window."
+- **Compact button.** Context popover: the Compact button shows the word
+  "Compact" beside its icon; the custom `#ctxb-tt` bubble and its
+  mouseenter/mousemove/mouseleave wiring are removed; the native title
+  "Compact now" and aria-label stay.
+- Also folds in the D49ky test follow-up (`philosopher-evidence.test.mjs`
+  pins the new core digest headings and clean line).
+- **Tests.** New `settings-open-fast.test.mjs` (gate on the Copilot listing:
+  the open payload is posted before validation, the refreshes arrive
+  afterwards, a warm open during a run is synchronous); `copilot-host.test.mjs`
+  waits on the validated card; `settings-page-webview.test.mjs` pins the new
+  copy, the Compact button and the open handler order; render suites
+  `modelsync`, `teams`, `context`, `compaction`.
+- **Files.** `packages/vscode/src/extension.ts`, `webview.ts`;
+  `packages/vscode/test/` (`settings-open-fast.test.mjs` new; copilot-host,
+  fake-lm-vscode, philosopher-evidence, settings-page-webview updated);
+  `scripts/render/compaction.mjs`, `context.mjs`, `modelsync.mjs`,
+  `teams.mjs`.
+- **Commits.** e5e27af.
+- **Verification.** VS Code suite 83/83 files; render 47/47; `packages/vs`
+  bundle builds clean.
