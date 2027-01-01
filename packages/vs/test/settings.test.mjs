@@ -446,7 +446,11 @@ try {
     method: 'webview.message',
     params: { message: { type: 'openSettings' } },
   });
-  const reloadPayload = (
+  // D49lb (D49kz): the open payload now arrives at once from the state the
+  // host already holds (the stored settings), and the learned facts — key
+  // presence and the model list — follow in the background refresh with
+  // open:false, which repaints the open pane in place.
+  const reloadOpen = (
     await waitFor(
       (m) =>
         m.method === 'webview.post' &&
@@ -455,16 +459,28 @@ try {
       'the reload settings payload',
     )
   ).params.message;
-  assert.equal(reloadPayload.defaultModel, 'localhost:o4-mini');
-  assert.equal(reloadPayload.reasoning, 'medium');
-  assert.equal(reloadPayload.compaction?.threshold, 0.7);
+  assert.equal(reloadOpen.defaultModel, 'localhost:o4-mini');
+  assert.equal(reloadOpen.reasoning, 'medium');
+  assert.equal(reloadOpen.compaction?.threshold, 0.7);
   assert.equal(
-    reloadPayload.compaction?.idle,
+    reloadOpen.compaction?.idle,
     true,
     'the settings payload carries the idle choice',
   );
-  assert.equal(reloadPayload.respectGitignore, true);
-  assert.deepEqual(reloadPayload.secrets.extra, ['*.m3a-secret']);
+  assert.equal(reloadOpen.respectGitignore, true);
+  assert.deepEqual(reloadOpen.secrets.extra, ['*.m3a-secret']);
+  const reloadPayload = (
+    await waitFor(
+      (m) =>
+        m.method === 'webview.post' &&
+        m.params.message?.type === 'settings' &&
+        m.params.message.open === false &&
+        m.params.message.connections?.[0]?.keyStatus === 'set',
+      'the reload settings refresh payload',
+    )
+  ).params.message;
+  assert.equal(reloadPayload.defaultModel, 'localhost:o4-mini');
+  assert.equal(reloadPayload.compaction?.threshold, 0.7);
   assert.equal(reloadPayload.connections[0].keyStatus, 'set');
   assert.deepEqual(
     [...reloadPayload.connections[0].models].sort(),

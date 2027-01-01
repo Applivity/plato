@@ -270,15 +270,22 @@ function writeAcademy() {
 async function choose(host, mode) {
   const mark = posts.length;
   host.receive({ type: 'set-orchestration', mode });
+  const label = { solo: 'Solo', duo: 'Duo', academy: 'Academy' }[mode] ?? mode;
+  const expected = `Orchestration: ${label} — applies from the next message.`;
+  // D49lb (D49kz): Settings refreshes in the background after it opens, so a
+  // settings payload for the new mode can arrive without the flash before
+  // the payload that carries it. Wait for the flash payload itself.
   const chosen = await waitPost(
-    (m) => m.type === 'settings' && m.orchestration?.mode === mode,
+    (m) =>
+      m.type === 'settings' &&
+      m.orchestration?.mode === mode &&
+      m.flash === expected,
     `the settings payload to show ${mode}`,
     mark,
   );
-  const label = { solo: 'Solo', duo: 'Duo', academy: 'Academy' }[mode] ?? mode;
   assert.equal(
     chosen.flash,
-    `Orchestration: ${label} — applies from the next message.`,
+    expected,
     'the picker says when the choice applies',
   );
   await waitSettings(
