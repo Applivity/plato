@@ -134,7 +134,7 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
     };
   });
   check('the council card renders', card !== null, card);
-  check('it names the council', card && card.name === 'Team Lyceum', card);
+  check('its heading is simply Team', card && card.name === 'Team', card);
   check('it lists every member',
     card && card.rows.map((r) => r.name).join(',') === 'Aristotle,Diogenes', card);
   check('every member is tagged as an observer',
@@ -146,6 +146,32 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
     card
       && card.rows[0].tiers.join(',') === 'guidance'
       && card.rows[1].tiers.join(',') === 'guidance,pause,cancel', card);
+  const hasUnnamed = await p.evaluate(() => document.body.innerText.includes('unnamed'));
+  check('the card never says unnamed', hasUnnamed === false, hasUnnamed);
+  // D49lc: any name still renders the same plain heading.
+  await post(p, { type: 'team', name: '', members: [] });
+  await p.waitForTimeout(160);
+  const emptyName = await p.evaluate(() => {
+    const cards = document.querySelectorAll('.team-card .team-name');
+    return cards.length ? cards[cards.length - 1].textContent : null;
+  });
+  check('an empty team name reads just Team', emptyName === 'Team', emptyName);
+  await p.close();
+}
+
+// C2. D49lc: an Academy with no name shows the default name "Lyceum" as the
+//     value of the Academy name field (not only as a placeholder).
+{
+  const fixture = teamSettings('academy', '', '');
+  const p = await page(720, fixture);
+  checkPageClean(p, 'default academy name');
+  const f = await p.evaluate(() => {
+    const nameIn = document.querySelector('.dname');
+    return { value: nameIn.value, placeholder: nameIn.placeholder };
+  });
+  check('an unnamed Academy file shows Lyceum as the name value',
+    f.value === 'Lyceum', f);
+  check('the placeholder stays Lyceum', f.placeholder === 'Lyceum', f);
   await p.close();
 }
 

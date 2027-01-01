@@ -8208,7 +8208,8 @@ class ChatHost {
    */
   private starterAcademyBody(): string {
     const body = emitTeamConfig({
-      name: '',
+      // D49lc: the default Academy is named, so no surface ever says "unnamed".
+      name: 'Lyceum',
       members: defaultAcademyMembers(this.effectiveModel()),
     });
     parseTeamConfig(body); // must satisfy exactly-one-worker etc.
@@ -8299,7 +8300,8 @@ class ChatHost {
       }
       return {
         available: true,
-        name: team.name,
+        // D49lc: a file with no name is shown as the default name everywhere.
+        name: team.name.trim() || 'Lyceum',
         members: team.members.map((m) => ({
           name: m.name,
           kind: m.kind,
@@ -10586,15 +10588,17 @@ class ChatHost {
     }
     const useAcademy = orchestration === 'academy' && team !== null;
     if (useAcademy && team) {
-      this.send('notice', `Academy "${team.name || 'unnamed'}" active`);
+      // D49lc: the run-start notice names the team, with the default name
+      // when an existing ACADEMY.yaml has none; the card below is headed just
+      // "Team" (the page never appends a name).
+      const teamName = team.name.trim() || 'Lyceum';
+      this.send('notice', `Academy "${teamName}" active`);
       // D49ch: this payload is NOT a text message, so it must not go through
       // `send()`. That helper wraps its argument in `{ type, text }`, and the
-      // page reads the team card's name and members at the top level — so every
-      // council run rendered "Team unnamed" with no rows. Structured payloads
-      // (`restore`, `settings`, `queue`) are posted flat; this is one of them.
+      // page reads the team card's name and members at the top level.
       void this.panel.webview.postMessage({
         type: 'team',
-        name: team.name,
+        name: teamName,
         members: team.members.map((m) => ({
           name: m.name,
           kind: m.kind,

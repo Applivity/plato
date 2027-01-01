@@ -272,3 +272,44 @@ assert.match(openBlock.slice(validateAt), /this\.sendSettings\(\)/,
   'a background refresh follows the validation');
 
 console.log('settings page: D49kz copy and fast-open pins ok');
+
+/* ------------- D49lc: the default Academy is Lyceum; one word, "Team" */
+
+assert.equal(script.includes("'unnamed'"), false, 'the page script never says unnamed');
+assert.match(
+  script,
+  /h\.textContent = 'Team';/,
+  'the team card heading is simply Team — no name appended',
+);
+assert.equal(script.includes("'Team ' +"), false, 'the page never appends a name to Team');
+assert.match(
+  script,
+  /let cname = String\(st\.name \|\| ''\) \|\| 'Lyceum';/,
+  'the Academy name field falls back to Lyceum as its value',
+);
+assert.equal(
+  extSrc.includes("|| 'unnamed'"),
+  false,
+  'the host never falls back to the word unnamed',
+);
+assert.match(
+  extSrc,
+  /private starterAcademyBody\(\): string \{\s*const body = emitTeamConfig\(\{\s*\/\/[^\n]*\n\s*name: 'Lyceum',/,
+  'the default Academy file is written with the name Lyceum',
+);
+assert.match(
+  extSrc,
+  /this\.send\('notice', `Academy "\$\{teamName\}" active`\);/,
+  'the run-start notice stays, named from teamName',
+);
+assert.match(
+  extSrc,
+  /const teamName = team\.name\.trim\(\) \|\| 'Lyceum';/,
+  'an unnamed file is shown as Lyceum in the notice and team payload',
+);
+assert.ok(
+  (extSrc.match(/team\.name\.trim\(\) \|\| 'Lyceum'/g) || []).length >= 2,
+  'the team payload and the Settings payload both show Lyceum for an unnamed file',
+);
+
+console.log('settings page: D49lc default Academy name and Team word ok');

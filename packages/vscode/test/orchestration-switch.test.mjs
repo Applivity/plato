@@ -149,12 +149,15 @@ const host = await startHost({
     'the default Academy names Aristotle and Pythagoras');
   eq((text.match(/^  - name: /gm) || []).length, 2,
     'the default Academy has two philosophers (Plato is the implicit doer)');
+  ok(/^academy:\n  name: Lyceum$/m.test(text),
+    'the default Academy is named Lyceum in the file');
   ok(
     noticesOf(from).some((m) => m.text === LINE_ACADEMY),
     'the mode change posts the Academy chat line',
   );
   const st = settings.orchestration.academy;
   ok(st && st.available === true, 'the payload reports the Academy file as available');
+  eq(st.name, 'Lyceum', 'the payload names the default Academy Lyceum');
   eq(st.members.filter((m) => m.kind === 'philosopher').length, 2,
     'two philosophers are in the default Academy');
 
@@ -184,8 +187,8 @@ const host = await startHost({
   );
   // Take the file the host wrote and change its name; it stays valid.
   const custom = readFileSync(academyFile, 'utf8').replace(
-    /^academy:\n/m,
-    'academy:\n  name: MyAcademy\n',
+    /^  name: Lyceum$/m,
+    '  name: MyAcademy',
   );
   writeFileSync(academyFile, custom, 'utf8');
   const from = posts.length;
@@ -263,8 +266,66 @@ const host = await startHost({
   ok(/Aristotle/.test(readFileSync(academyFile, 'utf8')), 'the written file is the default Academy');
   ok(String(done.text.obs).startsWith('observers 2 checks'),
     'both default philosophers watched the run');
-  // Let the run slot free before the next ask (startRun ignores a second ask
-  // while the previous run is still unwinding).
+  ok(/^academy:\n  name: Lyceum$/m.test(readFileSync(academyFile, 'utf8')),
+    'the run-time default file is named Lyceum');
+  // D49lc: the run-start notice names the team with the default name, then
+  // the team card payload carries the same name (the card heading is just
+  // "Team" on the page).
+  const teamPost = posts.slice(mark).find((m) => m.type === 'team');
+  eq(teamPost?.name, 'Lyceum', 'the team card payload carries the default name');
+  const activeNotices = posts.slice(mark).filter(
+    (m) => m.type === 'notice' && /^Academy ".*" active$/.test(String(m.text)),
+  );
+  eq(activeNotices.length, 1, 'one run-start Academy notice is posted');
+  eq(activeNotices[0]?.text, 'Academy "Lyceum" active',
+    'the run-start notice names the default Academy');
+  ok(
+    !posts.slice(mark).some((m) => String(m.text ?? '').includes('unnamed')),
+    'nothing posted at run start says unnamed',
+  );
+  await new Promise((r) => setTimeout(r, 300));
+}
+
+// 3b. An existing ACADEMY.yaml with no name is displayed as "Lyceum"
+//     everywhere: the settings payload and the team card.
+{
+  const body = readFileSync(academyFile, 'utf8').replace(/^  name: Lyceum\n/m, '');
+  ok(!/name: Lyceum/.test(body), 'the test file has no academy name line');
+  writeFileSync(academyFile, body, 'utf8');
+  const stFrom = posts.length;
+  host.receive({ type: 'openSettings' });
+  const settings = await waitPost(
+    (m) => m.type === 'settings' && m.orchestration?.academy?.available === true,
+    'the settings payload for an unnamed file',
+    stFrom,
+  );
+  eq(settings.orchestration.academy.name, 'Lyceum',
+    'an unnamed Academy file is shown as Lyceum in Settings');
+  await setScript(
+    [{ text: 'Done again.' }],
+    [{ action: 'noop' }, { action: 'noop' }, { action: 'noop' }],
+  );
+  const mark = posts.length;
+  host.receive({ type: 'ask', text: 'Say hello again.' });
+  const done = await waitPost(
+    (m) => m.type === 'done' || m.type === 'error',
+    'the run with an unnamed Academy file to finish',
+    mark,
+    30_000,
+  );
+  eq(done.type, 'done', `the run continues: ${String(done.text || '')}`);
+  const teamPost = posts.slice(mark).find((m) => m.type === 'team');
+  eq(teamPost?.name, 'Lyceum', 'the team payload shows Lyceum for an unnamed file');
+  const activeNotices = posts.slice(mark).filter(
+    (m) => m.type === 'notice' && /^Academy ".*" active$/.test(String(m.text)),
+  );
+  eq(activeNotices.length, 1, 'one run-start Academy notice is posted');
+  eq(activeNotices[0]?.text, 'Academy "Lyceum" active',
+    'the run-start notice shows Lyceum for an unnamed file');
+  ok(
+    !posts.slice(mark).some((m) => String(m.text ?? '').includes('unnamed')),
+    'nothing posted says unnamed for an unnamed file',
+  );
   await new Promise((r) => setTimeout(r, 300));
 }
 

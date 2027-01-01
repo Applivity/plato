@@ -4803,7 +4803,8 @@ export function chatHtml(
       }
       // D47f: a real default so the field is never a blank box — the starter
       // council is already named, like duo's philosopher is already Aristotle.
-      let cname = String(st.name || '') || (isStarter ? 'Lyceum' : '');
+      // D49lc: an Academy with no name shows the default name as its value.
+      let cname = String(st.name || '') || 'Lyceum';
       let nameSeq = 1;
       const uniqueName = (base) => {
         if (!members.some((x) => x.name === base)) return base;
@@ -8791,7 +8792,8 @@ export function chatHtml(
     card.className = 'team-card';
     const h = document.createElement('div');
     h.className = 'team-name';
-    h.textContent = 'Team ' + (m.name || 'unnamed');
+    // D49lc: the card heading is simply Team — no name appended.
+    h.textContent = 'Team';
     card.appendChild(h);
     for (const mem of m.members || []) {
       const row = document.createElement('div');
