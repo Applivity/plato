@@ -905,7 +905,7 @@ describe('the observer sees the real working-tree diff from a CLI run (D49hh)', 
       );
 
       expect(seen).toHaveLength(2);
-      expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+      expect(seen[0]).toContain('WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):');
       expect(seen[0]).toContain('-old = 1');
       expect(seen[0]).toContain('+new = 2');
       expect(seen[1]).toContain('FINAL ANSWER REVIEW');

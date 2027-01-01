@@ -670,10 +670,10 @@ describe('philosopher context (D49hd)', () => {
     await watchers.reviewTurn();
 
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen[0]).toContain('WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):');
     expect(seen[0]).toContain('+ CODE_LINE = 1');
     // a.py is already in the real diff, so its tool-arg excerpt is not repeated.
-    expect(seen[0]).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(seen[0]).toContain('EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE WORKING TREE DIFF ABOVE (truncated):');
     expect(seen[0]).toContain('--- new_test.py');
     expect(seen[0]).not.toContain('--- a.py\nCODE_LINE');
     // A successful command supersedes the earlier failure.
@@ -915,7 +915,7 @@ describe('philosopher context (D49hd)', () => {
     });
     await watchers.reviewTurn();
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen[0]).toContain('WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):');
     expect(seen[0]).toContain(
       'EDIT TOOL CHANGES SINCE YOUR LAST CHECK (the diff above is truncated):',
     );
@@ -932,8 +932,8 @@ describe('philosopher context (D49hd)', () => {
     diff = { text: '', truncated: false };
     await watchers.reviewTurn();
     expect(seen).toHaveLength(2);
-    expect(seen[1]).toContain('WORKING TREE DIFF: no tracked changes.');
-    expect(seen[1]).not.toContain('WORKING TREE DIFF (actual files');
+    expect(seen[1]).toContain('WORKING TREE DIFF: no tracked changes were made during this run (earlier uncommitted work is not shown; files may still be modified from before the run).');
+    expect(seen[1]).not.toContain('WORKING TREE DIFF — changes made during THIS run only');
     expect(checks[1]?.evidence).toBeUndefined();
   });
 
