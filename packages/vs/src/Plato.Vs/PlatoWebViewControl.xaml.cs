@@ -140,6 +140,7 @@ namespace Plato.Vs
         private readonly List<RECT> _occludedRects = new List<RECT>();
         private bool _clipApplied;
         private string _clipNote = "";
+        private string _occlusionTrace = "";
 
         internal PlatoWebViewControl(
             SidecarHost sidecar,
@@ -1612,6 +1613,10 @@ namespace Plato.Vs
                 {
                     covers.Add(bounds);
                 }
+                else if (_occlusionTrace.Length > 0)
+                {
+                    _occlusionTrace += " [no bounds for " + occluder.GetType().Name + "]";
+                }
             }
 
             if (covers.Count > 0)
@@ -1632,7 +1637,8 @@ namespace Plato.Vs
 
                 _occludedRects.Clear();
                 _occludedRects.AddRange(covers);
-                var note = DescribeOcclusion(occluders, covers);
+                var note = DescribeOcclusion(occluders, covers) +
+                    (_occlusionTrace.Length > 0 ? "; " + _occlusionTrace : "");
                 if (entering)
                 {
                     _clipNote = note;
@@ -1848,17 +1854,19 @@ namespace Plato.Vs
         }
 
         /// <summary>
-        /// D49la: returns the top-level visuals from other branches of the
-        /// tree that cover a sample point inside this pane. Each result is the
-        /// highest ancestor of the hit visual below the branch this control
-        /// lives in: for an auto-hide flyout that is the flyout's own
-        /// container (AutoHideWindowContentControl), so its bounds are the
-        /// visible flyout and not the whole dock or window. An empty list
-        /// means nothing is over the pane.
+        /// D49la: returns the visible panels from other branches of the tree
+        /// that cover a sample point inside this pane. Each result is the
+        /// highest ancestor of the hit visual whose rendered bounds still
+        /// contain the point (see OccludingPanelFor): for an auto-hide flyout
+        /// that is the flyout itself (AutoHideHwndContentControl), so its
+        /// bounds are the visible flyout and not the dock, the auto-hide
+        /// channel or the whole window. An empty list means nothing is over
+        /// the pane.
         /// </summary>
         private List<DependencyObject> FindOccludingVisuals()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            _occlusionTrace = "";
             var found = new List<DependencyObject>();
             var root = (PresentationSource.FromVisual(this) as HwndSource)?.RootVisual as Visual;
             if (root == null)
@@ -1911,10 +1919,15 @@ namespace Plato.Vs
                     continue;
                 }
 
-                var branch = OccludingBranch(visual);
-                if (!found.Contains(branch))
+                var panel = OccludingPanelFor(visual, root, point);
+                if (!found.Contains(panel))
                 {
-                    found.Add(branch);
+                    if (_occlusionTrace.Length == 0)
+                    {
+                        _occlusionTrace = TraceHit(visual, panel, root, point);
+                    }
+
+                    found.Add(panel);
                 }
             }
 
@@ -1922,33 +1935,131 @@ namespace Plato.Vs
         }
 
         /// <summary>
-        /// The highest ancestor of the hit visual that is not on this
-        /// control's own line up to the root. Its bounds are the covering
-        /// panel, not the individual element under the sample point.
+        /// One line for the log: the sample point that hit another panel,
+        /// the visual under it and its first ancestors with render sizes, up
+        /// to the panel that covers the pane.
         /// </summary>
-        private DependencyObject OccludingBranch(DependencyObject visual)
+        private static string TraceHit(
+            DependencyObject visual,
+            DependencyObject panel,
+            Visual root,
+            Point point)
         {
+            var text = new StringBuilder();
+            try
+            {
+                var screen = root.PointToScreen(point);
+                text.Append("hit ").Append(visual.GetType().Name)
+                    .Append(" at ").Append((int)screen.X).Append(',').Append((int)screen.Y);
+            }
+            catch (Exception)
+            {
+                text.Append("hit ").Append(visual.GetType().Name);
+            }
+
+            var node = visual;
+            for (var depth = 0; node != null && depth < 8; depth += 1)
+            {
+                text.Append(" <- ").Append(node.GetType().Name);
+                if (node is UIElement element)
+                {
+                    text.Append('[').Append((int)element.RenderSize.Width)
+                        .Append('x').Append((int)element.RenderSize.Height).Append(']');
+                }
+
+                if (ReferenceEquals(node, panel))
+                {
+                    text.Append(" (panel)");
+                    break;
+                }
+
+                node = ParentOf(node);
+            }
+
+            return text.ToString();
+        }
+
+        /// <summary>
+        /// D49la: the visible panel that covers the hit point: the highest
+        /// ancestor of the hit visual whose rendered bounds still contain the
+        /// point, without crossing into this control's own branch or a layer
+        /// that spans the whole Visual Studio window.
+        ///
+        /// An auto-hide flyout is laid out on a Canvas inside the bottom
+        /// auto-hide channel (a 27 px strip). The channel's layout bounds do
+        /// not contain the flyout, so walking up by containment stops at the
+        /// flyout itself (the AutoHideHwndContentControl, 1588x300) and not at
+        /// the channel the branch under DockRoot would have named.
+        /// </summary>
+        private DependencyObject OccludingPanelFor(
+            DependencyObject visual,
+            Visual root,
+            Point rootPoint)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!(visual is Visual))
+            {
+                return visual;
+            }
+
+            Point screen;
+            try
+            {
+                screen = root.PointToScreen(rootPoint);
+            }
+            catch (Exception)
+            {
+                return visual;
+            }
+
             var own = new HashSet<DependencyObject>();
             for (var current = (DependencyObject)this; current != null; current = ParentOf(current))
             {
                 own.Add(current);
             }
 
-            var node = visual;
-            var parent = ParentOf(node);
-            while (parent != null)
+            RECT window = new RECT();
+            var source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source != null && source.Handle != IntPtr.Zero)
             {
-                if (own.Contains(parent))
-                {
-                    return node;
-                }
-
-                node = parent;
-                parent = ParentOf(node);
+                GetWindowRect(source.Handle, out window);
             }
 
-            return visual;
+            var panel = visual;
+            var node = visual;
+            for (var parent = ParentOf(node); parent != null; parent = ParentOf(parent))
+            {
+                if (own.Contains(parent) || !TryGetVisualScreenBounds(parent, out var bounds))
+                {
+                    break;
+                }
+
+                if (!ContainsPoint(bounds, screen))
+                {
+                    break;
+                }
+
+                if (window.Right > window.Left && CoversWholeWindow(bounds, window))
+                {
+                    break;
+                }
+
+                panel = parent;
+                node = parent;
+            }
+
+            return panel;
         }
+
+        private static bool ContainsPoint(RECT rect, Point point) =>
+            point.X >= rect.Left && point.X <= rect.Right &&
+            point.Y >= rect.Top && point.Y <= rect.Bottom;
+
+        private static bool CoversWholeWindow(RECT rect, RECT window) =>
+            rect.Left <= window.Left + BoundsTolerance &&
+            rect.Top <= window.Top + BoundsTolerance &&
+            rect.Right >= window.Right - BoundsTolerance &&
+            rect.Bottom >= window.Bottom - BoundsTolerance;
 
         /// <summary>
         /// The visual's bounds in physical screen pixels, the same unit as

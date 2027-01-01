@@ -86,23 +86,35 @@ try {
     'clipping keeps the child shown and the page untouched',
   );
 
-  /* 2. The covering panel is the top branch of the hit visual, measured in
-        physical screen pixels like the child's window rectangles. */
+  /* 2. The covering panel is the highest ancestor of the hit visual whose
+        rendered bounds still contain the hit point, measured in physical
+        screen pixels like the child's window rectangles. An auto-hide flyout
+        is laid out on a Canvas inside the 27 px auto-hide channel; the
+        channel's bounds do not contain the flyout, so the panel is the
+        flyout itself, not the channel or the dock. */
   const find = control.slice(
     control.indexOf('private List<DependencyObject> FindOccludingVisuals()'),
     control.indexOf('private bool IsOwnBranchOrAncestor('),
   );
   assert.ok(
     find.includes('VisualTreeHelper.HitTest(root, point)') &&
-      find.includes('OccludingBranch(visual)') &&
+      find.includes('OccludingPanelFor(visual, root, point)') &&
+      find.includes('private DependencyObject OccludingPanelFor(') &&
       find.includes('private bool TryGetVisualScreenBounds(DependencyObject node, out RECT rect)') &&
       find.includes('root.PointToScreen(bounds.TopLeft)') &&
       find.includes('visual.TransformToAncestor(root)'),
-    'the occluding rectangular panel is the visual-tree branch top in screen pixels',
+    'the occluding panel is measured in screen pixels from the visual tree',
   );
   assert.ok(
-    find.includes('own.Add(current)') && find.includes('if (own.Contains(parent))'),
-    'the branch stops just below this control\'s own line in the visual tree',
+    find.includes('own.Contains(parent)') &&
+      find.includes('if (!ContainsPoint(bounds, screen))') &&
+      find.includes('CoversWholeWindow(bounds, window)'),
+    'the walk up stops at this control\'s own line, at an ancestor whose bounds no longer cover the point (the auto-hide channel), and at a window-wide layer',
+  );
+  assert.ok(
+    find.includes('private static bool ContainsPoint(RECT rect, Point point)') &&
+      find.includes('rect.Right >= window.Right - BoundsTolerance'),
+    'containment and the whole-window guard are part of the panel rule',
   );
 
   /* 3. A shown pane re-applies the clip; a hidden tab still hides the
