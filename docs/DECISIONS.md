@@ -13253,7 +13253,7 @@ no public claim.
   on five surfaces) remains recorded in the previous release-state entry
   above.
 
-**D49ia — explicit prompt-cache markers for Qwen on OpenRouter and Claude behind a LiteLLM proxy (not yet released; Capability; 2026-12-30).**
+**D49ia — explicit prompt-cache markers for Qwen on OpenRouter and Claude behind a LiteLLM proxy (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Capability; 2026-12-30).**
 
 Two routes that sent no cache marker and so got no prompt caching from Plato
 now get explicit markers on message content blocks, through one gate helper in
@@ -13361,7 +13361,7 @@ Script `plato-artifacts/d49ia-qwen-paid-check.mjs`; outputs
 - Watch item: OpenRouter's guide lists two ids that are no longer live and no
   Qwen 3.7/3.8 model; refresh the allowlist when the guide is updated.
 
-**D49ib — `/autocompact [percent]` sets the auto-compaction threshold from the terminal (not yet released; CLI; Capability; 2026-12-30).**
+**D49ib — `/autocompact [percent]` sets the auto-compaction threshold from the terminal (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-30).**
 
 The terminal had no way to change when older messages are folded into a
 summary. `compactionThreshold` in the config file (0.5 to 0.95, default 0.8)
@@ -13395,7 +13395,7 @@ are separate names: the dispatcher matches the whole name.
   notice text, no argument sets 0.8, mid-run notice, help listing); CLI suite
   42 files / 589 passed.
 
-**D49ic — `/clear` is the same command as `/new` in the terminal (not yet released; CLI; Capability; 2026-12-30).**
+**D49ic — `/clear` is the same command as `/new` in the terminal (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-30).**
 
 The editors accept both names for the same action. The CLI now does too:
 `/clear` maps to the same path as `/new` in the interactive session
@@ -13413,7 +13413,7 @@ name `clear`.
   new conversation like `/new`; `/clear` is refused mid-run) and the menu
   filter case; CLI suite 42 files / 591 passed.
 
-**D49id — the terminal no longer shows prices (not yet released; CLI; Repairs; 2026-12-30).**
+**D49id — the terminal no longer shows prices (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Repairs; 2026-12-30).**
 
 The founder asked for all pricing information to leave the CLI's user-facing
 text. Two places showed a dollar amount:
@@ -13439,7 +13439,7 @@ still says "lowest cost" (no amount; left to the Docs lane).
   the observer line is exactly the token line while the metered `costUsd`
   stays 0.0003; CLI suite 42 files / 592 passed.
 
-**D49ie — @ file completion in the composer (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49ie — @ file completion in the composer (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 The chat composer had no @ completion; files entered only through the
 paperclip. A typed `@` at a word start now opens a menu over the composer: the
@@ -13464,7 +13464,7 @@ model and lists workspace files. Files: `packages/vscode/src/webview.ts`,
   insertion as text only, tab rows, one ask per open menu) and host `file-list`
   (lists nested workspace paths, never `.env`); VS Code suite 71 passed.
 
-**D49if — links in replies: bare URLs are links, hover shows the full path, the host opens the browser (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49if — links in replies: bare URLs are links, hover shows the full path, the host opens the browser (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 Core's markdown renderer now turns a bare http(s) URL into a link as well as
 `[text](url)`; trailing sentence punctuation, closing quote entities and
@@ -13490,7 +13490,7 @@ as the model wrote it. Core dist rebuilt (`tsc -b`). Files:
   `links.test.mjs` (path-info `abs`, scheme guard, opener notice under the
   shim); VS Code suite 71 passed.
 
-**D49ig — /new and /clear in the composer start a new chat without a dialog (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49ig — /new and /clear in the composer start a new chat without a dialog (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 The slash menu carries a New chat row (`id: 'new'`, `usage: '/new or /clear'`,
 `alias: 'clear'`), shown after the editor's Skills row. The page matches the
@@ -13507,7 +13507,7 @@ terminal's `/clear` alias is D49ic (CLI). Files:
   `slash-run` for `new` posts a blank restore and no `ui.message` dialog; VS
   Code suite 71 passed.
 
-**D49ih — a hidden chat tab that needs an answer says so once (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49ih — a hidden chat tab that needs an answer says so once (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 When an approval card or a question card is posted to a chat whose tab is not
 active, or whose window is not focused (`window.state.focused`), the host shows
@@ -13536,7 +13536,7 @@ owns the flash/toast. Files: `packages/vscode/src/extension.ts`,
   question card notifies; a blurred window counts as unfocused; a plain notice
   never notifies. VS Code suite 71 passed.
 
-**D49ii — the editor UI no longer shows prices (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49ii — the editor UI no longer shows prices (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 Every dollar figure is gone from the editor UI: the History run row, the
 per-turn usage line, the run-completed line and the done line read turns and
@@ -13557,7 +13557,7 @@ in prose with no figure; reviewed and left as written.
   price field is absent for a Copilot run and a keyed run alike; VS Code suite
   71 passed.
 
-**D49ij — Visual Studio opens web links in the system browser (not yet released; Visual Studio; Capability; 2026-12-30).**
+**D49ij — Visual Studio opens web links in the system browser (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-30).**
 
 The Visual Studio shim now has the opener the shared host already calls:
 `env.openExternal(uri)` answers a `vscode.Uri` from `Uri.parse` and forwards the
@@ -13587,7 +13587,7 @@ already posts `open-external` for every link. Files:
   backstop are present. Visual Studio's own browser launch is a field check.
   VS host suite on macOS: 34 files, 0 failed.
 
-**D49ik — Visual Studio raises an attention notice for a hidden chat pane (not yet released; Visual Studio; Capability; 2026-12-30).**
+**D49ik — Visual Studio raises an attention notice for a hidden chat pane (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-30).**
 
 The Visual Studio shim's panel now carries the optional `notifyAttention(message)`
 hook the shared host calls (D49ih). The shell reports whether the pane is the
@@ -13624,7 +13624,7 @@ Visual Studio window does not flash. Files: `packages/vs/host/shim/vscode.ts`,
   and pane report are present. The flash, info bar and reveal themselves are a
   field check. VS host suite on macOS: 34 files, 0 failed.
 
-**D49il — the @ menu's long match list scrolls and its highlight follows the arrow keys (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49il — the @ menu's long match list scrolls and its highlight follows the arrow keys (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 D49ie put the @ menu's rows straight into the popover. The popover caps its
 height at 340 px but only a `.popover-list` child scrolls, so a long list (up
@@ -13640,14 +13640,14 @@ Files: `packages/vscode/src/webview.ts`, `test/at-completion.test.mjs`.
   (rows in the list, appended to it, scrollIntoView on the active row); VS Code
   suite 71 passed; the real-window check shows the scrolled list.
 
-**D49im — Escape really closes the @ menu (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49im — Escape really closes the @ menu (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 D49ie's @ menu closed on the Escape keydown and then reopened on the keyup that followed: the global Escape handler removed the popover, and the composer's keyup listener asked for the same token again, found the list still held and re-rendered it. Found by the real-window check. The keydown handler now records the token Escape dismissed (`fileEscapedKey`), and the keyup path leaves that exact token closed until the text changes; backspacing to no token clears the record. Files: `packages/vscode/src/webview.ts`, `test/at-completion.test.mjs`.
 
 - **Why.** Founder-requested thorough check of D49ie: Escape must close the @ menu.
 - **Verification.** `at-completion.test.mjs` gained three page assertions (the record, the stay-closed branch, the Escape record); VS Code suite 71 passed; the real-window check shows the menu stays closed.
 
-**D49iq — the stopped-agent notice says what happened and what to do (not yet released; Visual Studio; Repairs; 2026-12-30).**
+**D49iq — the stopped-agent notice says what happened and what to do (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Repairs; 2026-12-30).**
 
 Both stopped-sidecar wordings in the C# shell now read the same sentence,
 "Plato stopped. Run a Plato command to start it again.": the error line the
@@ -13667,7 +13667,7 @@ wording, and the two places said different things. Files:
 - **Verification.** VS host suite on macOS: 34 files, 0 failed (the strings are
   C# only; the sidecar bundle is unchanged).
 
-**D49ip — the Plato Memory short-notes question drops its reassurance sentence (not yet released; CLI; Repairs; 2026-12-30).**
+**D49ip — the Plato Memory short-notes question drops its reassurance sentence (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Repairs; 2026-12-30).**
 
 Copy audit item 13 (founder decision): the sentence "Your code and changes are
 not affected." is removed from the confirmation shown when a chat switches from
@@ -13689,7 +13689,7 @@ held for a founder decision.
   the full message and checks the sentence is absent, with no trailing space);
   CLI suite 42 files / 593 passed.
 
-**D49in — core copy audit: robotic and over-explaining strings replaced (not yet released; Core copy; Repairs; 2026-12-30).**
+**D49in — core copy audit: robotic and over-explaining strings replaced (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core copy; Repairs; 2026-12-30).**
 
 Founder-approved copy audit of 2026-12-30 (`plato-artifacts/copy-audit-20261230.md`), the Core strings only. Item 6 (idle compaction) was skipped for the founder's decision. Seven replacements, exact text:
 
@@ -13706,7 +13706,7 @@ No other core code builds these sentences by string surgery from the old forms. 
 - **Why.** Copy audit: the strings restated the rule or reason, used passive voice, or named a mechanism.
 - **Verification.** `tsc -b` clean; focused 8 files / 197 passed; full core 68 files / 1,722 passed (1 skipped); CLI `skills.test.ts` 44 passed. Not version-bumped (release round later).
 
-**D49io — copy audit: the VS Code settings, page and host strings (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49io — copy audit: the VS Code settings, page and host strings (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 The founder approved the copy audit (`plato-artifacts/copy-audit-20261230.md`).
 This commit carries its VS Code and shared-webview items; the core strings
@@ -13759,7 +13759,7 @@ lost the rule-number prefix. Files: `packages/vscode/package.json`,
   now assert the dropped notices are absent; `memory-webview.test.mjs` pins the
   shortened confirmation. `tsc -b` and esbuild clean; VS Code suite 72 passed.
 
-**D49ir — Visual Studio tests follow the copy audit's shared strings (not yet released; Visual Studio; Repairs; 2026-12-30).**
+**D49ir — Visual Studio tests follow the copy audit's shared strings (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Repairs; 2026-12-30).**
 
 Two Visual Studio host tests pinned strings the copy audit changed.
 `m3b.test.mjs` expected the approval acknowledgement notice "Plato will not
@@ -13778,7 +13778,7 @@ HEAD. Files: `packages/vs/test/m3b.test.mjs`,
   `e8127822d8699fe327cd6323a1259149f2d708bc88dd3b65828ccfec69d876fd`
   (2,162,423 B).
 
-**D49is — web links open with Ctrl/Cmd+click, Word-style, and VS Code's external-site prompt is understood and respected (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49is — web links open with Ctrl/Cmd+click, Word-style, and VS Code's external-site prompt is understood and respected (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 Founder review of the preview window, items 1 and 2.
 
@@ -13829,7 +13829,7 @@ Founder review of the preview window, items 1 and 2.
   `compaction` pass.
 
 
-**D49ix — outside-project policy settings and the protected-files notice (not yet released; Core; Capability; 2026-12-30).**
+**D49ix — outside-project policy settings and the protected-files notice (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-30).**
 
 Founder approved two settings for all surfaces, both OFF by default: "Read files
 outside the project" and "Write files outside the project". Core carries the
@@ -13885,7 +13885,7 @@ D49iz) build the settings UI and wire the values in.
   The notice text and `announceProtectedFiles` are unchanged. Hosts: D49ke
   (VS Code), D49kf (CLI), D49kg (Visual Studio).
 
-**D49iy — the terminal's outside-project settings, absolute `@` completion, and one protected-files notice per conversation (not yet released; CLI; Capability; 2026-12-30).**
+**D49iy — the terminal's outside-project settings, absolute `@` completion, and one protected-files notice per conversation (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-30).**
 
 The CLI side of D49ix.
 
@@ -13939,7 +13939,7 @@ The CLI side of D49ix.
   ON created the file. `plato config --help`, get, set and refusal checked on
   the built bundle.
 
-**D49it — the Context (compaction) settings section uses Plato's own switches and plain copy (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49it — the Context (compaction) settings section uses Plato's own switches and plain copy (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 Founder review of the preview window, item 3: the compaction text was cryptic
 and the two checkboxes were the browser's, not Plato's.
@@ -13970,7 +13970,7 @@ and the two checkboxes were the browser's, not Plato's.
   label wrap at 300px); `tsc -b` and esbuild clean.
 
 
-**D49iu — Protected files section: themed field, OS file picker for "Add file", plain wording (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49iu — Protected files section: themed field, OS file picker for "Add file", plain wording (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 Founder review of the preview window, item 4.
 
@@ -14021,7 +14021,7 @@ Founder review of the preview window, item 4.
   Worker prompt view (see D49jn). The "Shown without hiding" allow list and
   its "Add file" picker described above were removed the next day by D49jy.
 
-**D49iv — a file link reveals an open copy and never splits beside the chat (not yet released; VS Code; Repairs; 2026-12-30).**
+**D49iv — a file link reveals an open copy and never splits beside the chat (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code; Repairs; 2026-12-30).**
 
 Founder report from the preview window: clicking a file link for a file
 already open in a VS Code editor opened the same file again in a split beside
@@ -14051,7 +14051,7 @@ the chat tab.
   active; active regular group preferred; only the chat group → explicit
   column; open copy in the chat's own group; no tab-group API → plain call).
 
-**D49iw — outside-project settings, absolute @ completion, and the protected-files notice once per conversation (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49iw — outside-project settings, absolute @ completion, and the protected-files notice once per conversation (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 Founder-agreed item 5, plus the founder's decision on the protected-files
 notice. Core's policy and copy are D49ix; the CLI's terminal half is D49iy.
@@ -14117,7 +14117,7 @@ notice. Core's policy and copy are D49ix; the CLI's terminal half is D49iy.
   absolute @ menu with read on and off, folder pick); full VS Code suite 76
   passed.
 
-**D49ja — the web-link hover tooltip shows its hint on a second line in the shipped bundle (not yet released; VS Code and Visual Studio; Repairs; 2026-12-30).**
+**D49ja — the web-link hover tooltip shows its hint on a second line in the shipped bundle (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-30).**
 
 Found by the round-2 real-window check with the packaged VSIX: hovering a web
 link showed the literal text `\n` between the URL and the hint, because the
@@ -14132,7 +14132,7 @@ the minifier leaves alone. `links.test.mjs` pins the new expression. Files:
 - **Verification.** `links.test.mjs` passed; minified `dist/extension.js` and
   the rebuilt VSIX checked in the real harness window (round-2 run).
 
-**D49iz — Visual Studio: the outside-project settings, the Protected files picker, and the new shared copy (not yet released; Visual Studio; Capability; 2026-12-30).**
+**D49iz — Visual Studio: the outside-project settings, the Protected files picker, and the new shared copy (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-30).**
 
 Founder-approved setting pair ("Read files outside the project", "Write files
 outside the project", both OFF by default) and the preview-review changes, for
@@ -14186,7 +14186,7 @@ and D49ja; the compaction copy is D49it; the file-link focus fix is D49iv.
   lists `/…` and `~/…` only, so that check is POSIX-only. No VSIX rebuilt
   (the release round builds).
 
-**D49jl — Visual Studio: tests follow the Worker prompt view, working notes and the dead-answer stop; real-window check and VSIX (not yet released; Visual Studio; Capability; 2026-12-31).**
+**D49jl — Visual Studio: tests follow the Worker prompt view, working notes and the dead-answer stop; real-window check and VSIX (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-31).**
 
 The shared code the Visual Studio sidecar bundles changed after D49iz: the
 read-only Worker prompt view replaces the PLATO.md write on `/system-prompt`
@@ -14257,7 +14257,7 @@ prompt (D49jh).
   notice and the restored-window fix later reached the Visual Studio bundle
   in `93f46eb`, `bc9bb3e`, `f8bf649`, `4ef7eb2` (D49jw/D49kc).
 
-**D49jp — Visual Studio: the restored PLATO.md open/create, the old Workers UI and the dead-answer copy (not yet released; Visual Studio; Capability; 2026-12-31).**
+**D49jp — Visual Studio: the restored PLATO.md open/create, the old Workers UI and the dead-answer copy (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31): the read-only Worker prompt view is removed and
 the old UI is restored. Core's D49jm makes `CORE_FIXED_PROMPT` always sent and
@@ -14309,7 +14309,7 @@ essence to the fixed prompt.
   `plato-artifacts/vs-ui-20261231-restore/`. The Demo workspace files and the
   box settings were restored after the check.
 
-**D49jw / D49kc — Visual Studio: restored windows recover, the solution-change prompt, Thoughts, the completion nudge and the allow-list removal (not yet released; Visual Studio; Capability; 2026-12-31).**
+**D49jw / D49kc — Visual Studio: restored windows recover, the solution-change prompt, Thoughts, the completion nudge and the allow-list removal (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-31).**
 
 Founder report: after reopening a solution in Visual Studio 2026, two restored
 Plato tool windows ("Plato 1" and "Plato 5") came up completely blank. The box
@@ -14389,7 +14389,7 @@ open" also left such a pane blank.
   window PrintWindow capture was partial while the desktop was in use, so the
   page screenshots and host logs are the evidence.
 
-**D49jb — working-vs-answer text marker (not yet released; Core; Capability; 2026-12-30).**
+**D49jb — working-vs-answer text marker (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-30).**
 
 Text written in a turn that also calls tools is narration, not the answer.
 The bus `text` event gains an optional `working?: boolean`; the loop sets
@@ -14406,7 +14406,7 @@ record keeps the flag on narration text events; `schemaVersion` stays 1.
 - **Commits.** fa69202.
 - **Verification.** Core suite (`loop.test.ts`, `transcript.test.ts`).
 
-**D49jc — dead-answer guard for a repeated or markup final reply (not yet released; Core; Repairs; 2026-12-30).**
+**D49jc — dead-answer guard for a repeated or markup final reply (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-30).**
 
 A final reply that repeats itself, or prints raw tool-call markup as prose,
 is no longer shown as the answer. `detectDeadAnswer` (pure, in
@@ -14432,7 +14432,7 @@ completes on a dead reply.
   stop reaches the CLI (D49jf) and Visual Studio (real-window check in
   `plato-artifacts/vs-ui-20261231/`).
 
-**D49jd — claim-without-any-tool flag (B5) and persistence prompt (not yet released; Core; Capability; 2026-12-30).**
+**D49jd — claim-without-any-tool flag (B5) and persistence prompt (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-30).**
 
 `completion-check` gains B5: it fires when the run finished zero tool calls
 and the final answer claims that a command ran or that a result was observed.
@@ -14456,7 +14456,7 @@ PowerShell form.
 - **Commits.** b75bc0f.
 - **Verification.** Core suite; B5 measured over the 79 run records.
 
-**D49jf — working notes and the dead-answer stop in the terminal (not yet released; CLI; Capability; 2026-12-30).**
+**D49jf — working notes and the dead-answer stop in the terminal (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-30).**
 
 The CLI uses core's `working` flag (D49jb) and dead-answer stop (D49jc).
 
@@ -14488,7 +14488,7 @@ The CLI uses core's `working` flag (D49jb) and dead-answer stop (D49jc).
 - **Verification.** CLI suite; real pty walk-through 33/33 for the round
   (`plato-artifacts/D49I-pty-verify-note.md` `57fbb453…`).
 
-**D49je — working notes in the editor chat: narration collapses into a muted block and is never sent back (not yet released; VS Code and Visual Studio; Capability; 2026-12-30).**
+**D49je — working notes in the editor chat: narration collapses into a muted block and is never sent back (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-30).**
 
 Text from a turn that also calls tools (core's D49jb `working` flag) and a
 degenerate reply that the dead-answer guard stops (D49jc) is stored as a
@@ -14517,7 +14517,7 @@ longer counts them as messages. Old logs render as before.
 - **Verification.** VS Code suite (76 at `a2e5367`); render `worknotes` suite.
   Renamed "Thoughts" and made visually distinct by D49jv.
 
-**D49jh — additive prompt layers and the approved prompt texts P1–P9 (not yet released; Core; Capability; 2026-12-30).**
+**D49jh — additive prompt layers and the approved prompt texts P1–P9 (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-30).**
 
 Founder decision (2026-12-30): the worker prompt is additive, never replace.
 `CORE_FIXED_PROMPT` (2,105 chars at this commit) is built in and always sent
@@ -14550,7 +14550,7 @@ description names `cmd.exe` and the PowerShell forms on Windows hosts only
 - **Verification.** Core suite (`workerRole.test.ts`, `loop.test.ts`,
   `execute.test.ts`); VS Code `attachment-limits.test.mjs`.
 
-**D49jj — prompt layering follow-up and the Worker prompt view (not yet released; Core and VS Code; Capability; 2026-12-30; both parts removed 2026-12-31).**
+**D49jj — prompt layering follow-up and the Worker prompt view (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core and VS Code; Capability; 2026-12-30; both parts removed 2026-12-31).**
 
 Raised the same evening as D49jh; both parts were superseded on 2026-12-31 and
 removed (D49jn, D49jm). Recorded as history.
@@ -14593,7 +14593,7 @@ removed (D49jn, D49jm). Recorded as history.
   lane's m4b test followed (`63d4d0b`, D49jl) and was restored on 2026-12-31
   (`ac1fd20`, D49jp).
 
-**D49ji — observer P10, digest tool-call count, empty-output note (H6) (not yet released; Core; Capability; 2026-12-30).**
+**D49ji — observer P10, digest tool-call count, empty-output note (H6) (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-30).**
 
 - **P10.** The observer's final-answer review now checks five things,
   including whether the final answer claims that a command ran, a file was
@@ -14613,7 +14613,7 @@ removed (D49jn, D49jm). Recorded as history.
 - **Commits.** eb3d0b5.
 - **Verification.** Core suite (`observer.test.ts`, `execute.test.ts`).
 
-**D49jk — prompt-layer overhead estimates and the `/system-prompt` blurb (not yet released; CLI and Core; Repairs; 2026-12-30/31).**
+**D49jk — prompt-layer overhead estimates and the `/system-prompt` blurb (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI and Core; Repairs; 2026-12-30/31).**
 
 - **Legacy overhead (`f777cb6`).** `LEGACY_OVERHEAD_TOKENS` in
   `packages/cli/src/compaction.ts` counted `DEFAULT_PLATO_BODY` alone, so a
@@ -14638,7 +14638,7 @@ removed (D49jn, D49jm). Recorded as history.
 - **Verification.** CLI suite (`contextCarry.test.ts`) and core
   `commands.test.ts`, `loop.test.ts`.
 
-**D49jn — the Worker prompt view is reverted; `/system-prompt` opens PLATO.md again (not yet released; VS Code; Repairs; 2026-12-31).**
+**D49jn — the Worker prompt view is reverted; `/system-prompt` opens PLATO.md again (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code; Repairs; 2026-12-31).**
 
 Founder decision (2026-12-31): the read-only Worker prompt view (D49jj) is
 removed and the old UI is restored. `/system-prompt`, the Settings → Workers
@@ -14669,7 +14669,7 @@ guidance is the default PLATO.md content; a user PLATO.md replaces it).
   `2906c18e…`; real window on Windows 11. VS Code suite 78/78 at `d40bf3f`
   (after the revert).
 
-**D49jm — the bundled guidance is the default PLATO.md content, not an always-sent layer (not yet released; Core; Capability; 2026-12-31).**
+**D49jm — the bundled guidance is the default PLATO.md content, not an always-sent layer (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31), superseding the "bundled guidance always
 sent" rule of D49jh/D49jj. `CORE_FIXED_PROMPT` is unchanged and always first.
@@ -14695,7 +14695,7 @@ and is not duplicated. Agents files and host paragraphs follow as before.
   prompt by the VS Code (D49js), CLI (D49jt) and Visual Studio (D49ju) host
   tests.
 
-**D49jo — the Getting unstuck essence lives in the core fixed prompt (not yet released; Core; Capability; 2026-12-31).**
+**D49jo — the Getting unstuck essence lives in the core fixed prompt (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-31).**
 
 Founder follow-up: the default PLATO.md must not be a deal breaker, so the
 behaviours Plato cannot work without stay in `CORE_FIXED_PROMPT`, which no
@@ -14718,7 +14718,7 @@ chars at this commit (2,968 chars after D49jq/D49jr).
 - **Commits.** 5d9c7d9.
 - **Verification.** Core suite (`workerRole.test.ts`).
 
-**D49jq — single-source the shell fact, host-fact precedence, coupling tests (not yet released; Core; Repairs; 2026-12-31).**
+**D49jq — single-source the shell fact, host-fact precedence, coupling tests (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 - **Shell description.** `shellPlatform` gains `shellDescription(platform)`,
   derived from the same `shellInvocation` the executor runs: "cmd.exe via
@@ -14739,7 +14739,7 @@ chars at this commit (2,968 chars after D49jq/D49jr).
 - **Verification.** Core suite (`workerRole.test.ts`, `loop.test.ts`); the
   real-host prompt tests D49js, D49jt and D49ju assert the same sentences.
 
-**D49jr — the team paragraph names what a watcher really sees in its digest (not yet released; Core; Repairs; 2026-12-31).**
+**D49jr — the team paragraph names what a watcher really sees in its digest (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 The old paragraph said that a watcher sees "a digest of your tool calls ...
 not tool output or the rest of the conversation". The real observer digest
@@ -14755,7 +14755,7 @@ that the old false phrases are gone.
 - **Commits.** 89c86ec.
 - **Verification.** Core suite (`workerRole.test.ts` proof test).
 
-**D49js — the VS Code host env follows WorkerEnv; real-prompt test for the host paragraphs (not yet released; VS Code; Repairs; 2026-12-31).**
+**D49js — the VS Code host env follows WorkerEnv; real-prompt test for the host paragraphs (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code; Repairs; 2026-12-31).**
 
 Core's D49jq changed `WorkerEnv` to `{ platform, root }` and derives the shell
 sentence from `shellDescription(platform)`. The run's env option now passes
@@ -14782,7 +14782,7 @@ failed with "solo carries the solo Team sentence". Restored; suite 78/78.
 - **Commits.** fe1e535.
 - **Verification.** VS Code suite 78/78 at `fe1e535`.
 
-**D49jt — host facts proven on the real CLI system prompt (not yet released; CLI; Repairs; 2026-12-31).**
+**D49jt — host facts proven on the real CLI system prompt (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Repairs; 2026-12-31).**
 
 New tests capture the real system message a CLI host run sends (the `runTask`
 path through `executeTask` and the loop) and assert: it begins with
@@ -14802,7 +14802,7 @@ solo and duo team sentences.
 - **Commits.** 5dd6ba4.
 - **Verification.** CLI suite (42 files / 628 passed at `5005fc6`).
 
-**D49ju — Visual Studio real-host prompt test proves the host paragraphs and the layer rule (not yet released; Visual Studio; Repairs; 2026-12-31).**
+**D49ju — Visual Studio real-host prompt test proves the host paragraphs and the layer rule (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Repairs; 2026-12-31).**
 
 After Core D49jq (`WorkerEnv { platform, root }`; `shellDescription`) and VS
 Code D49js (host env without shell), `packages/vs/test/agentfiles.test.mjs`
@@ -14826,7 +14826,7 @@ the same hash.
   files, exit 0 / ALL_OK at `90d450c`; shared bundle `63445f0c…`
   (2,201,326 B); VSIX `Plato.Vs.0.5.53-worker-env.vsix` `b4ea5489…`.
 
-**D49jv — Thoughts: renamed, visually distinct from the tool chain, open while live (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+**D49jv — Thoughts: renamed, visually distinct from the tool chain, open while live (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-31).**
 
 Founder UI feedback on the working-notes block (D49je):
 
@@ -14861,7 +14861,7 @@ Founder UI feedback on the working-notes block (D49je):
   thinking time (for example "Thought · 1.2s"), and work rows carry `ms` from
   the turn start so replay keeps the time.
 
-**D49jx — remove the secrets allow list (`plato.secrets.allow`) from core (not yet released; Core; Repairs; 2026-12-31).**
+**D49jx — remove the secrets allow list (`plato.secrets.allow`) from core (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 Founder decision (2026-12-31): the secrets allow list is removed from the
 product; the extra protected names and the built-in deny-list stay.
@@ -14883,7 +14883,7 @@ session ends.").
 - **Verification.** Core suite (`mask.test.ts`, `secretReveal.test.ts`); the
   VS Code side is D49jy.
 
-**D49jy — remove the "Shown without hiding" allow list from the VS Code host (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+**D49jy — remove the "Shown without hiding" allow list from the VS Code host (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-31).**
 
 Founder decision (2026-12-31): the secrets allow list is removed from the
 product; the extra protected names and the built-in deny-list stay. Core's
@@ -14920,7 +14920,7 @@ D49jx removed it from core.
 - **Commits.** d40bf3f.
 - **Verification.** VS Code suite 78/78, render 47/47.
 
-**D49jz — completion-check next steps, the worker nudge and one bounded continuation (not yet released; Core; Capability; 2026-12-31).**
+**D49jz — completion-check next steps, the worker nudge and one bounded continuation (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-31).**
 
 Founder approved the completion-check follow-up (2026-12-31): when a flag
 fires, the worker gets one bounded continuation turn with the flag text; if
@@ -14947,7 +14947,7 @@ the notice names the suggested next step.
 - **Verification.** Core suite 69 files / 1,823 passed | 1 skipped at
   `8686d35`; the hosts that use it are D49ka (VS Code) and D49kb (CLI).
 
-**D49kb — completion checks nudge the worker once before notices (CLI) (not yet released; CLI; Capability; 2026-12-31).**
+**D49kb — completion checks nudge the worker once before notices (CLI) (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-31).**
 
 Parity with VS Code D49ka, on Core's D49jz: `finalAnswerReview` may return a
 string, which the loop pushes as a user-role nudge and continues for one
@@ -14973,7 +14973,7 @@ bounded turn.
 - **Commits.** 5005fc6.
 - **Verification.** CLI suite 42 files / 628 passed at `5005fc6`.
 
-**D49ka — completion-check nudge: one extra worker turn before the notice (VS Code) (not yet released; VS Code; Capability; 2026-12-31).**
+**D49ka — completion-check nudge: one extra worker turn before the notice (VS Code) (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code; Capability; 2026-12-31).**
 
 Core D49jz (`8686d35`): `finalAnswerReview` may return a string (a
 final-answer nudge the loop pushes as a user message, at most once per run)
@@ -15009,7 +15009,7 @@ and `completionNoticeLines` carries core's suggested next step.
 - **Verification.** VS Code suite 79/79 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
 
-**D49kd — the notice event gains `quiet`; the protected-files notice is emitted quiet (not yet released; Core; Capability; 2026-12-31).**
+**D49kd — the notice event gains `quiet`; the protected-files notice is emitted quiet (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31): the protected-files notice stays on the bus
 and in the run record (the audit trail), but hosts do not show it in the
@@ -15033,7 +15033,7 @@ show it. The protected-files notice sets `quiet: true`; its text and the
   (Visual Studio).
 - **Verification.** Core suite (`loop.test.ts`, `transcript.test.ts`).
 
-**D49kh — the protected-files notice is emitted after `run-started` so the run record keeps it (not yet released; Core; Repairs; 2026-12-31).**
+**D49kh — the protected-files notice is emitted after `run-started` so the run record keeps it (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 Seeding happens before `run-started`, but the transcript writer opens its
 file on `run-started` and drops earlier events, so the quiet notice of D49kd
@@ -15049,7 +15049,7 @@ emitted right after `run-started`; `quiet: true` is unchanged.
 - **Verification.** Core suite at `0567d96` (Docs re-run, clean worktree):
   69 files, 1,826 passed | 1 skipped.
 
-**D49kf — quiet notices stay out of the CLI chat, the run record keeps them (not yet released; CLI; Capability; 2026-12-31).**
+**D49kf — quiet notices stay out of the CLI chat, the run record keeps them (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-31).**
 
 `executeTask`'s notice listener skips `sink.notice` when `event.quiet` is
 true. Every CLI display path goes through it (Ink session, plain, one-shot,
@@ -15065,7 +15065,7 @@ notice still lands in the run record JSONL (D49kd, D49kh).
 - **Verification.** CLI suite at `9f96cd6` (Docs re-run, clean worktree):
   42 files, 629 passed.
 
-**D49ke — quiet notices stay out of the VS Code chat: protected-files, "not checked" and "none new" (not yet released; VS Code; Capability; 2026-12-31).**
+**D49ke — quiet notices stay out of the VS Code chat: protected-files, "not checked" and "none new" (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code; Capability; 2026-12-31).**
 
 Core D49kd (`da81ad1`) adds `quiet?: boolean` on the notice bus event and
 emits the protected-files notice with `quiet: true`; D49kh (`0567d96`) moves
@@ -15099,7 +15099,7 @@ it after `run-started` so the run record keeps it.
 - **Verification.** VS Code suite 80/80 files pass; `packages/vs` shared
   bundle builds clean.
 
-**D49kg — Visual Studio tests follow the quiet notices (record only, not in chat) (not yet released; Visual Studio; Repairs; 2026-12-31).**
+**D49kg — Visual Studio tests follow the quiet notices (record only, not in chat) (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Repairs; 2026-12-31).**
 
 D49ke/D49kd: the protected-files notice and the diagnostics "not checked
 in …" / "none new in …" lines are quiet — the run record keeps them with
@@ -15123,7 +15123,7 @@ visible.
   sha256 `f08f9c1e683e378fb4a72fde4515a31e60eeaeba4a7b318bf055da9cf9278f88`.
   Evidence `plato-artifacts/vs-ui-20261231-d49kg/` (source `9ced2a7`).
 
-**D49ki — Thoughts loses the tint and the italics; the header reads Thought(s) and the thinking time (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+**D49ki — Thoughts loses the tint and the italics; the header reads Thought(s) and the thinking time (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-31).**
 
 Founder review of a real run (2026-12-31):
 
@@ -15160,7 +15160,7 @@ Founder review of a real run (2026-12-31):
 - **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
 
-**D49kl — build and type-check commands count as verification for B3 only (not yet released; Core; Repairs; 2026-12-31).**
+**D49kl — build and type-check commands count as verification for B3 only (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 A real C# run fired B3 after the worker re-ran `dotnet build` and a
 `dotnet run` probe following its last edit. `isVerificationCommand(command)`
@@ -15185,7 +15185,7 @@ a "tests pass" claim.
   `37d01f5` (Docs re-run, clean worktree): 69 files, 1,833 passed | 1
   skipped.
 
-**Founder decision (2026-12-31) — Full results is Plato's default memory behaviour; Short notes is hidden on every surface (not yet released).**
+**Founder decision (2026-12-31) — Full results is Plato's default memory behaviour; Short notes is hidden on every surface (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35).**
 
 Full results becomes Plato's default memory behaviour. Short notes is hidden
 from the chat and from Settings on every surface; its code stays in the
@@ -15208,7 +15208,7 @@ Visual Studio through the shared host.
   short-mode code path (raw history helpers, folds, overflow, compaction,
   the switch engine) are unchanged and dormant.
 
-**D49kn — Full results is the default memory mode; Short notes stays in the code (not yet released; Core; Capability; 2026-12-31).**
+**D49kn — Full results is the default memory mode; Short notes stays in the code (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31; see the founder-decision entry above).
 `DEFAULT_MEMORY_MODE` is `'full'`, so `normalizeMemoryMode` falls back to
@@ -15220,7 +15220,7 @@ Founder decision (2026-12-31; see the founder-decision entry above).
 - **Commits.** b4f33f2.
 - **Verification.** Core suite (`memory.test.ts`).
 
-**D49km — readable context ring; the popover loses the estimate note and shows a live-only line (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+**D49km — readable context ring; the popover loses the estimate note and shows a live-only line (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-31).**
 
 Founder review (2026-12-31): the percentage inside the ring was too small to
 read, double digits were never checked, and the popover hint text was
@@ -15250,7 +15250,7 @@ cryptic.
 - **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
 
-**D49kp — Full results is the CLI default; Short notes is hidden from chat and settings (not yet released; CLI; Capability; 2026-12-31).**
+**D49kp — Full results is the CLI default; Short notes is hidden from chat and settings (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Capability; 2026-12-31).**
 
 Founder decision 2026-12-31 (with Core D49kn): Full results becomes the
 default memory behaviour and Short notes is hidden from users in the CLI.
@@ -15281,7 +15281,7 @@ default memory behaviour and Short notes is hidden from users in the CLI.
 - **Verification.** CLI suite 42 files / 622 passed at `861f55c` and
   re-run by Docs at `37d01f5` in a clean worktree: 42 files, 622 passed.
 
-**D49ko — Full results is the default memory; the Short notes UI and setting are hidden (not yet released; VS Code and Visual Studio; Capability; 2026-12-31).**
+**D49ko — Full results is the default memory; the Short notes UI and setting are hidden (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Capability; 2026-12-31).**
 
 Founder decision (2026-12-31); Core D49kn (`b4f33f2`) made
 `DEFAULT_MEMORY_MODE` `'full'`. The memory engine (raw history, folds, mode
@@ -15327,7 +15327,7 @@ switch functions) stays in the code; only its UI and its setting go away.
 - **Verification.** VS Code suite 80/80 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
 
-**D49kj / D49kq — Visual Studio: quiet notices, the Thought(s) header and time, Full results as the only memory mode (not yet released; Visual Studio; Capability; 2026-12-31).**
+**D49kj / D49kq — Visual Studio: quiet notices, the Thought(s) header and time, Full results as the only memory mode (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-31).**
 
 The Visual Studio sidecar bundle carries the shared changes of D49ke/D49kd
 (quiet notices: the protected-files line and the diagnostics "not checked in
@@ -15380,7 +15380,7 @@ and Settings UI and the `plato.memory.mode` setting are gone).
   conversation; title `CviConnector - ConnectorService.cs - Microsoft Visual
   Studio`.
 
-**D49ks / D49kx — Visual Studio: the shared Settings fixes, run clock and token formats, the no-council wording and Academy that just works (not yet released; Visual Studio; Capability; 2026-12-31).**
+**D49ks / D49kx — Visual Studio: the shared Settings fixes, run clock and token formats, the no-council wording and Academy that just works (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio; Capability; 2026-12-31).**
 
 The Visual Studio sidecar bundle carries the shared changes of D49kt (Core
 `fmtTokens`: k under a million, M from there on), D49ku/D49kv (CLI observer
@@ -15440,7 +15440,7 @@ continues). No Visual Studio source file changed.
   showing his restored conversation; title `CviConnector - ConnectorService.cs
   - Microsoft Visual Studio`.
 
-**D49kt — `fmtTokens` uses k under a million and M from there on (not yet released; Core; Repairs; 2026-12-31).**
+**D49kt — `fmtTokens` uses k under a million and M from there on (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2026-12-31).**
 
 `fmtTokens` in `packages/core/src/runtime/compactionCopy.ts` gains a million
 step: tokens of 999,950 or more read as M (`MILLION_THRESHOLD = 999_950`),
@@ -15454,7 +15454,7 @@ tok"; 1,234,567 reads "1.2M tok". Every caller of the shared formatter
 - **Verification.** Core suite at `70a5f5b` (Docs re-run, clean worktree):
   69 files, 1,834 passed | 1 skipped.
 
-**D49ku — the CLI observer summary reads token totals in k and M through the shared formatter (not yet released; CLI; Repairs; 2026-12-31).**
+**D49ku — the CLI observer summary reads token totals in k and M through the shared formatter (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Repairs; 2026-12-31).**
 
 `observerSummary` in `packages/cli/src/team.ts` uses core `fmtTokens` instead
 of `toLocaleString('en-US')`, so 18,948 reads "18.9k tok" and 1,234,567
@@ -15466,7 +15466,7 @@ reads "1.2M tok".
 - **Verification.** CLI suite at `70a5f5b` (Docs re-run, clean worktree):
   42 files, 624 passed.
 
-**D49kv — the CLI run closing line and the idle-compaction notice write token counts in k and M (not yet released; CLI; Repairs; 2026-12-31).**
+**D49kv — the CLI run closing line and the idle-compaction notice write token counts in k and M (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; CLI; Repairs; 2026-12-31).**
 
 Parity with VS Code and with D49kt/D49ku. `summary` in
 `packages/cli/src/host.ts` now reads through `fmtTokens` with the " tok" tail
@@ -15481,7 +15481,7 @@ in `packages/cli/src/compaction.ts` reads "Compacted while idle at 18.9k tok
 - **Verification.** CLI suite at `70a5f5b` (Docs re-run, clean worktree):
   42 files, 624 passed.
 
-**D49kr — six Settings fixes from the Visual Studio screens; done-line observer words and tokens (not yet released; VS Code and Visual Studio; Repairs; 2026-12-31).**
+**D49kr — six Settings fixes from the Visual Studio screens; done-line observer words and tokens (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2026-12-31).**
 
 Founder findings (2026-12-31) on the shared Settings page, webview and host.
 Core D49kt (`ce0e58a`) gave `fmtTokens` its M step first.
@@ -15532,7 +15532,7 @@ Core D49kt (`ce0e58a`) gave `fmtTokens` its M step first.
 - **Verification.** VS Code suite 82/82 files pass; render suites 47/47;
   `packages/vs` bundle builds clean.
 
-**D49kw — the Academy, never "council"; choosing Academy just works (not yet released; Core and VS Code; Capability; 2026-12-31).**
+**D49kw — the Academy, never "council"; choosing Academy just works (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core and VS Code; Capability; 2026-12-31).**
 
 Founder follow-up (2026-12-31) on the shared Settings page, webview and host.
 
@@ -15581,7 +15581,7 @@ Founder follow-up (2026-12-31) on the shared Settings page, webview and host.
   `packages/vs` bundle builds clean; core suite at `70a5f5b` (Docs re-run,
   clean worktree): 69 files, 1,834 passed | 1 skipped.
 
-**D49la / D49lb — Visual Studio: a pinned pane under an auto-hide flyout, and the shared Settings round (not yet released; Visual Studio lane; Capability; 2027-01-01).**
+**D49la / D49lb — Visual Studio: a pinned pane under an auto-hide flyout, and the shared Settings round (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Visual Studio lane; Capability; 2027-01-01).**
 
 Founder defect (Visual Studio 2026, 2027-01-01): a pinned Plato tool window
 (preview build 0.5.53, tab "Plato 6") drew blank (white) while any other,
@@ -15690,7 +15690,7 @@ is no longer over the pane` at 03:53:09.
   chip "◐ duo · Aristotle", restored conversation (68,838 characters), sidecar
   from `tpjs31f1.11i`.
 
-**D49ky — the observer digest says the diff blocks cover this run only; the repeat rule is strengthened (not yet released; Core; Repairs; 2027-01-01).**
+**D49ky — the observer digest says the diff blocks cover this run only; the repeat rule is strengthened (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; Core; Repairs; 2027-01-01).**
 
 Founder's real run "go for F2 please": 3 of the 4 observer guidances were
 the same false alarm about `F1/ConnectorService.cs` (it was modified in the
@@ -15726,7 +15726,7 @@ was correct.
   files, 1,835 passed | 1 skipped; CLI suite at `1cf3a63`: 42 files, 624
   passed.
 
-**D49kz — Settings opens at once; "Plato's model" help icon; Compact word (not yet released; VS Code and Visual Studio; Repairs; 2027-01-01).**
+**D49kz — Settings opens at once; "Plato's model" help icon; Compact word (VS Code 0.31.74; Visual Studio 0.5.54; CLI 0.5.35; VS Code and Visual Studio; Repairs; 2027-01-01).**
 
 Founder findings (2026-12-31) on the shared webview and host, tested in
 Visual Studio.
@@ -15767,3 +15767,41 @@ Visual Studio.
 - **Commits.** e5e27af.
 - **Verification.** VS Code suite 83/83 files; render 47/47; `packages/vs`
   bundle builds clean.
+
+**Release state (2027-01-01; built and verified — not yet published).**
+
+- **Released 2027-01-01 at the release-record docs commit** (this commit; the
+  release target Bossman pushes, and the target of the GitHub releases): CLI
+  0.5.35 (`cb901d4`), VS Code 0.31.74 (`31e4375`) and Visual Studio 0.5.54
+  (`9914cf7`) carry the 2026-12-30/31 and 2027-01-01 round — 108 commits
+  since `54d59a0` (110 since `da90a60`), D49ia–D49ld.
+- **Release notes** (outside the repo): `plato-artifacts/release-notes/
+  cli-v0.5.35.md` (10,906 bytes, SHA-256
+  `f906bcca3a9930e6dc85d201a47382897f0d99d48a53b5f69fbcc09de9fe83d1`),
+  `vscode-v0.31.74.md` (14,008 bytes, SHA-256
+  `36ccb48fd0b671b4748d09648543eeaf489c903659f1c20487aa94211bb18365`),
+  `vs-v0.5.54.md` (14,934 bytes, SHA-256
+  `d874684313a8126f4f53fc361b2f82bfd027ff843755f27082a7fddad2634f8c`).
+- **Local artifacts:** `plato-artifacts/applivity-plato-0.5.35.tgz` (987,731
+  bytes, SHA-256
+  `a98e67687e071cf97b472af391f37d724e3cb1eca22b30b6ee16d2317482a27e`;
+  version 0.5.35 inside); `plato-artifacts/plato-0.31.74.vsix` (840,557
+  bytes, SHA-256
+  `2889efd3e9837393224a7c94b5f5014fe00daf09e7b00f26ee2db9750b6351e2`;
+  manifest 0.31.74); `plato-artifacts/Plato.Vs.0.5.54.vsix` (34,184,489
+  bytes, SHA-256
+  `93fe36e6d73dcbd627fc14eb19f03fd75f91f3b7bbe41df49b4a5d637d8bcc35`;
+  manifest `applivity.plato-vs` 0.5.54; sidecar bundle `3d8ece1c…`
+  identical on macOS and Windows).
+- **Suites at the release:** core 69 files / 1,835 passed | 1 skipped and CLI
+  42 files / 624 passed (clean-worktree re-runs by Docs at `1cf3a63`; the
+  bumps and D49lc/D49ld change no core or CLI code beyond the version
+  strings); VS Code 83/83 files and render 47/47 at `31e4375`; Visual Studio
+  host suite 38/38 files on macOS and Windows at `9914cf7`; real-window
+  check passed (Academy "Lyceum" active and the Team card, the
+  context-popover labels with the hairline, the Compact word, the Thought
+  header).
+- **Not yet published.** The 2026-12-29 release stays the latest on every
+  surface until this commit is pushed and published; the live state (npm,
+  Open VSX, GitHub and the two Marketplaces) and the upload folder are
+  recorded in a follow-up entry after the publish results.
