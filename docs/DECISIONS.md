@@ -15768,7 +15768,7 @@ Visual Studio.
 - **Verification.** VS Code suite 83/83 files; render 47/47; `packages/vs`
   bundle builds clean.
 
-**Release state (2027-01-01; live on npm and GitHub — Open VSX and both Marketplaces pending).**
+**Release state (2027-01-01; live on npm, GitHub and both Marketplaces — Open VSX pending, deferred for Open VSX maintenance).**
 
 - **Released 2027-01-01 at `db05a17`** (origin/main, pushed
   `54d59a0..db05a17`; the release-record Docs commit `db05a17`): CLI
@@ -15809,16 +15809,20 @@ Visual Studio.
   created at target `db05a17` (14:27–14:28Z); each asset downloaded back
   identical (987,731 / 840,557 / 34,184,489 bytes); `vs-v0.5.54` is Latest;
   `cli-v0.5.34`, `vscode-v0.31.73` and `vs-v0.5.53` are marked superseded.
-- **Open VSX — pending (dated note, 2027-01-01): NOT published.** The publish
-  of `applivity.plato` 0.31.74 failed with Open VSX's message "You must log
-  in with Eclipse and sign the publisher agreement before publishing any
-  extension." It needs the founder's Eclipse login and agreement; the
-  publish is re-run after that. Not recorded as live.
-- **Marketplaces — pending (dated note, 2027-01-01): not uploaded yet.**
-  Both are the founder's manual uploads. The packages are staged in
-  `plato-artifacts/marketplace-2027-01-01/`: `plato-0.31.74.vsix` (840,557
-  bytes, SHA-256 `2889efd3…`), `Plato.Vs.0.5.54.vsix` (34,184,489 bytes,
-  SHA-256 `93fe36e6…`) and `README.txt` (SHA-256
-  `3be41fbe89171cf1a38481d99707e895c61043f86c3a346402871f6f55d2a969`).
+- **Both Marketplaces are live**, uploaded by the founder from
+  `plato-artifacts/marketplace-2027-01-01/` (gallery readback by Bossman
+  2027-01-01): VS Code Marketplace `applivity.plato` latest 0.31.74,
+  `lastUpdated` 2027-01-01T14:42:20.003Z; Visual Studio Marketplace
+  `applivity.plato-vs` latest 0.5.54, `lastUpdated`
+  2027-01-01T14:41:40.837Z.
+- **Open VSX — pending, deferred for Open VSX maintenance (dated note,
+  2027-01-01): NOT published.** open-vsx.org said that signing the
+  publisher agreement is temporarily unavailable due to maintenance; the
+  founder decided to defer Open VSX until the maintenance ends. The
+  stored token verifies valid (`ovsx verify-pat`); `ovsx publish`
+  answered "You must log in with Eclipse and sign the publisher
+  agreement before publishing any extension." Retry after maintenance:
+  `node scripts/release/release.mjs openvsx 0.31.74 --go`. Not recorded as
+  live.
 - **On the Windows 11 box** Visual Studio 0.5.54 is installed and CviConnector
   is reopened with the founder's `deepseek:deepseek-flash`.
