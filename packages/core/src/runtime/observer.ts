@@ -1132,7 +1132,16 @@ const SYSTEM =
   'changes to tracked files made since this run started. The working-tree ' +
   'diff is an excerpt (at most 1800 characters, changed test files first) ' +
   'and can stop mid-file; a file not shown may still have changed — check ' +
-  'the CHANGED FILES block. An edit-tool change excerpt shows what the tool ' +
+  'the CHANGED FILES block. ' +
+  // D49ky: the diff and CHANGED FILES blocks cover this run only; earlier
+  // uncommitted work is not a missing change.
+  'The WORKING TREE DIFF and CHANGED FILES SINCE RUN START blocks list only ' +
+  'changes made during this run, against the run-start baseline. A file ' +
+  'that is absent from them may still carry changes from before the run. ' +
+  'Never tell the coder that earlier work is missing, and never ask it to ' +
+  'check or re-verify a file, just because the file is absent from those ' +
+  'blocks; the coder\'s own command output (git status, git diff, build) is ' +
+  'the evidence of earlier state. An edit-tool change excerpt shows what the tool ' +
   'was asked to apply, not a confirmed change to the workspace; an edit can ' +
   'apply nothing. Do not claim that a test existed before this run, or that ' +
   'existing tests were removed or modified, unless the CHANGED FILES block, ' +
@@ -1142,8 +1151,14 @@ const SYSTEM =
   'new evidence shows it is still unaddressed. The GUIDANCE SENT SO FAR list ' +
   'names every philosopher and the guidance already sent in this run; the ' +
   'coder has seen all of it, so do not repeat another philosopher\'s point ' +
-  'either. A change to the working-tree ' +
-  'diff since your last guidance is the new evidence that reopens a point. ' +
+  'either. ' +
+  // D49ky: a repeat point is a noop; only evidence that earlier guidance
+  // failed reopens it.
+  'If the point you would send repeats anything in GUIDANCE SENT SO FAR, ' +
+  'reply noop; send it again only when new evidence shows a previously ' +
+  'raised point was acted on and did not hold. A change to the working-tree ' +
+  'diff since your last guidance is new evidence, but it reopens a point ' +
+  'only when it shows the earlier guidance was acted on and did not hold. ' +
   'If the coder answered your point or explained that the requested behavior ' +
   'is outside the task, accept that answer and do not ask again in ' +
   'different words. Never resend the same demand reworded, and do not use ' +
@@ -1310,10 +1325,14 @@ export class ObserverAgent {
         ? { changes: [], diff: '', clean: false, truncated: false }
         : shownChanges(evidence);
     if (shown.diff.length > 0) {
-      lines.push('WORKING TREE DIFF (actual files, truncated):');
+      lines.push(
+        'WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):',
+      );
       lines.push(shown.diff);
     } else if (shown.clean) {
-      lines.push('WORKING TREE DIFF: no tracked changes.');
+      lines.push(
+        'WORKING TREE DIFF: no tracked changes were made during this run (earlier uncommitted work is not shown; files may still be modified from before the run).',
+      );
     }
     if (shown.changes.length > 0) {
       lines.push(
@@ -1321,7 +1340,7 @@ export class ObserverAgent {
           ? 'FILE CHANGES SINCE YOUR LAST CHECK (truncated):'
           : shown.truncated
             ? 'EDIT TOOL CHANGES SINCE YOUR LAST CHECK (the diff above is truncated):'
-            : 'EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):',
+            : 'EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE WORKING TREE DIFF ABOVE (truncated):',
       );
       for (const change of shown.changes) {
         lines.push(change);

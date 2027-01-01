@@ -616,11 +616,13 @@ describe('observer evidence (D49hg/D49hh)', () => {
         output: 'shell pytest -q succeeded:\n5 passed',
       },
     );
-    expect(seen).toContain('WORKING TREE DIFF (actual files, truncated):');
+    expect(seen).toContain(
+      'WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):',
+    );
     expect(seen).toContain('diff --git a/a.py b/a.py');
     // The tracked edit is in the real diff; the tool-arg copy is not repeated.
     expect(seen).not.toContain('FILE CHANGES SINCE YOUR LAST CHECK');
-    expect(seen).not.toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF');
+    expect(seen).not.toContain('EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN');
     expect(seen).toContain(
       'LAST FAILED TOOL OUTPUT (truncated):\nshell python3 -m unittest failed:\nAssertionError',
     );
@@ -667,8 +669,12 @@ describe('observer evidence (D49hg/D49hh)', () => {
       changes: ['--- a.py\nREVERTED = 1'],
       diff: '',
     });
-    expect(d).toContain('WORKING TREE DIFF: no tracked changes.');
-    expect(d).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(d).toContain(
+      'WORKING TREE DIFF: no tracked changes were made during this run (earlier uncommitted work is not shown; files may still be modified from before the run).',
+    );
+    expect(d).toContain(
+      'EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE WORKING TREE DIFF ABOVE (truncated):',
+    );
     expect(d).toContain('REVERTED = 1');
     // A clean diff is not a diff in the record.
     expect(evidenceStats({ changes: ['--- a.py\nREVERTED = 1'], diff: '' })).toEqual({
@@ -680,13 +686,57 @@ describe('observer evidence (D49hg/D49hh)', () => {
     });
   });
 
+  it('says the diff blocks cover this run only (D49ky)', async () => {
+    let system = '';
+    const o = new ObserverAgent(
+      {
+        id: 'anthropic',
+        async completeTurn(req: TurnRequest): Promise<TurnResponse> {
+          system = req.system;
+          return {
+            content: [{ type: 'text', text: '{"action":"noop"}' }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        },
+      },
+      OPTS,
+    );
+    const withDiff = o.digest('t', [], {
+      changes: [],
+      diff: 'diff --git a/a.py b/a.py\n+++ b/a.py\n+ x = 1',
+    });
+    expect(withDiff).toContain(
+      'WORKING TREE DIFF — changes made during THIS run only (actual files, earlier uncommitted changes are not shown; truncated):',
+    );
+    const clean = o.digest('t', [], { changes: [], diff: '' });
+    expect(clean).toContain(
+      'WORKING TREE DIFF: no tracked changes were made during this run (earlier uncommitted work is not shown; files may still be modified from before the run).',
+    );
+    await o.observe('t', []);
+    const flat = system.replace(/\s+/g, ' ');
+    expect(flat).toContain(
+      'The WORKING TREE DIFF and CHANGED FILES SINCE RUN START blocks list only changes made during this run, against the run-start baseline.',
+    );
+    expect(flat).toContain(
+      'Never tell the coder that earlier work is missing, and never ask it to check or re-verify a file, just because the file is absent from those blocks',
+    );
+    expect(flat).toContain(
+      "the coder's own command output (git status, git diff, build) is the evidence of earlier state",
+    );
+    expect(flat).toContain(
+      'If the point you would send repeats anything in GUIDANCE SENT SO FAR, reply noop; send it again only when new evidence shows a previously raised point was acted on and did not hold.',
+    );
+  });
+
   it('keeps tool-arg edits for files the working-tree diff does not cover', () => {
     const o = new ObserverAgent(fakeProvider('{"action":"noop"}'), OPTS);
     const d = o.digest('t', [], {
       changes: ['--- tracked.py\n- old\n+ new', '--- new_test.py\nTESTS = 1'],
       diff: 'diff --git a/tracked.py b/tracked.py\n--- a/tracked.py\n+++ b/tracked.py\n- old\n+ new',
     });
-    expect(d).toContain('EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF (truncated):');
+    expect(d).toContain(
+      'EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE WORKING TREE DIFF ABOVE (truncated):',
+    );
     expect(d).toContain('--- new_test.py');
     expect(d).not.toContain('--- tracked.py\n- old');
   });
