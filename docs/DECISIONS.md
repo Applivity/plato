@@ -15768,10 +15768,10 @@ Visual Studio.
 - **Verification.** VS Code suite 83/83 files; render 47/47; `packages/vs`
   bundle builds clean.
 
-**Release state (2027-01-01; built and verified — not yet published).**
+**Release state (2027-01-01; live on npm and GitHub — Open VSX and both Marketplaces pending).**
 
-- **Released 2027-01-01 at the release-record docs commit** (this commit; the
-  release target Bossman pushes, and the target of the GitHub releases): CLI
+- **Released 2027-01-01 at `db05a17`** (origin/main, pushed
+  `54d59a0..db05a17`; the release-record Docs commit `db05a17`): CLI
   0.5.35 (`cb901d4`), VS Code 0.31.74 (`31e4375`) and Visual Studio 0.5.54
   (`9914cf7`) carry the 2026-12-30/31 and 2027-01-01 round — 108 commits
   since `54d59a0` (110 since `da90a60`), D49ia–D49ld.
@@ -15801,7 +15801,24 @@ Visual Studio.
   check passed (Academy "Lyceum" active and the Team card, the
   context-popover labels with the hairline, the Compact word, the Thought
   header).
-- **Not yet published.** The 2026-12-29 release stays the latest on every
-  surface until this commit is pushed and published; the live state (npm,
-  Open VSX, GitHub and the two Marketplaces) and the upload folder are
-  recorded in a follow-up entry after the publish results.
+- **npm.** `@applivity/plato@0.5.35` published and read back: latest 0.5.35,
+  shasum `c7bc3ed2ec3e53ee59eb85961d35395c73023bef`, integrity
+  `sha512-4CTQD5+C17LZdof2iVjbCoNvPKFZtxNaQsqo96c4pcFg3VGiCGHzHVFlwx2044P+Cxwcm0kLqVakI7OjlbAK/w==`,
+  equal to the local tarball.
+- **GitHub releases** `cli-v0.5.35`, `vscode-v0.31.74` and `vs-v0.5.54`
+  created at target `db05a17` (14:27–14:28Z); each asset downloaded back
+  identical (987,731 / 840,557 / 34,184,489 bytes); `vs-v0.5.54` is Latest;
+  `cli-v0.5.34`, `vscode-v0.31.73` and `vs-v0.5.53` are marked superseded.
+- **Open VSX — pending (dated note, 2027-01-01): NOT published.** The publish
+  of `applivity.plato` 0.31.74 failed with Open VSX's message "You must log
+  in with Eclipse and sign the publisher agreement before publishing any
+  extension." It needs the founder's Eclipse login and agreement; the
+  publish is re-run after that. Not recorded as live.
+- **Marketplaces — pending (dated note, 2027-01-01): not uploaded yet.**
+  Both are the founder's manual uploads. The packages are staged in
+  `plato-artifacts/marketplace-2027-01-01/`: `plato-0.31.74.vsix` (840,557
+  bytes, SHA-256 `2889efd3…`), `Plato.Vs.0.5.54.vsix` (34,184,489 bytes,
+  SHA-256 `93fe36e6…`) and `README.txt` (SHA-256
+  `3be41fbe89171cf1a38481d99707e895c61043f86c3a346402871f6f55d2a969`).
+- **On the Windows 11 box** Visual Studio 0.5.54 is installed and CviConnector
+  is reopened with the founder's `deepseek:deepseek-flash`.
