@@ -117,7 +117,7 @@ try {
   if (hasGit) {
     assert.match(
       observerCalls[0],
-      /WORKING TREE DIFF \(actual files, truncated\):/,
+      /WORKING TREE DIFF — changes made during THIS run only \(actual files, earlier uncommitted changes are not shown; truncated\):/,
       'working-tree evidence header is sent',
     );
     assert.ok(
@@ -126,7 +126,7 @@ try {
     );
     assert.match(
       observerCalls[0],
-      /EDIT TOOL CHANGES NOT IN THE WORKING TREE DIFF \(truncated\):/,
+      /EDIT TOOL CHANGES FROM THIS RUN NOT SHOWN IN THE WORKING TREE DIFF ABOVE \(truncated\):/,
       'edit evidence is sent on the first check',
     );
   } else {
@@ -163,7 +163,11 @@ try {
   // the earlier test failure is still visible because that test has not rerun.
   const mid = observerCalls[2];
   if (hasGit) {
-    assert.match(mid, /WORKING TREE DIFF \(actual files, truncated\):/, 'real diff is sent');
+    assert.match(
+      mid,
+      /WORKING TREE DIFF — changes made during THIS run only \(actual files, earlier uncommitted changes are not shown; truncated\):/,
+      'real diff is sent',
+    );
     assert.ok(mid.includes('tracked.py'), 'the shell-edited file is in the diff');
     assert.ok(mid.includes('-old = 1'), 'the old tracked line is removed in the diff');
     assert.ok(mid.includes('+new = 2'), 'the new tracked line is added in the diff');

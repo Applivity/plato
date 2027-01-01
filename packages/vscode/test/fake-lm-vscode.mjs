@@ -251,6 +251,9 @@ export const lm = {
   async selectChatModels(selector) {
     const shared = state();
     shared.selects = (shared.selects ?? 0) + 1;
+    // D49kz: a test can hold the model listing on a promise, so it can prove
+    // what the host posts before Copilot answers.
+    if (typeof shared.selectGate === 'function') await shared.selectGate();
     // Model discovery can lag a sign-in: appearAfter models how many queries
     // return nothing before the list exists.
     if (

@@ -1,12 +1,12 @@
 import { check, page, finish } from './plib.mjs';
 
 /**
- * D49kr: one model picker for Plato, one for each philosopher.
+ * D49kr/D49kz: one model picker for Plato, one for each philosopher.
  *
  * - Duo and Academy no longer carry a second Plato's-model dropdown. The
  *   composer picker is the only control; the Settings block shows a read-only
- *   muted line (label, current model, hint) that repaints when the chat picker
- *   changes the model.
+ *   muted line (label with a "?" help icon, then the current model) that
+ *   repaints when the chat picker changes the model.
  * - The Duo philosopher's Model dropdown lists the same real model names as
  *   Academy (no "(same as Plato)" option). With no model stored in DUO.yaml it
  *   shows Plato's current model as the selected value; picking a model posts
@@ -52,15 +52,32 @@ const post = (p, x) => p.evaluate((d) => window.dispatchEvent(
   new MessageEvent('message', { data: d }),
 ), x);
 
+const DOER_HELP = 'Plato\u2019s model can be changed in the chat window.';
 const doerLine = (p) => p.evaluate(() => {
   const row = document.querySelector('.doer-row');
   if (!row) return null;
+  const labelEl = row.querySelector('.doer-label');
+  const help = labelEl ? labelEl.querySelector('.help') : null;
+  let helpTip = null;
+  if (help) {
+    help.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    const t = document.getElementById('helpTip');
+    helpTip = t ? t.textContent : null;
+    help.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+  }
+  // The label's own words, without the "?" button that rides beside them.
+  const labelText = labelEl
+    ? [...labelEl.childNodes].filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent).join('')
+    : '';
   return {
-    label: (row.querySelector('.doer-label') || {}).textContent || '',
+    label: labelText,
     name: (row.querySelector('.doer-name') || {}).textContent || '',
-    hint: (row.querySelector('.doer-hint') || {}).textContent || '',
+    hint: !!row.querySelector('.doer-hint'),
+    rowText: row.textContent,
     select: !!row.querySelector('select'),
-    help: !!row.querySelector('.help'),
+    help: !!help,
+    helpTip,
   };
 });
 
@@ -75,10 +92,12 @@ for (const mode of ['duo', 'academy']) {
   check(mode + ': the read-only line is drawn', line !== null, line);
   check(mode + ': the label is Plato’s model', line && line.label === 'Plato\u2019s model', line);
   check(mode + ': it names the current model', line && line.name === 'GPT-5', line);
-  check(mode + ': it says where to change it',
-    line && line.hint === 'changed in the chat window', line);
-  check(mode + ': there is no second dropdown or help icon',
-    line && line.select === false && line.help === false, line);
+  check(mode + ': the label carries a "?" help icon with the plain sentence',
+    line && line.help === true && line.helpTip === DOER_HELP, line);
+  check(mode + ': no inline hint words remain',
+    line && line.hint === false && !line.rowText.includes('changed in the chat window'), line);
+  check(mode + ': there is no second dropdown',
+    line && line.select === false, line);
   check(mode + ': the Settings page posts no model message',
     await p.evaluate(() => (window.__posted || []).filter((m) => m.type === 'model').length) === 0,
     await p.evaluate(() => window.__posted));

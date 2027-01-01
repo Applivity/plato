@@ -134,4 +134,26 @@ const readSection = (p) => p.evaluate(() => {
   await p.close();
 }
 
+// E. D49kz: the ring popover's Compact button is labelled with a word and
+//    relies on the native title only (no custom #ctxb-tt bubble).
+{
+  const p = await page(720, S(COMPACTION));
+  const r = await p.evaluate(() => {
+    const b = document.getElementById('ctxb-cnow');
+    return {
+      text: b ? b.textContent.trim() : null,
+      hasSvg: b ? !!b.querySelector('svg') : false,
+      title: b ? b.getAttribute('title') : null,
+      tt: document.getElementById('ctxb-tt') !== null,
+      htmlHasTt: document.documentElement.innerHTML.includes('ctxb-tt'),
+    };
+  });
+  check('the Compact button shows the word Compact beside its icon',
+    r.text === 'Compact' && r.hasSvg === true, r);
+  check('it keeps the native title Compact now', r.title === 'Compact now', r);
+  check('no custom tooltip bubble exists for it', r.tt === false && r.htmlHasTt === false, r);
+  checkPageClean(p, 'compact label');
+  await p.close();
+}
+
 await finish('compaction settings');

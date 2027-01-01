@@ -224,3 +224,51 @@ assert.equal(extSrc.includes('Academy council created'), false,
   'the created-council flash is gone');
 
 console.log('settings page: Academy nomenclature ok');
+
+/* ------------- D49kz: doer help icon, Compact word, fast settings open */
+
+// Item 2: "Plato's model" is label + "?" help + model name; the inline words
+// are gone in Duo and Academy (both draw the shared doerRow).
+assert.equal(
+  script.includes("'changed in the chat window'"),
+  false,
+  'the inline hint fragment is gone from the page',
+);
+assert.equal(html.includes('doer-hint'), false, 'the hint CSS rule is gone');
+assert.match(
+  script,
+  /el\('span', 'doer-label', "Plato\u2019s model"\)[\s\S]{0,220}iHelp\('Plato\u2019s model can be changed in the chat window\.'\)/,
+  'the doer label carries the "?" icon with the plain sentence',
+);
+assert.equal(
+  (script.match(/doerRow = \(\) =>/g) || []).length,
+  1,
+  'Duo and Academy share the one doer row',
+);
+
+// Item 3: the Compact button carries the visible word and the native title;
+// the custom bubble and its wiring are gone.
+assert.match(
+  html,
+  /<button type="button" id="ctxb-cnow"[\s\S]{0,900}<span>Compact<\/span>\s*<\/button>/,
+  'the Compact button shows the word beside the icon',
+);
+assert.match(html, /id="ctxb-cnow"[^>]*title="Compact now"/, 'the native title is kept');
+assert.match(html, /id="ctxb-cnow"[^>]*aria-label="Compact now"/, 'the aria-label is kept');
+assert.equal(html.includes('ctxb-tt'), false, 'the custom tooltip element and CSS are gone');
+assert.equal(script.includes('ctxbTT'), false, 'the custom tooltip wiring is gone');
+assert.match(script, /ctxCnow\.addEventListener\('click', \(\) => requestCompact\(\)\);/,
+  'the click still asks the host to compact');
+
+// Item 1: openSettings posts the payload before the Copilot validation.
+const openAt = extSrc.indexOf("m.type === 'openSettings'");
+const openBlock = extSrc.slice(openAt, openAt + 1400);
+const postFast = openBlock.indexOf('settingsPayload(');
+const validateAt = openBlock.indexOf('validateCopilotModels(');
+assert.ok(openAt >= 0 && postFast >= 0 && validateAt > postFast,
+  'the open handler posts from cached state before awaiting Copilot validation');
+assert.match(openBlock.slice(0, validateAt), /open: true/, 'the immediate payload opens the pane');
+assert.match(openBlock.slice(validateAt), /this\.sendSettings\(\)/,
+  'a background refresh follows the validation');
+
+console.log('settings page: D49kz copy and fast-open pins ok');

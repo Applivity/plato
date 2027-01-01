@@ -264,8 +264,17 @@ try {
 
   const listFrom = posts.length;
   cop.receive({ type: 'openSettings' });
+  // D49kz: the open payload and the first background refresh can arrive
+  // before validation finishes (the pane no longer waits for it), so the
+  // wait names the validated card: one model left.
   const card = await waitPost(
-    (m) => m.type === 'settings' && m.copilot !== undefined && m.copilot.status === 'ready',
+    (m) =>
+      m.type === 'settings' &&
+      m.copilot !== undefined &&
+      m.copilot.status === 'ready' &&
+      Array.isArray(m.copilot.models) &&
+      m.copilot.models.length === 1 &&
+      m.copilot.models[0].id === 'gpt-4o-mini',
     'the Copilot settings payload after validation',
     listFrom,
   );

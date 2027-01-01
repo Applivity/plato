@@ -2004,6 +2004,52 @@ async function officeRefusalAt(
   }
 }
 
+/**
+ * D49kz: what the Settings → Providers Copilot card needs to say (2026-12-11).
+ * Named so the open path can carry the last known state without re-reading it.
+ */
+interface CopilotSettingsState {
+  experimental: true;
+  hostAvailable: boolean;
+  /**
+   * The ONE derived state the page renders (2026-12-11, second round). The
+   * page used to combine three booleans itself and could draw a Connected
+   * chip over a "not signed in" sentence; models decide, and the session
+   * only separates "signed in, not started" from "signed out".
+   */
+  status: 'ready' | 'not-started' | 'signing-in' | 'signed-out';
+  githubSignedIn: boolean;
+  signedIn: boolean;
+  connected: boolean;
+  waiting: boolean;
+  /** A sign-in attempt is in flight; the page shows its own state for it. */
+  signingIn: boolean;
+  /** Which editor hosts this page (2026-12-14): `vs` omits VS Code-only copy and controls. */
+  host: 'cli' | 'vscode' | 'vs';
+  extension: { present: boolean; active: boolean };
+  models: { id: string; name: string; family: string; maxInputTokens: number }[];
+  excluded: { id: string; reason: string; detail: string }[];
+}
+
+/** D49kz: the project-rule file state the Settings → Orchestration block shows. */
+interface WorkersState {
+  noRoot: boolean;
+  plato: 'project' | 'global' | 'default';
+  agentsFile: 'AGENTS.md' | 'CLAUDE.md' | null;
+}
+
+/**
+ * D49kz: the slow facts the Settings payload carries — the Copilot state,
+ * whether each connection has a key, and the project-rule files. Reading them
+ * can wait on the host's model list or the credential store, so they are
+ * learned in the background and remembered; the open path uses the last ones.
+ */
+interface SettingsSlowFacts {
+  copilot: CopilotSettingsState;
+  keys: Map<string, 'set' | 'missing'>;
+  workers: WorkersState;
+}
+
 class ChatHost {
   // D49ak: `edit` is the default — it replaced `act`, and it is the middle of
   // the three modes (plan looks, edit asks, auto does not).
@@ -2351,6 +2397,12 @@ class ChatHost {
    * A successful check removes the connection again.
    */
   private poolCheckErrors = new Set<string>();
+  /**
+   * D49kz: the slow Settings facts (Copilot state, key presence, project-rule
+   * files) as last read. The gear click paints the pane from these at once;
+   * every full sendSettings refreshes them.
+   */
+  private settingsSlow: SettingsSlowFacts | undefined;
   /**
    * D49bo: messages to send as the next task, in order. Deliberately in memory
    * only: a reload kills the run too, and a restored non-empty queue would
@@ -2817,13 +2869,28 @@ class ChatHost {
           return;
         }
         if (m.type === 'openSettings') {
+          // D49kz: the pane draws now, from the state the host already holds
+          // (the last full read, or a guess when there was none). The slow
+          // work — Copilot validation, key and model-list reads — runs after
+          // and repaints the open pane in place, with open:false so a refresh
+          // can never pull the view back if the pane was closed meanwhile.
           this.ensureHomeWatch();
+          void this.panel.webview.postMessage(
+            this.settingsPayload(
+              this.settingsSlow ?? this.settingsSlowGuess(),
+              { open: true },
+            ),
+          );
+          this.postModelState();
+          this.refreshStaleModelWindows();
           void (async () => {
+            const refresh = this.sendSettings();
             // 2026-12-11: learn what the platform says about the model Plato
             // would use before the card is drawn, then sync. This is what
             // replaces a stale `auto` with an offered model on a fresh reload.
             await this.validateCopilotModels();
-            void this.sendSettings(undefined, true);
+            await refresh;
+            await this.sendSettings();
           })();
           return;
         }
@@ -4333,11 +4400,7 @@ class ChatHost {
    * block. Stat-only. `plato` reports which PLATO.md layer is in effect:
    * project file, the global ~/.plato default, or the bundled default.
    */
-  private async workersState(): Promise<{
-    noRoot: boolean;
-    plato: 'project' | 'global' | 'default';
-    agentsFile: 'AGENTS.md' | 'CLAUDE.md' | null;
-  }> {
+  private async workersState(): Promise<WorkersState> {
     const root = this.workspaceRoot();
     if (root === null) {
       return { noRoot: true, plato: 'default', agentsFile: null };
@@ -7310,28 +7373,7 @@ class ChatHost {
    * plain note).
    */
   /** What the Settings card needs to say about GitHub Copilot (2026-12-11). */
-  private async copilotSettingsState(): Promise<{
-    experimental: true;
-    hostAvailable: boolean;
-    /**
-     * The ONE derived state the page renders (2026-12-11, second round). The
-     * page used to combine three booleans itself and could draw a Connected
-     * chip over a "not signed in" sentence; models decide, and the session
-     * only separates "signed in, not started" from "signed out".
-     */
-    status: 'ready' | 'not-started' | 'signing-in' | 'signed-out';
-    githubSignedIn: boolean;
-    signedIn: boolean;
-    connected: boolean;
-    waiting: boolean;
-    /** A sign-in attempt is in flight; the page shows its own state for it. */
-    signingIn: boolean;
-    /** Which editor hosts this page (2026-12-14): `vs` omits VS Code-only copy and controls. */
-    host: 'cli' | 'vscode' | 'vs';
-    extension: { present: boolean; active: boolean };
-    models: { id: string; name: string; family: string; maxInputTokens: number }[];
-    excluded: { id: string; reason: string; detail: string }[];
-  }> {
+  private async copilotSettingsState(): Promise<CopilotSettingsState> {
     const connected = readConnections().some((c) => c.kind === 'copilot');
     const host = this.opts.capabilities.host ?? 'vscode';
     if (copilotLm() === undefined) {
@@ -7427,21 +7469,84 @@ class ChatHost {
     open = false,
     error = false,
   ): Promise<void> {
-    const userRaw = new Set(rawUserConnections().map((u) => u.id));
+    const slow = await this.learnSettingsSlow();
+    void this.panel.webview.postMessage(
+      this.settingsPayload(slow, { flash, open, error }),
+    );
+    this.postModelState();
+    if (open) { this.refreshStaleModelWindows(); }
+  }
+
+  /**
+   * D49kz: read the slow facts the Settings payload carries, and remember
+   * them for the next open. Copilot's state asks the host's model list and each
+   * key is a credential-store read; a run in flight can hold either up, so the
+   * pane must never wait on them to draw.
+   */
+  private async learnSettingsSlow(): Promise<SettingsSlowFacts> {
     // 2026-12-11 (founder): one truth per state. The Copilot state decides
     // whether its connection may appear at all, so "Providers — N configured"
     // counts a Copilot connection only while it is actually usable.
-    const copilotState = await this.copilotSettingsState();
+    const copilot = await this.copilotSettingsState();
+    const keys = new Map<string, 'set' | 'missing'>();
+    for (const c of readConnections()) {
+      // Copilot borrows the signed-in account; it has no key of Plato's.
+      keys.set(
+        c.id,
+        c.kind === 'copilot' ||
+          (await this.ctx.secrets.get(`plato.providers.${c.id}.apiKey`)) !==
+            undefined
+          ? 'set'
+          : 'missing',
+      );
+    }
+    const workers = await this.workersState();
+    const slow = { copilot, keys, workers };
+    this.settingsSlow = slow;
+    return slow;
+  }
+
+  /**
+   * D49kz: what the host can say about the slow facts before the first full
+   * read lands. The Copilot card is not guessed — it appears when the read
+   * arrives rather than claiming a state nobody has read yet.
+   */
+  private settingsSlowGuess(): SettingsSlowFacts {
+    return {
+      copilot: {
+        experimental: true,
+        hostAvailable: false,
+        host: this.opts.capabilities.host ?? 'vscode',
+        status: 'signed-out',
+        githubSignedIn: false,
+        signedIn: false,
+        connected: false,
+        waiting: false,
+        signingIn: false,
+        extension: copilotExtensionState(),
+        models: [],
+        excluded: [],
+      },
+      keys: new Map(),
+      workers: { noRoot: false, plato: 'default', agentsFile: null },
+    };
+  }
+
+  /**
+   * D49kz: the Settings payload, built from synchronous state plus the slow
+   * facts. Split out of sendSettings so the open path can post it at once.
+   */
+  private settingsPayload(
+    slow: SettingsSlowFacts,
+    opts: { flash?: string; open?: boolean; error?: boolean },
+  ): Record<string, unknown> {
+    const { flash, open = false, error = false } = opts;
+    const copilotState = slow.copilot;
+    const userRaw = new Set(rawUserConnections().map((u) => u.id));
     const connections = [];
     for (const c of readConnections()) {
       if (c.kind === 'copilot' && !copilotState.signedIn) continue;
-      // Copilot borrows the signed-in account; it has no key of Plato's.
-      const keyStatus =
-        c.kind === 'copilot' ||
-        (await this.ctx.secrets.get(`plato.providers.${c.id}.apiKey`)) !==
-          undefined
-          ? 'set'
-          : 'missing';
+      const keyStatus = slow.keys.get(c.id) ?? 'missing';
       // D49t: the per-model context windows, so the Settings list can show them
       // as a subtitle. Resolved through the SAME rule as the run and the
       // composer picker, so no two surfaces can quote different numbers. Only
@@ -7484,7 +7589,7 @@ class ChatHost {
       workerConn && workerConn.kind !== 'copilot'
         ? compactModelTip(defaultModel, workerConn.models)
         : null;
-    void this.panel.webview.postMessage({
+    const payload = {
       type: 'settings',
       open,
       connections,
@@ -7535,7 +7640,7 @@ class ChatHost {
         academy: this.academyStatus(),
         compactTip,
       },
-      workers: await this.workersState(),
+      workers: slow.workers,
       // D49bc: the protected-file names, so the panel can show and edit them
       // (D45c — a knob that exists only in settings.json is not discoverable).
       // The built-in names ride along to be SHOWN and not edited: removing
@@ -7552,9 +7657,8 @@ class ChatHost {
       // the payload on purpose, so the label cannot drift from the feature.
       copilot: copilotState,
       ...(flash ? { flash, ...(error ? { flashError: true } : {}) } : {}),
-    });
-    this.postModelState();
-    if (open) { this.refreshStaleModelWindows(); }
+    };
+    return payload;
   }
 
   /** The advertised context window of the model a run would use, or null. */

@@ -541,4 +541,58 @@ const ITEMS = [
   await p.close();
 }
 
+/* 8. D49kz: the Compact button in the pinned popover carries a visible word
+      beside the icon, keeps its native title, and has no custom bubble. */
+{
+  const p = await page(900, S({ open: false }));
+  await p.waitForTimeout(80);
+  // Open the pinned panel so the compaction controls are on screen.
+  await p.evaluate(() => {
+    const ringWrap = document.querySelector('.ring-wrap');
+    ringWrap.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await p.waitForTimeout(120);
+  const btn = await p.evaluate(() => {
+    const b = document.getElementById('ctxb-cnow');
+    if (!b) return null;
+    const style = getComputedStyle(b);
+    // Hover the button: nothing custom may appear.
+    b.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    b.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
+    const bubble = document.getElementById('ctxb-tt');
+    b.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+    return {
+      text: b.textContent.trim(),
+      hasSvg: !!b.querySelector('svg'),
+      title: b.getAttribute('title'),
+      aria: b.getAttribute('aria-label'),
+      bubble: bubble !== null,
+      htmlHasTt: document.documentElement.innerHTML.includes('ctxb-tt'),
+      width: b.getBoundingClientRect().width,
+      height: b.getBoundingClientRect().height,
+      display: style.display,
+      visible: b.offsetParent !== null,
+    };
+  });
+  check('the Compact button is drawn in the pinned popover',
+    btn !== null && btn.visible === true && btn.display.includes('flex'), btn);
+  check('it shows the word Compact beside the icon',
+    btn && btn.hasSvg === true && btn.text === 'Compact', btn);
+  check('it keeps the native title and aria-label',
+    btn && btn.title === 'Compact now' && btn.aria === 'Compact now', btn);
+  check('the custom tooltip element and class are gone',
+    btn && btn.bubble === false && btn.htmlHasTt === false, btn);
+  check('the wider button still fits its row',
+    btn && btn.height === 24 && btn.width >= 56 && btn.width <= 120, btn);
+  // The click still asks the host to compact.
+  await p.evaluate(() => window.__posted.length = 0);
+  await p.evaluate(() => document.getElementById('ctxb-cnow').click());
+  await p.waitForTimeout(80);
+  const posted = await p.evaluate(() => window.__posted.slice());
+  check('clicking Compact still posts request-compact',
+    posted.some((m) => m.type === 'request-compact'), posted);
+  checkPageClean(p, 'compact button');
+  await p.close();
+}
+
 await finish('context');

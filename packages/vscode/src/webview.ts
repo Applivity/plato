@@ -1040,16 +1040,17 @@ export function chatHtml(
      Plato's model) sit on the same left edge as the member cards' fields, so
      every label and control in the block lines up. */
   .duo .dfields { padding:0 13px 0 15px; }
-  /* D47e/D49kr: Plato's model is chosen in the chat composer; Duo and Academy
-     show one read-only muted line (label, current model, hint). Its label
-     uses the same size and weight as every other field label in the block. */
-  .duo .doer-row { display:flex; align-items:baseline; gap:8px;
+  /* D47e/D49kr/D49kz: Plato's model is chosen in the chat composer; Duo and
+     Academy show one read-only muted line (label with a "?" icon, then the
+     current model). Its label uses the same size and weight as every other
+     field label in the block. */
+  .duo .doer-row { display:flex; align-items:center; gap:8px;
                    margin:8px 0 2px; flex-wrap:wrap; row-gap:2px; }
-  .duo .doer-label { flex:none; font-size:11.5px; font-weight:400;
+  .duo .doer-label { flex:none; display:inline-flex; align-items:center;
+                     gap:5px; font-size:11.5px; font-weight:400;
                      color:var(--pl-muted); }
   .duo .doer-name { font-size:12.5px; color:var(--vscode-editor-foreground);
                     overflow-wrap:anywhere; }
-  .duo .doer-hint { font-size:11.5px; color:var(--pl-muted); }
   .duo .mhead { display:flex; align-items:center; gap:8px; }
   .duo .mhead .mname { flex:1 1 auto; min-width:0; }
   .duo .mhead .mspacer { flex:1 1 auto; }
@@ -1670,10 +1671,11 @@ export function chatHtml(
   #contextBreakdown #ctxb-thr-live { font-variant-numeric:tabular-nums;
                                      font-size:11px; min-width:38px;
                                      text-align:right; }
+  /* D49kz: the icon carries a visible "Compact" word beside it. */
   #contextBreakdown #ctxb-cnow { flex:0 0 auto; display:inline-flex;
                                 align-items:center; justify-content:center;
-                                width:26px; height:24px; font-size:11px;
-                                padding:0; border-radius:4px;
+                                gap:5px; height:24px; font-size:11px;
+                                padding:0 8px; border-radius:4px;
                                 line-height:1; white-space:nowrap; }
   #contextBreakdown #ctxb-cnow svg { flex:0 0 auto; display:block; }
   /* D42e: the Compact-now button sits directly under the Manual half
@@ -1682,15 +1684,6 @@ export function chatHtml(
      action for Manual mode. */
   #contextBreakdown .cnow-wrap { position:relative; flex:1; display:flex;
                                  justify-content:flex-end; }
-  /* D42h: custom tooltip - the webview strips native title tooltips,
-     so hover the icon shows a styled bubble above it. */
-  #ctxb-tt { position:fixed; z-index:9999; pointer-events:none; display:none;
-             background:var(--vscode-editorWidget-background,#252526);
-             color:var(--vscode-editor-foreground, var(--vscode-editorWidget-foreground, #cccccc));
-             border:1px solid var(--vscode-editorWidget-border, var(--pl-border, #454545));
-             padding:3px 8px; border-radius:4px; font-size:11px;
-             box-shadow:0 2px 8px rgba(0,0,0,.3); white-space:nowrap; }
-  #ctxb-tt.show { display:block; }
   /* D39b: the composer is now two rows. Top row = textarea. Bottom
      row = controls, with a visible 1px divider so it reads as a
      distinct toolbar (Claude Code pattern). All controls live in
@@ -2121,11 +2114,11 @@ export function chatHtml(
                   <path d="M3 16h3a2 2 0 0 1 2 2v3"></path>
                   <path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>
                 </svg>
+                <span>Compact</span>
               </button>
             </div>
           </div>
         </div>
-        <div id="ctxb-tt">Compact now</div>
       </div>
     </div>
   </div>
@@ -2879,14 +2872,16 @@ export function chatHtml(
   // Registered by doerRow(); each paints its label from currentModel/Label.
   const doerRowPaints = [];
   /**
-   * D47e/D49kr: Plato's model inside a mode block. It is chosen in the chat
-   * composer, so this is one read-only muted line — the label, the model in
-   * use, and where to change it. The paint hook keeps it in step when the
+   * D47e/D49kr/D49kz: Plato's model inside a mode block. It is chosen in the
+   * chat composer, so this is one read-only muted line — the label with a "?"
+   * help icon, then the model in use. The paint hook keeps it in step when the
    * composer picker changes the model.
    */
   const doerRow = () => {
     const row = el('div', 'doer-row');
-    row.appendChild(el('span', 'doer-label', "Plato\u2019s model")); // D47f: was 'Plato — the doer'
+    const lbl = el('span', 'doer-label', "Plato\u2019s model"); // D47f: was 'Plato — the doer'
+    lbl.appendChild(iHelp('Plato\u2019s model can be changed in the chat window.'));
+    row.appendChild(lbl);
     const nameEl = el('span', 'doer-name', '');
     const paint = () => {
       nameEl.textContent = currentModelLabel || currentModel || '\u2014';
@@ -2894,7 +2889,6 @@ export function chatHtml(
     paint();
     doerRowPaints.push(paint);
     row.appendChild(nameEl);
-    row.appendChild(el('span', 'doer-hint', 'changed in the chat window'));
     return row;
   };
   const renderModelPop = () => {
@@ -4064,15 +4058,69 @@ export function chatHtml(
     return set;
   };
 
+  // D49kz: the host posts a Settings refresh when Copilot validation finishes,
+  // which can land while the user is typing in the pane. A re-render rebuilds
+  // the whole body, so the text fields edited since the last render are
+  // tracked and carried over to the same spot in the rebuilt body.
+  const typedFields = new Set();
+  const isTextField = (t) => !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
+    && !['checkbox', 'radio', 'range', 'button', 'submit'].includes(t.type || '');
+  const fieldPath = (node) => {
+    const parts = [];
+    let n = node;
+    while (n && n.id !== 'sbody' && n.parentElement) {
+      const p = n.parentElement;
+      parts.unshift(n.tagName + '.' + n.className + ':'
+        + Array.prototype.indexOf.call(p.children, n));
+      n = p;
+    }
+    return parts.join('/');
+  };
+  const findFieldPath = (root, path) => {
+    let n = root;
+    for (const step of path.split('/')) {
+      const m = /^([A-Z]+)\.(.*):(\d+)$/.exec(step);
+      if (!m || !n) { return null; }
+      n = n.children[Number(m[3])];
+      if (!n || n.tagName !== m[1] || n.className !== m[2]) { return null; }
+    }
+    return n;
+  };
+  {
+    const sb = document.getElementById('sbody');
+    if (sb) {
+      sb.addEventListener('input', (e) => {
+        if (isTextField(e.target)) { typedFields.add(e.target); }
+      }, true);
+    }
+  }
+
   function showSettings(d) {
     // Capture the UI state BEFORE wiping the body, so a re-render is invisible.
     const wasOpen = document.body.classList.contains('show-settings')
       ? openSectionIds()
       : null;
+    let typed = [];
+    let focusKey = null;
+    let focusCaret = null;
     if (wasOpen) {
       const sb = document.getElementById('sbody');
       settingsScroll = sb ? sb.scrollTop : null;
+      // D49kz: what the user typed, and the caret, so the refresh is invisible.
+      const active = document.activeElement;
+      if (active && isTextField(active) && sb && sb.contains(active)) {
+        focusKey = fieldPath(active);
+        try {
+          if (typeof active.selectionStart === 'number') {
+            focusCaret = [active.selectionStart, active.selectionEnd];
+          }
+        } catch { focusCaret = null; }
+      }
+      for (const f of typedFields) {
+        if (f.isConnected) { typed.push([fieldPath(f), f.value]); }
+      }
     }
+    typedFields.clear();
     document.body.classList.add('show-settings');
     // D47f: the palette arrives with the payload; nothing here can import core.
     setColorPalette((d.orchestration && d.orchestration.colors) || []);
@@ -5434,6 +5482,23 @@ export function chatHtml(
         // An always-open section has no "open" property to set; skip it.
         if (sec.tagName === 'DETAILS') { sec.open = wasOpen.has(id); }
       }
+      // D49kz: put back what the user typed and where the caret was. The
+      // input event repaints whatever the field drives (counters, sizes).
+      for (const [key, value] of typed) {
+        const f = findFieldPath(body, key);
+        if (!isTextField(f)) { continue; }
+        f.value = value;
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (focusKey !== null) {
+        const a = findFieldPath(body, focusKey);
+        if (isTextField(a)) {
+          a.focus();
+          if (focusCaret !== null && typeof a.setSelectionRange === 'function') {
+            try { a.setSelectionRange(focusCaret[0], focusCaret[1]); } catch { /* not a selectable input */ }
+          }
+        }
+      }
       const sb = document.getElementById('sbody');
       if (sb) {
         // 2026-12-18: the flash sits in its own bar above #sbody, so it is
@@ -5513,25 +5578,10 @@ export function chatHtml(
   }
   renderMemoryOverflow();
   const ctxCnow = document.getElementById('ctxb-cnow');
-  const ctxbTT = document.getElementById('ctxb-tt');
   if (ctxCnow) {
     ctxCnow.addEventListener('click', () => requestCompact());
-    // D42h: native title tooltips don't render in the webview, so a
-    // custom bubble follows the cursor while hovering the button.
-    ctxCnow.addEventListener('mouseenter', () => {
-      ctxbTT.classList.add('show');
-    });
-    ctxCnow.addEventListener('mouseleave', () => {
-      ctxbTT.classList.remove('show');
-    });
-    ctxCnow.addEventListener('mousemove', (e) => {
-      // D42i: draw left-center of the cursor so it never clips at
-      // VS Code's right edge; clamp within the viewport.
-      ctxbTT.style.left =
-        Math.max(6, e.clientX - ctxbTT.offsetWidth - 10) + 'px';
-      ctxbTT.style.top =
-        Math.max(6, e.clientY - ctxbTT.offsetHeight / 2) + 'px';
-    });
+    // D49kz: the button says "Compact" and carries the native title; the
+    // custom bubble is gone, so only the system tooltip shows.
   }
   const g = document.getElementById('g');
   const pp = document.getElementById('pp');

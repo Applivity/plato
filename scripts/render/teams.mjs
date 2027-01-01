@@ -455,11 +455,27 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
       model: box(selects[selects.length - 1]),
     };
     const doerRow = document.querySelector('.doer-row');
+    const doerLabel = doerRow.querySelector('.doer-label');
+    const doerHelp = doerLabel ? doerLabel.querySelector('.help') : null;
+    let doerTip = null;
+    if (doerHelp) {
+      doerHelp.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      const t = document.getElementById('helpTip');
+      doerTip = t ? t.textContent : null;
+      doerHelp.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+    }
     return {
       labels,
       controls,
       doerLeft: +doerRow.getBoundingClientRect().left.toFixed(1),
-      doerText: doerRow.textContent,
+      doerLabelText: doerLabel
+        ? [...doerLabel.childNodes].filter((n) => n.nodeType === 3)
+          .map((n) => n.textContent).join('')
+        : '',
+      doerName: (doerRow.querySelector('.doer-name') || {}).textContent || '',
+      doerHelp: !!doerHelp,
+      doerTip,
+      doerHint: !!doerRow.querySelector('.doer-hint'),
     };
   });
   check('all labels share one font size and weight',
@@ -475,9 +491,65 @@ const teamSettings = (mode, duoName = '', academyName = '') => S({
     r.controls.name.left === r.controls.persona.left
       && r.controls.name.left === r.controls.model.left
       && r.controls.name.left === r.doerLeft, r);
-  check('the doer row reads label, model and hint on one muted line',
-    r.doerText === 'Plato’s modelclaude-sonnet-4-5changed in the chat window', r);
+  check('the doer row reads label, "?" help icon and model on one line',
+    r.doerLabelText === 'Plato’s model' && r.doerName === 'claude-sonnet-4-5'
+      && r.doerHelp === true && r.doerHint === false, r);
+  check('the "?" icon explains where the model is changed',
+    r.doerTip === 'Plato’s model can be changed in the chat window.', r);
   await p.close();
 }
 
-await finish('teams: chip, orchestration cards, council card, observer notices, compact tip, project rules, Academy click, Academy copy, background chip, alignment');
+// J. D49kz: a background settings refresh (the host posts one when Copilot
+//    validation finishes) re-renders the open pane in place without losing
+//    what the user was typing or where the caret was.
+{
+  const acad = teamSettings('academy', '', 'Lyceum');
+  const p = await page(720, acad);
+  checkPageClean(p, 'typed state');
+  const before = await p.evaluate(() => {
+    const nameIn = document.querySelector('.dname');
+    nameIn.focus();
+    nameIn.value = 'My Academy';
+    nameIn.setSelectionRange(3, 3);
+    nameIn.dispatchEvent(new Event('input', { bubbles: true }));
+    const roleIn = document.querySelector('.duo .mrow .rolearea');
+    roleIn.focus();
+    roleIn.value = 'Draft role text';
+    roleIn.dispatchEvent(new Event('input', { bubbles: true }));
+    nameIn.focus();
+    nameIn.setSelectionRange(2, 5);
+    return {
+      name: nameIn.value,
+      role: roleIn.value,
+      active: document.activeElement === nameIn,
+      sel: [nameIn.selectionStart, nameIn.selectionEnd],
+    };
+  });
+  // The refresh carries the host's own (unsaved) values.
+  await post(p, { ...teamSettings('academy', '', 'Lyceum'), open: false });
+  await p.waitForTimeout(220);
+  const after = await p.evaluate(() => {
+    const nameIn = document.querySelector('.dname');
+    const roleIn = document.querySelector('.duo .mrow .rolearea');
+    return {
+      name: nameIn.value,
+      role: roleIn.value,
+      focused: document.activeElement === nameIn,
+      sel: [nameIn.selectionStart, nameIn.selectionEnd],
+      stillOpen: document.body.classList.contains('show-settings'),
+    };
+  });
+  check('the typed Academy name survives a background refresh',
+    before.name === 'My Academy' && after.name === 'My Academy', { before, after });
+  check('the typed role text survives a background refresh',
+    after.role === 'Draft role text', after);
+  check('the focused field keeps focus and its caret',
+    before.active === true && after.focused === true
+      && after.sel[0] === 2 && after.sel[1] === 5, { before, after });
+  check('and the pane stays open',
+    after.stillOpen === true, after);
+  checkPageClean(p, 'typed state refresh');
+  await p.close();
+}
+
+await finish('teams: chip, orchestration cards, council card, observer notices, compact tip, project rules, Academy click, Academy copy, background chip, alignment, typed state');
