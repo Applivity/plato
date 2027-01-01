@@ -152,6 +152,21 @@ const readSection = (p) => p.evaluate(() => {
     r.text === 'Compact' && r.hasSvg === true, r);
   check('it keeps the native title Compact now', r.title === 'Compact now', r);
   check('no custom tooltip bubble exists for it', r.tt === false && r.htmlHasTt === false, r);
+  // D49ld: the Context block above the Compaction controls reads the plain
+  // labels, with the limits below the hairline.
+  const labels = await p.evaluate(() => {
+    const b = document.getElementById('contextBreakdown');
+    const out = [];
+    for (const k of b.children) {
+      if (k.id === 'ctxb-compaction') break;
+      if (k.classList.contains('row')) out.push((k.querySelector('.lbl') || {}).textContent || '');
+      else if (k.classList.contains('ctxsep')) out.push('---');
+    }
+    return out;
+  });
+  check('the Context block labels are the plain words with one divider',
+    labels.join('|') === 'next message|base prompt|tool definitions|tool results|summary|your messages|Plato’s replies|---|context window|last request (actual)',
+    labels);
   checkPageClean(p, 'compact label');
   await p.close();
 }

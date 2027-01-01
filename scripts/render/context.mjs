@@ -3,9 +3,10 @@
  * conversation's life.
  *
  * Real DOM cases:
- *   - a restore carries the retained breakdown; the popover shows retained,
- *     base prompt, tool definitions, receipts + excerpts, summary (hidden when
- *     zero), user, assistant, max and last request. D49km: the estimate note
+ *   - a restore carries the retained breakdown; the popover shows next
+ *     message, base prompt, tool definitions, tool results, summary (hidden
+ *     when zero), your messages, Plato’s replies, then a hairline, then
+ *     context window and last request (actual). D49km: the estimate note
  *     is gone, and the second note is live-only — while a run is in progress
  *     it says "This run is using N% of the window · Plato compacts at 80%",
  *     and it is hidden when idle;
@@ -115,7 +116,7 @@ const ITEMS = [
   const r = await ring(p);
   check('a restored snapshot draws its retained percentage', r.label === '25%' && !r.unknown, r);
   check(
-    'the popover shows retained, max and last request',
+    'the popover shows next message, context window and last request (actual)',
     r.total === '50.0k' && r.max === '200.0k' && r.last === '48.0k',
     r,
   );
@@ -538,6 +539,70 @@ const ITEMS = [
   console.log('  ring label measurements (inner radius ' + four.innerRadius + 'px): '
     + cases.map((c) => `${c.want} → ${c.labelBox.w}×${c.labelBox.h}px corner ${c.corner}/${c.innerRadius} @${c.labelFont}px`).join('; '));
   checkPageClean(p, 'ring label fit');
+  await p.close();
+}
+
+/* 9. D49ld: plain labels, and one hairline between the summed rows and the
+      two limits (context window, last request (actual)). */
+{
+  const p = await page(900, S({ open: false }));
+  await p.waitForTimeout(80);
+  // Pin the panel so the rows and the hairline are laid out and measurable.
+  await p.evaluate(() => {
+    document.querySelector('.ring-wrap').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await p.waitForTimeout(120);
+  const r = await p.evaluate(() => {
+    const b = document.getElementById('contextBreakdown');
+    const seq = [];
+    let sepCount = 0;
+    let sepStyle = null;
+    for (const k of b.children) {
+      if (k.id === 'ctxb-next-note' || k.id === 'ctxb-compaction') break;
+      if (k.classList.contains('ctxsep')) {
+        sepCount++;
+        const cs = getComputedStyle(k);
+        const rect = k.getBoundingClientRect();
+        sepStyle = { height: rect.height, bg: cs.backgroundColor, margin: cs.marginTop + ' ' + cs.marginBottom };
+        seq.push({ kind: 'sep' });
+      } else if (k.classList.contains('row')) {
+        seq.push({
+          kind: 'row',
+          label: (k.querySelector('.lbl') || {}).textContent || '',
+          id: (k.querySelector('.val') || {}).id || '',
+        });
+      }
+    }
+    return { seq, sepCount, sepStyle };
+  });
+  const want = [
+    ['row', 'next message', 'ctxb-total'],
+    ['row', 'base prompt', 'ctxb-base'],
+    ['row', 'tool definitions', 'ctxb-tooldefs'],
+    ['row', 'tool results', 'ctxb-receipts'],
+    ['row', 'summary', 'ctxb-summary'],
+    ['row', 'your messages', 'ctxb-user'],
+    ['row', 'Plato’s replies', 'ctxb-assistant'],
+    ['sep', '', ''],
+    ['row', 'context window', 'ctxb-max'],
+    ['row', 'last request (actual)', 'ctxb-last'],
+  ];
+  const got = r.seq.map((x) => [x.kind, x.label || '', x.id || '']);
+  check('the Context block rows read the plain new labels in order',
+    JSON.stringify(got) === JSON.stringify(want), got);
+  check('one hairline separates Plato’s replies from context window',
+    r.sepCount === 1 && got[7][0] === 'sep' && got[8][1] === 'context window', r);
+  check('there is no divider between context window and last request (actual)',
+    got[8][0] === 'row' && got[9][0] === 'row' && got[9][1] === 'last request (actual)', got);
+  check('the hairline is a 1px line',
+    r.sepStyle && r.sepStyle.height === 1 && r.sepStyle.bg !== 'rgba(0, 0, 0, 0)', r.sepStyle);
+  const oldWords = await p.evaluate(() => {
+    const t = document.getElementById('contextBreakdown').innerText;
+    return ['retained', 'receipts + excerpts', 'assistant', 'max', 'last request\n']
+      .filter((w) => new RegExp('(^|\\n)' + w.replace(/[+]/g, '\\+') + '($|\\n|\\s)', 'm').test(t));
+  });
+  check('none of the old labels remain', oldWords.length === 0, oldWords);
+  checkPageClean(p, 'context labels');
   await p.close();
 }
 

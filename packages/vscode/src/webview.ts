@@ -2082,15 +2082,18 @@ export function chatHtml(
       </svg>
       <div id="contextBreakdown" role="tooltip">
         <h4>Context</h4>
-        <div class="row"><span class="lbl">retained</span><span class="val" id="ctxb-total">--</span></div>
+        <!-- D49ld: plain labels; the two rows below the hairline (context
+             window and last request) are limits, not parts of the total. -->
+        <div class="row"><span class="lbl">next message</span><span class="val" id="ctxb-total">--</span></div>
         <div class="row"><span class="lbl">base prompt</span><span class="val" id="ctxb-base">--</span></div>
         <div class="row"><span class="lbl">tool definitions</span><span class="val" id="ctxb-tooldefs">--</span></div>
-        <div class="row"><span class="lbl">receipts + excerpts</span><span class="val" id="ctxb-receipts">--</span></div>
+        <div class="row"><span class="lbl">tool results</span><span class="val" id="ctxb-receipts">--</span></div>
         <div class="row" id="ctxb-summary-row" hidden><span class="lbl">summary</span><span class="val" id="ctxb-summary">--</span></div>
-        <div class="row"><span class="lbl">user</span><span class="val" id="ctxb-user">--</span></div>
-        <div class="row"><span class="lbl">assistant</span><span class="val" id="ctxb-assistant">--</span></div>
-        <div class="row"><span class="lbl">max</span><span class="val" id="ctxb-max">--</span></div>
-        <div class="row"><span class="lbl">last request</span><span class="val" id="ctxb-last">--</span></div>
+        <div class="row"><span class="lbl">your messages</span><span class="val" id="ctxb-user">--</span></div>
+        <div class="row"><span class="lbl">Plato\u2019s replies</span><span class="val" id="ctxb-assistant">--</span></div>
+        <div class="ctxsep"></div>
+        <div class="row"><span class="lbl">context window</span><span class="val" id="ctxb-max">--</span></div>
+        <div class="row"><span class="lbl">last request (actual)</span><span class="val" id="ctxb-last">--</span></div>
         <div class="note" id="ctxb-next-note" hidden></div>
         <div class="note warn-note" id="ctxb-overflow" hidden></div>
         <div id="ctxb-compaction">
