@@ -63,13 +63,24 @@ namespace Plato.Vs
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpNoOwnerZOrder = 0x0200;
         private const uint GaRoot = 2;
+        private const int RgnDiff = 4;
+        private const uint RdwInvalidate = 0x0001;
+        private const uint RdwAllChildren = 0x0080;
+        private const uint RdwUpdateNow = 0x0100;
+        private const uint RdwFrame = 0x0400;
 
         // 2026-12-18: a WebView2 native child window draws above all WPF
         // content in its Visual Studio window (airspace). Visual Studio does
         // not send the pane an OnShow event when another tool window's
         // auto-hide flyout slides over a pinned pane, so check the WPF tree at
-        // a few points inside the pane and hide only this pane's browser
-        // while another visual covers it.
+        // a few points inside the pane.
+        //
+        // D49la: while another visual covers part of the pane, clip the
+        // browser child to the part the visual does not cover with a window
+        // region, instead of hiding the whole child. An auto-hide flyout
+        // covers only a strip of a pinned pane (a bottom flyout the lower
+        // rows, a right flyout the right columns); hiding the whole child
+        // turned the rest of the pane white until the flyout went away.
         private static readonly TimeSpan OcclusionInterval = TimeSpan.FromMilliseconds(120);
         private static readonly Point[] OcclusionSamples =
         {
@@ -124,8 +135,11 @@ namespace Plato.Vs
         private bool _boundsResyncScheduled;
         private DispatcherTimer? _occlusionWatch;
         private bool _occluded;
-        private DependencyObject? _occluder;
+        private readonly List<DependencyObject> _occluders = new List<DependencyObject>();
         private bool _focusWasInBrowser;
+        private readonly List<RECT> _occludedRects = new List<RECT>();
+        private bool _clipApplied;
+        private string _clipNote = "";
 
         internal PlatoWebViewControl(
             SidecarHost sidecar,
@@ -298,7 +312,9 @@ namespace Plato.Vs
 
                 _paneHidden = true;
                 _occluded = false;
-                _occluder = null;
+                _occluders.Clear();
+                _occludedRects.Clear();
+                _clipNote = "";
                 _focusWasInBrowser = false;
                 if (alreadyHidden)
                 {
@@ -677,11 +693,6 @@ namespace Plato.Vs
         private void SetBrowserChildrenVisible(bool visible)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (visible && _occluded)
-            {
-                visible = false;
-            }
-
             var host = GetBrowserHostHandle();
             if (host == IntPtr.Zero)
             {
@@ -689,12 +700,35 @@ namespace Plato.Vs
             }
 
             var count = 0;
-            VisitBrowserChildren(host, child =>
+            if (visible)
             {
-                ShowWindow(child, visible ? SwShowNoActivate : SwHide);
-                count += 1;
-                return true;
-            });
+                VisitBrowserChildren(host, child =>
+                {
+                    ShowWindow(child, SwShowNoActivate);
+                    count += 1;
+                    return true;
+                });
+                // The occlusion clip follows the shown children, so a pane
+                // shown again while a flyout is still over it stays clipped.
+                ApplyClipToBrowserChildren();
+            }
+            else
+            {
+                var wasClipped = _clipApplied;
+                VisitBrowserChildren(host, child =>
+                {
+                    if (wasClipped)
+                    {
+                        SetWindowRgn(child, IntPtr.Zero, true);
+                    }
+
+                    ShowWindow(child, SwHide);
+                    count += 1;
+                    return true;
+                });
+                _clipApplied = false;
+            }
+
             if (_browserChildrenVisible != visible || _browserChildCount != count)
             {
                 _browserChildrenVisible = visible;
@@ -969,7 +1003,10 @@ namespace Plato.Vs
             _boundsResyncScheduled = false;
             _focusRestorePending = false;
             _occluded = false;
-            _occluder = null;
+            _occluders.Clear();
+            _occludedRects.Clear();
+            _clipNote = "";
+            _clipApplied = false;
             _focusWasInBrowser = false;
             _browserChildrenVisible = null;
             _browserChildCount = -1;
@@ -1541,10 +1578,12 @@ namespace Plato.Vs
         }
 
         /// <summary>
-        /// Hides only this pane's browser child while another WPF visual (an
-        /// auto-hide flyout, for example) is over the pane, and shows it again
-        /// when the visual is gone. The pane stays visible and awake: its DOM,
-        /// draft and scroll position are untouched.
+        /// D49la: while another WPF visual (an auto-hide flyout, for example)
+        /// covers part of this pane, clips only this pane's browser child to
+        /// the part that is still visible, and lifts the clip and repaints
+        /// the browser when the visual is gone. The pane stays visible and
+        /// awake: its DOM, draft and scroll position are untouched, and
+        /// nothing reloads, rebuilds or suspends.
         /// </summary>
         private void RefreshOcclusion()
         {
@@ -1565,37 +1604,217 @@ namespace Plato.Vs
                 return;
             }
 
-            var occluder = FindOccludingVisual();
-            var occluded = occluder != null;
-            if (occluded == _occluded)
+            var occluders = FindOccludingVisuals();
+            var covers = new List<RECT>();
+            foreach (var occluder in occluders)
             {
-                if (occluded)
+                if (TryGetVisualScreenBounds(occluder, out var bounds))
                 {
-                    _occluder = occluder;
-                    if (_browserChildrenVisible != false)
-                    {
-                        SetBrowserChildrenVisible(false);
-                    }
+                    covers.Add(bounds);
                 }
+            }
+
+            if (covers.Count > 0)
+            {
+                if (_occluded && SameRects(covers, _occludedRects))
+                {
+                    return;
+                }
+
+                var entering = !_occluded;
+                _occluded = true;
+                _occluders.Clear();
+                _occluders.AddRange(occluders);
+                if (entering)
+                {
+                    _focusWasInBrowser = FocusIsInBrowser(GetBrowserHostHandle(), view);
+                }
+
+                _occludedRects.Clear();
+                _occludedRects.AddRange(covers);
+                var note = DescribeOcclusion(occluders, covers);
+                if (entering)
+                {
+                    _clipNote = note;
+                    _sidecar.LogNote("browser clipped: another panel covers part of the pane (" + note + ")");
+                }
+                else if (note != _clipNote)
+                {
+                    _clipNote = note;
+                    _sidecar.LogNote("browser clip moved: another panel covers part of the pane (" + note + ")");
+                }
+
+                ApplyClipToBrowserChildren();
                 return;
             }
 
-            if (occluded)
+            if (!_occluded)
             {
-                _occluded = true;
-                _occluder = occluder;
-                _focusWasInBrowser = FocusIsInBrowser(GetBrowserHostHandle(), view);
-                _sidecar.LogNote("browser hidden: another panel is over the pane");
-                SetBrowserChildrenVisible(false);
                 return;
             }
 
             _occluded = false;
-            var previous = _occluder;
-            _occluder = null;
-            _sidecar.LogNote("browser shown: another panel is no longer over the pane");
-            SetBrowserChildrenVisible(true);
+            var previous = new List<DependencyObject>(_occluders);
+            _occluders.Clear();
+            _occludedRects.Clear();
+            _clipNote = "";
+            _sidecar.LogNote("browser unclipped: another panel is no longer over the pane");
+            ApplyClipToBrowserChildren();
             RestoreOcclusionFocus(view, previous);
+        }
+
+        private static bool SameRects(List<RECT> a, List<RECT> b)
+        {
+            if (a.Count != b.Count)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < a.Count; i += 1)
+            {
+                if (a[i].Left != b[i].Left || a[i].Top != b[i].Top ||
+                    a[i].Right != b[i].Right || a[i].Bottom != b[i].Bottom)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static string DescribeOcclusion(
+            List<DependencyObject> occluders,
+            List<RECT> covers)
+        {
+            var parts = new List<string>();
+            for (var i = 0; i < covers.Count && i < occluders.Count; i += 1)
+            {
+                var rect = covers[i];
+                parts.Add(
+                    occluders[i].GetType().Name + " " +
+                    (rect.Right - rect.Left) + "x" + (rect.Bottom - rect.Top) +
+                    " at " + rect.Left + "," + rect.Top);
+            }
+
+            return string.Join("; ", parts);
+        }
+
+        /// <summary>
+        /// D49la: clips every browser child window to the part of its client
+        /// area that no other panel covers, or lifts the clip when nothing
+        /// covers the pane. The window keeps its size, so the page viewport,
+        /// layout, DOM and scroll position do not change; only the pixels
+        /// under the covering panel are cut out.
+        /// </summary>
+        private void ApplyClipToBrowserChildren()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var host = GetBrowserHostHandle();
+            if (host == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var clipping = _occluded && _occludedRects.Count > 0;
+            var wasClipped = _clipApplied;
+            var applied = false;
+            VisitBrowserChildren(host, child =>
+            {
+                if (clipping)
+                {
+                    if (ClipChildToUncoveredArea(child))
+                    {
+                        applied = true;
+                    }
+                }
+                else if (wasClipped)
+                {
+                    SetWindowRgn(child, IntPtr.Zero, true);
+                    RepaintBrowserChild(child);
+                }
+
+                return true;
+            });
+            _clipApplied = clipping && applied;
+        }
+
+        /// <summary>
+        /// Sets the child's window region to its whole client area minus the
+        /// covered rectangles. Returns false when nothing covers the child.
+        /// </summary>
+        private bool ClipChildToUncoveredArea(IntPtr child)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!TryGetClientRectInScreen(child, out var client))
+            {
+                return false;
+            }
+
+            var width = client.Right - client.Left;
+            var height = client.Bottom - client.Top;
+            if (width <= 0 || height <= 0)
+            {
+                return false;
+            }
+
+            var region = CreateRectRgn(0, 0, width, height);
+            if (region == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var covered = false;
+            foreach (var rect in _occludedRects)
+            {
+                var left = Math.Max(rect.Left, client.Left) - client.Left;
+                var top = Math.Max(rect.Top, client.Top) - client.Top;
+                var right = Math.Min(rect.Right, client.Right) - client.Left;
+                var bottom = Math.Min(rect.Bottom, client.Bottom) - client.Top;
+                if (right <= left || bottom <= top)
+                {
+                    continue;
+                }
+
+                covered = true;
+                var hole = CreateRectRgn(left, top, right, bottom);
+                if (hole != IntPtr.Zero)
+                {
+                    CombineRgn(region, region, hole, RgnDiff);
+                    DeleteObject(hole);
+                }
+            }
+
+            if (!covered)
+            {
+                DeleteObject(region);
+                if (_clipApplied)
+                {
+                    SetWindowRgn(child, IntPtr.Zero, true);
+                    RepaintBrowserChild(child);
+                }
+
+                return false;
+            }
+
+            // SetWindowRgn takes ownership of the region on success.
+            SetWindowRgn(child, region, true);
+            RepaintBrowserChild(child);
+            return true;
+        }
+
+        /// <summary>
+        /// Makes the child repaint after its region changed, so the newly
+        /// visible part of the page is drawn at once instead of staying
+        /// blank until something else invalidates it.
+        /// </summary>
+        private static void RepaintBrowserChild(IntPtr child)
+        {
+            InvalidateRect(child, IntPtr.Zero, true);
+            RedrawWindow(
+                child,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                RdwInvalidate | RdwAllChildren | RdwUpdateNow | RdwFrame);
         }
 
         private bool IsVsWindowActive()
@@ -1629,24 +1848,29 @@ namespace Plato.Vs
         }
 
         /// <summary>
-        /// Returns the topmost WPF visual at the first sample point that does
-        /// not belong to this control's branch of the tree (or one of its
-        /// ancestors). Null means nothing is over the pane.
+        /// D49la: returns the top-level visuals from other branches of the
+        /// tree that cover a sample point inside this pane. Each result is the
+        /// highest ancestor of the hit visual below the branch this control
+        /// lives in: for an auto-hide flyout that is the flyout's own
+        /// container (AutoHideWindowContentControl), so its bounds are the
+        /// visible flyout and not the whole dock or window. An empty list
+        /// means nothing is over the pane.
         /// </summary>
-        private DependencyObject? FindOccludingVisual()
+        private List<DependencyObject> FindOccludingVisuals()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            var found = new List<DependencyObject>();
             var root = (PresentationSource.FromVisual(this) as HwndSource)?.RootVisual as Visual;
             if (root == null)
             {
-                return null;
+                return found;
             }
 
             var width = ActualWidth;
             var height = ActualHeight;
             if (width <= 0 || height <= 0)
             {
-                return null;
+                return found;
             }
 
             GeneralTransform transform;
@@ -1656,7 +1880,7 @@ namespace Plato.Vs
             }
             catch (Exception)
             {
-                return null;
+                return found;
             }
 
             foreach (var sample in OcclusionSamples)
@@ -1668,7 +1892,7 @@ namespace Plato.Vs
                 }
                 catch (Exception)
                 {
-                    return null;
+                    return found;
                 }
 
                 HitTestResult? hit;
@@ -1678,22 +1902,116 @@ namespace Plato.Vs
                 }
                 catch (Exception)
                 {
-                    return null;
+                    return found;
                 }
 
                 var visual = hit?.VisualHit;
-                if (visual == null)
+                if (visual == null || IsOwnBranchOrAncestor(visual))
                 {
                     continue;
                 }
 
-                if (!IsOwnBranchOrAncestor(visual))
+                var branch = OccludingBranch(visual);
+                if (!found.Contains(branch))
                 {
-                    return visual;
+                    found.Add(branch);
                 }
             }
 
-            return null;
+            return found;
+        }
+
+        /// <summary>
+        /// The highest ancestor of the hit visual that is not on this
+        /// control's own line up to the root. Its bounds are the covering
+        /// panel, not the individual element under the sample point.
+        /// </summary>
+        private DependencyObject OccludingBranch(DependencyObject visual)
+        {
+            var own = new HashSet<DependencyObject>();
+            for (var current = (DependencyObject)this; current != null; current = ParentOf(current))
+            {
+                own.Add(current);
+            }
+
+            var node = visual;
+            var parent = ParentOf(node);
+            while (parent != null)
+            {
+                if (own.Contains(parent))
+                {
+                    return node;
+                }
+
+                node = parent;
+                parent = ParentOf(node);
+            }
+
+            return visual;
+        }
+
+        /// <summary>
+        /// The visual's bounds in physical screen pixels, the same unit as
+        /// GetWindowRect and GetClientRect on the browser child.
+        /// </summary>
+        private bool TryGetVisualScreenBounds(DependencyObject node, out RECT rect)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            rect = new RECT();
+            var visual = node as Visual;
+            if (visual == null)
+            {
+                return false;
+            }
+
+            Rect local;
+            if (node is UIElement element)
+            {
+                local = new Rect(0, 0, element.RenderSize.Width, element.RenderSize.Height);
+            }
+            else
+            {
+                try
+                {
+                    local = VisualTreeHelper.GetContentBounds(visual);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
+
+            if (local.Width <= 0 || local.Height <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                var root = (PresentationSource.FromVisual(this) as HwndSource)?.RootVisual as Visual;
+                if (root == null)
+                {
+                    return false;
+                }
+
+                GeneralTransform transform = visual.TransformToAncestor(root);
+                Rect bounds = transform.TransformBounds(local);
+                Point topLeft = root.PointToScreen(bounds.TopLeft);
+                Point bottomRight = root.PointToScreen(bounds.BottomRight);
+                rect = new RECT
+                {
+                    Left = (int)Math.Floor(Math.Min(topLeft.X, bottomRight.X)),
+                    Top = (int)Math.Floor(Math.Min(topLeft.Y, bottomRight.Y)),
+                    Right = (int)Math.Ceiling(Math.Max(topLeft.X, bottomRight.X)),
+                    Bottom = (int)Math.Ceiling(Math.Max(topLeft.Y, bottomRight.Y)),
+                };
+                return rect.Right > rect.Left && rect.Bottom > rect.Top;
+            }
+            catch (Exception)
+            {
+                rect = new RECT();
+                return false;
+            }
         }
 
         private bool IsOwnBranchOrAncestor(DependencyObject node) =>
@@ -1776,7 +2094,7 @@ namespace Plato.Vs
         /// moved elsewhere (for example, clicking the editor to dismiss the
         /// flyout) is left alone.
         /// </summary>
-        private void RestoreOcclusionFocus(WebView2 view, DependencyObject? occluder)
+        private void RestoreOcclusionFocus(WebView2 view, IReadOnlyList<DependencyObject> occluders)
         {
             if (!_focusWasInBrowser)
             {
@@ -1790,7 +2108,17 @@ namespace Plato.Vs
                 return;
             }
 
-            if (!IsOwnBranchOrAncestor(focused) && !IsDescendantOrSelf(focused, occluder))
+            var onOccluder = false;
+            foreach (var occluder in occluders)
+            {
+                if (IsDescendantOrSelf(focused, occluder))
+                {
+                    onOccluder = true;
+                    break;
+                }
+            }
+
+            if (!IsOwnBranchOrAncestor(focused) && !onOccluder)
             {
                 return;
             }
@@ -2222,6 +2550,28 @@ namespace Plato.Vs
 
         [DllImport("user32.dll")]
         private static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
+
+        [DllImport("user32.dll")]
+        private static extern bool InvalidateRect(IntPtr hWnd, IntPtr rect, bool erase);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(
+            IntPtr hWnd,
+            IntPtr rect,
+            IntPtr region,
+            uint flags);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+        [DllImport("gdi32.dll")]
+        private static extern int CombineRgn(IntPtr dest, IntPtr sourceA, IntPtr sourceB, int mode);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr obj);
 
         private static string ClassOf(IntPtr hWnd)
         {

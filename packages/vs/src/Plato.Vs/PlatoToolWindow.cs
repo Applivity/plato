@@ -205,6 +205,10 @@ namespace Plato.Vs
                 case (int)__FRAMESHOW.FRAMESHOW_TabActivated:
                 case (int)__FRAMESHOW.FRAMESHOW_AutoHideSlideBegin:
                 case (int)__FRAMESHOW3.FRAMESHOW_WinActivated:
+                // D49la: focus moving into this pane's content is the pane
+                // becoming the active one; refresh the occlusion clip and
+                // resume the view, like any other activation.
+                case (int)__FRAMESHOW4.FRAMESHOW_WinContentGotFocus:
                     _sidecar.LogNote("OnShow " + fShow + " (" + name + ") -> show");
                     PlatoPackage.Instance?.NoteActive(this);
                     WebViewControl?.SetPaneVisible(true, name);
@@ -226,9 +230,12 @@ namespace Plato.Vs
 
         /// <summary>
         /// The names recorded by reflection from Microsoft.VisualStudio.Interop
-        /// on the field box (2026-12-18): __FRAMESHOW carries 0-9, __FRAMESHOW2
-        /// adds BeforeWinHidden=10 and AutoHideSlideEnd=11, and __FRAMESHOW3
-        /// adds WinActivated=12.
+        /// on the field box (2026-12-18, and again 2027-01-01 for the
+        /// focus reasons): __FRAMESHOW carries 0-9, __FRAMESHOW2 adds
+        /// BeforeWinHidden=10 and AutoHideSlideEnd=11, __FRAMESHOW3 adds
+        /// WinActivated=12, __FRAMESHOW4 adds WinContentGotFocus=13 and
+        /// WinContentLostFocus=14, and __FRAMESHOW5 adds
+        /// LoadingWindowActivated=15 and LoadingWindowShown=16.
         /// </summary>
         private static string FrameShowName(int fShow)
         {
@@ -247,6 +254,10 @@ namespace Plato.Vs
                 case 10: return "BeforeWinHidden";
                 case 11: return "AutoHideSlideEnd";
                 case 12: return "WinActivated";
+                case 13: return "WinContentGotFocus";
+                case 14: return "WinContentLostFocus";
+                case 15: return "LoadingWindowActivated";
+                case 16: return "LoadingWindowShown";
                 default: return "Reason" + fShow;
             }
         }
