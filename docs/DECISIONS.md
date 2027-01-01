@@ -15580,3 +15580,112 @@ Founder follow-up (2026-12-31) on the shared Settings page, webview and host.
 - **Verification.** VS Code suite 82/82 files pass; render 47/47;
   `packages/vs` bundle builds clean; core suite at `70a5f5b` (Docs re-run,
   clean worktree): 69 files, 1,834 passed | 1 skipped.
+
+**D49la / D49lb — Visual Studio: a pinned pane under an auto-hide flyout, and the shared Settings round (not yet released; Visual Studio lane; Capability; 2027-01-01).**
+
+Founder defect (Visual Studio 2026, 2027-01-01): a pinned Plato tool window
+(preview build 0.5.53, tab "Plato 6") drew blank (white) while any other,
+unpinned tool window was open over part of it — Solution Explorer on
+auto-hide sliding out over it — and drew again only when that window hid or
+closed. The founder's host log shows the two transitions: `browser hidden:
+another panel is over the pane` at 03:48:04 and `browser shown: another panel
+is no longer over the pane` at 03:53:09.
+
+- **Root cause.** The 120 ms occlusion watch (D49hp, `13174d8`) hid the whole
+  WebView2 child window as soon as one sample point inside the pane hit
+  another WPF visual. An auto-hide flyout overlaps only a strip of the pane
+  (a bottom flyout is 1588x300 at 6,581; a pinned right-dock pane is
+  701x761), so hiding the whole browser turned the uncovered rest of the pane
+  white.
+- **Clip, not hide (D49la, `a683385`).** `PlatoWebViewControl` keeps the
+  browser child at its full size and sets a window region (`SetWindowRgn`)
+  equal to its client area minus the covering rectangle(s). The uncovered
+  part of the pane keeps drawing the chat; the page viewport, DOM, draft and
+  scroll do not change and nothing reloads, rebuilds or suspends. When the
+  covering panel is gone the region is reset
+  (`SetWindowRgn(child, IntPtr.Zero, true)`) and the child is invalidated and
+  redrawn at once (`InvalidateRect`, `RedrawWindow` with
+  `RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW|RDW_FRAME`). A hidden tab
+  resets the region and still hides the children with `SW_HIDE`; a shown or
+  activated pane re-applies the clip. `OnShow` maps
+  `__FRAMESHOW4.FRAMESHOW_WinContentGotFocus` (13) to the show/reactivate
+  path, and `FrameShowName` names the Visual Studio 2026 frame reasons 13-16
+  (`WinContentGotFocus`, `WinContentLostFocus`, `LoadingWindowActivated`,
+  `LoadingWindowShown`).
+- **The covering panel by containment (D49lb, `a51ef62`).** The first build
+  still let the pane draw over the flyout: it measured the top visual-tree
+  branch under `DockRoot`, which for a bottom flyout is the 27 px auto-hide
+  channel (`AutoHideChannelControl` on a `Canvas`), not the flyout. The
+  occlusion trace from the diagnostic build:
+  `hit AutoHideHwndContentControl at 962,775 <- AutoHideHwndContentControl
+  [1588x300] <- AutoHideWindow[1588x300] <- ContentPresenter[1588x300] <-
+  Canvas[1588x0] <- Grid[1588x27] <- AutoHideChannelControl[1588x27] <-
+  ContentPresenter[1600x27]`. `OccludingPanelFor` walks up from the hit
+  visual while each ancestor's rendered screen bounds still contain the hit
+  point, stopping at this control's own branch, at the first ancestor that
+  no longer contains the point (the `Canvas`, the channel), and at any layer
+  that spans the whole Visual Studio window; the highest accepted ancestor is
+  the panel (the flyout's presenter, 1588x300 at 6,581). The occlusion log
+  line carries this compact hit trace and the panel's screen rectangle.
+- **Tests.** New `packages/vs/test/pinned-pane-vs.test.mjs` pins the clip
+  rule, the repaint on unclip, the absence of any reload/rebuild/suspend in
+  the occlusion path, the hidden-tab hide, the containment panel rule and
+  the content-focus reactivation; added to the `packages/vs` test list
+  (spike + 38 test files). `settings.test.mjs` and `teams.test.mjs` follow
+  D49kz's instant Settings open: the open:true payload is checked for the
+  stored settings and a following open:false refresh payload is waited on for
+  the learned key status and model list; `choose()` waits for the payload
+  that carries the flash because a background refresh can arrive first.
+  macOS: exit 0, 36 PASS lines. Windows: `OK_COUNT 38`, `ALL_OK`.
+- **Shared work bundled here (other lanes).** D49ky `6b543ed` + follow-up
+  `1814320` (observer digest says diff blocks cover this run only);
+  D49kz `e5e27af` (Settings opens synchronously from cached state and
+  refreshes in the background; the Duo/Academy "Plato's model" row is label
+  + "?" help with "Plato's model can be changed in the chat window." + model
+  name; the context popover Compact button shows the word "Compact" beside
+  its icon and the custom `#ctxb-tt` bubble is gone, native title
+  "Compact now" stays). No Visual Studio source file changed by those lanes.
+- **Build (D49lb final, `a51ef62`).** `tsc -b --force`, VS Code dist,
+  `packages/vs` gen-defaults + esbuild on macOS and Windows; bundle
+  `dist/plato-host.cjs` 2,204,199 B SHA-256
+  `65c0d4d6a2425a4335bc34047d47ad53e0adf7be6b167a678e000759f13e2648` identical
+  on both. Final VSIX `Plato.Vs.0.5.53-pinned-pane-settings.vsix`,
+  34,184,291 B, SHA-256
+  `e9c9311b88e92e8d13c452fe5540651f39cf19de35c760cc698c5a4850590504`; embedded
+  `Plato.Vs.dll` 171,520 B SHA-256
+  `ba669201963f783ca53bd495c4863e33a0a897de13e4f39275f2804951276896`;
+  installed in Visual Studio 2026 folder `tpjs31f1.11i` (installed DLL and
+  sidecar hashes match).
+- **Real-window check (Windows 11 box, Visual Studio 2026, `Demo.sln`, stub
+  model `127:stub-model`, temporary `PLATO_HOME=C:\src\plato-vs-ui-check\home-ks`;
+  founder's settings backed up and restored).** Pinned-pane clip: with
+  Plato 8 pinned at the right and Output auto-hidden at the bottom, opening
+  Output logged `browser clipped: another panel covers part of the pane
+  (ContentPresenter 1588x300 at 6,581; hit AutoHideHwndContentControl at
+  962,775 <- AutoHideHwndContentControl[1588x300] <- AutoHideWindow[1588x300]
+  <- ContentPresenter[1588x300] (panel))`; the browser child region was box
+  `0,0 701x491` of `701x761` (`rgn=2`); the flyout drew across the full width
+  and the uncovered top of the pane kept the chat. Clicking the editor logged
+  `browser unclipped: another panel is no longer over the pane`, reset the
+  region (`rgn=0`) and the full pane redrew; the JS marker
+  `window.__laMarker = 'alive-lb-1'` survived every step (no reload; same
+  page before, during and after the clip). Settings open: 79 ms mid-run (first
+  frame, while a delayed stub turn was in flight) and 22 ms idle. Duo and
+  Academy Settings show `Plato's model` + "?" + `stub-model`, the "?" tip is
+  "Plato's model can be changed in the chat window.", no select and no inline
+  "changed in the chat window" text in the row. Context popover: the Compact
+  button shows the icon and the word "Compact", title and aria-label
+  "Compact now", no `#ctxb-tt` element before or after hovering. Regression
+  look: Thoughts header "Thought · 15.0s", notices "[Aristotle] watching —
+  127:stub-model" and "[Aristotle] guidance: Cite the file you read.", done
+  line "✓ done in 15s · 1 tool call · 240 tok · observer 2 checks · 1
+  intervention · 40 tok", sys line "Orchestration: Academy — applies from the
+  next message.". Evidence:
+  `plato-artifacts/vs-ui-20270101-d49la-d49lb/` (BUILD-NOTE, box-evidence
+  screenshots, host logs, run record, suite and build logs).
+- **Cleanup.** Demo window quit through DTE; founder's settings restored
+  (`plato.model = deepseek:deepseek-flash`, orchestration duo, chatMode auto);
+  the stub process (pid 14156) stopped; Visual Studio 2026 reopened on
+  CviConnector (`start-cvi-kq.cmd`): Plato 6, header "Plato deepseek-flash",
+  chip "◐ duo · Aristotle", restored conversation (68,838 characters), sidecar
+  from `tpjs31f1.11i`.
